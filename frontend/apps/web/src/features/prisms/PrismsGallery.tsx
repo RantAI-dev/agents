@@ -10,8 +10,11 @@ import { type Resource, failureCopy } from "../../lib/resource";
 import "./prismGallery.css";
 import { PrismThumb } from "./PrismThumb";
 import { SharePopover } from "./SharePopover";
+import { MotionBriefFields } from "./motion/MotionBriefFields";
+import { MOTION_DEFAULTS, motionBrief } from "./motion/starter";
 import { PRISM_KINDS, asPrismKind, shownVersion } from "./prismModel";
 import {
+  BLANK_FORMATS,
   HUMAN_KIND_LABELS,
   PRISM_TEMPLATES,
   PrismCardCover,
@@ -389,16 +392,6 @@ function TemplateGrid({ onRemix }: { onRemix: (template: PrismTemplate) => void 
   );
 }
 
-const BLANK_FORMATS: readonly { kind: PrismKind; label: string }[] = [
-  { kind: "react", label: "Interactive App" },
-  { kind: "deck", label: "Slide Deck" },
-  { kind: "mermaid", label: "Diagram" },
-  { kind: "markdown", label: "Document" },
-  { kind: "svg", label: "Visual Graphic" },
-  { kind: "code", label: "Runnable Script" },
-  { kind: "html", label: "Static Web Page" },
-];
-
 /** What a brief from the composer asks the chat for; a template keeps its kind as a hint. */
 export function promptBrief(
   prompt: string,
@@ -437,6 +430,7 @@ function NewPrismModal({
   const [title, setTitle] = useState(initialTitle);
   const [kind, setKind] = useState<PrismKind>("react");
   const [designSystemId, setDesignSystemId] = useState<string>("");
+  const [motion, setMotion] = useState(MOTION_DEFAULTS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -446,6 +440,7 @@ function NewPrismModal({
     setBrief(initialBrief);
     setTitle(initialTitle);
     setMode(onCreateWithPrompt ? "prompt" : "blank");
+    setMotion(MOTION_DEFAULTS);
     setError(null);
   }, [open, initialBrief, initialTitle, onCreateWithPrompt]);
 
@@ -454,7 +449,8 @@ function NewPrismModal({
     const cleaned = brief.trim();
     if (!cleaned || !onCreateWithPrompt) return;
     onClose();
-    onCreateWithPrompt(promptBrief(cleaned, designSystemId, initialKind));
+    const prompt = initialKind === "motion" ? motionBrief(cleaned, motion) : cleaned;
+    onCreateWithPrompt(promptBrief(prompt, designSystemId, initialKind));
   };
 
   const submitBlank = (e: FormEvent) => {
@@ -491,6 +487,9 @@ function NewPrismModal({
             onChange={(e) => setBrief(e.target.value)}
             placeholder="Describe a dashboard, slide deck, architecture diagram, calculator, or launch brief…"
           />
+          {initialKind === "motion" ? (
+            <MotionBriefFields value={motion} onChange={setMotion} />
+          ) : null}
           <div className="pz-intent-chips" aria-label="Quick ideas">
             {QUICK_INTENTS.map((q) => (
               <button

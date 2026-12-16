@@ -312,6 +312,7 @@ const EXT: Record<PrismKind, string> = {
   deck: "json",
   markdown: "md",
   code: "txt",
+  motion: "json",
 };
 const CODE_EXT: Record<CodeLanguage, string> = { python: "py", javascript: "js", typescript: "ts" };
 

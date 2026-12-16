@@ -18,6 +18,7 @@ import {
   parseAttributes,
   unwrapFence,
 } from "../workspace/artifacts";
+import { parseMotion } from "./motion/validate";
 import { PrismConflictError, parseDeck } from "./prismModel";
 
 const FENCE_LANG: Record<PrismKind, string> = {
@@ -28,6 +29,7 @@ const FENCE_LANG: Record<PrismKind, string> = {
   react: "tsx",
   code: "",
   deck: "json",
+  motion: "json",
 };
 
 /** A fence longer than any in the document, so that its own code blocks cannot end it. */
@@ -158,6 +160,8 @@ function isKind(kind: PrismKind, source: string): boolean {
       return !WHOLE_PAGE.test(source);
     case "code":
       return !WHOLE_PAGE.test(source) && !/^\s*<svg[\s>]/i.test(source);
+    case "motion":
+      return parseMotion(source).ok;
   }
 }
 

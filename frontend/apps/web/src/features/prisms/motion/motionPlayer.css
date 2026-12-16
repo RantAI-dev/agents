@@ -1,0 +1,350 @@
+/* Motion player: the film letterboxed in the main column, transport, scrubber and shot strip
+   below it. Every control has a 44px hit area; the film itself never animates CSS. */
+
+.mp {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+  background: color-mix(in srgb, var(--rai-bg-base) 70%, var(--rai-bg-surface));
+  container-type: inline-size;
+}
+.mp:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--rai-accent-ring);
+}
+
+.mp-stage {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow: hidden;
+  container-type: size;
+}
+.mp-screen {
+  display: block;
+  width: min(100cqw, calc(100cqh * var(--mp-ratio, 16 / 9)));
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 10px;
+  background: var(--rai-bg-elevated);
+  box-shadow: var(--rai-shadow-float);
+}
+.mp-note {
+  position: absolute;
+  top: 28px;
+  right: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 5px 11px;
+  border-radius: var(--rai-radius-pill);
+  border: 1px solid var(--rai-hair-strong);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-secondary);
+  font-size: 12px;
+}
+.mp-note__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rai-accent);
+  animation: mp-pulse 1.2s var(--rai-ease) infinite alternate;
+}
+.mp-note--error {
+  color: var(--rai-text-primary);
+}
+
+.mp-controls {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 12px 12px;
+  border-top: 1px solid var(--rai-hair);
+  background: var(--rai-bg-base);
+}
+.mp-bar {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.mp-sec {
+  display: contents;
+}
+.mp-btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--rai-text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms var(--rai-ease), color 140ms var(--rai-ease);
+}
+.mp-btn:hover:not(:disabled) {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.mp-btn:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: -2px;
+}
+.mp-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.mp-btn[aria-pressed="true"] {
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent-subtle-text);
+}
+.mp-bar > .mp-btn:first-child {
+  color: var(--rai-text-primary);
+}
+.mp-time {
+  margin-left: 8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--rai-text-primary);
+}
+.mp-time__total {
+  color: var(--rai-text-muted);
+}
+.mp-time__frame {
+  display: none;
+  color: var(--rai-text-muted);
+}
+.mp:focus-within .mp-time__frame {
+  display: inline;
+}
+.mp-grow {
+  flex: 1;
+}
+.mp-speed {
+  flex: none;
+  margin-left: 6px;
+}
+.mp-speed .rai-select__trigger {
+  min-height: 44px;
+}
+
+.mp-scrub {
+  width: 100%;
+  height: 44px;
+  margin: -6px 0;
+  background: transparent;
+  accent-color: var(--rai-accent);
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+.mp-scrub:disabled {
+  cursor: default;
+}
+.mp-scrub:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.mp-shots {
+  display: flex;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mp-shots > li {
+  flex-basis: 0;
+  min-width: 44px;
+}
+.mp-shot {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  padding: 4px 10px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 8px;
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms var(--rai-ease), border-color 140ms var(--rai-ease);
+}
+.mp-shot:hover:not(:disabled) {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.mp-shot:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 1px;
+}
+.mp-shot:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.mp-shot--current {
+  border-color: color-mix(in srgb, var(--rai-accent) 55%, transparent);
+  background: var(--rai-accent-subtle);
+  color: var(--rai-text-primary);
+}
+.mp-shot__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 550;
+}
+.mp-shot__at {
+  font-size: 10.5px;
+  color: var(--rai-text-muted);
+}
+
+@container (max-width: 460px) {
+  .mp-sec {
+    display: none;
+  }
+  .mp-shot__at {
+    display: none;
+  }
+}
+
+/* Card poster: frame 0, letterboxed in the card. */
+.mp-poster {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rai-bg-base);
+  container-type: size;
+}
+.mp-poster__screen {
+  display: block;
+  width: min(100cqw, calc(100cqh * var(--mp-ratio, 16 / 9)));
+}
+
+/* Building and refused states share one calm layout. */
+.mp-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 40px 24px;
+  text-align: center;
+  color: var(--rai-text-secondary);
+  font-size: 13px;
+}
+.mp-state__frame {
+  display: grid;
+  place-items: center;
+  width: 112px;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--rai-hair-strong);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-muted);
+}
+.mp-state__frame--building {
+  background: linear-gradient(
+      100deg,
+      transparent 30%,
+      color-mix(in srgb, var(--rai-accent) 12%, transparent) 50%,
+      transparent 70%
+    )
+    var(--rai-bg-elevated);
+  background-size: 220% 100%;
+  animation: mp-sweep 1.6s linear infinite;
+}
+.mp-state__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--rai-text-primary);
+}
+.mp-state__body {
+  max-width: 34ch;
+}
+.mp-state__facts {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-well);
+  text-align: left;
+}
+.mp-state__facts > div {
+  display: flex;
+  gap: 10px;
+}
+.mp-state__facts dt {
+  width: 34px;
+  color: var(--rai-text-muted);
+}
+.mp-state__facts dd {
+  margin: 0;
+  color: var(--rai-text-primary);
+  overflow-wrap: anywhere;
+}
+
+@keyframes mp-pulse {
+  to {
+    opacity: 0.35;
+  }
+}
+@keyframes mp-sweep {
+  from {
+    background-position: 110% 0;
+  }
+  to {
+    background-position: -110% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-btn,
+  .mp-shot {
+    transition: none;
+  }
+  .mp-note__dot,
+  .mp-state__frame--building {
+    animation: none;
+  }
+}
+
+/* Motion template: format and length beside the brief. */
+.mb-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+.mb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mb-field__label {
+  font-size: 12px;
+  color: var(--rai-text-secondary);
+}
