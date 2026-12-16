@@ -11,7 +11,13 @@ import {
   type PrismVersionDto,
   type RantaiApi,
 } from "@rantai/api-client";
-import { artifactsIn, normalizeLanguage, parseAttributes } from "../workspace/artifacts";
+import { type TagSpan, findTagSpans } from "../workspace/artifactTags";
+import {
+  artifactsIn,
+  normalizeLanguage,
+  parseAttributes,
+  unwrapFence,
+} from "../workspace/artifacts";
 import { PrismConflictError, parseDeck } from "./prismModel";
 
 const FENCE_LANG: Record<PrismKind, string> = {
@@ -184,21 +190,15 @@ function languageFromEntryFile(entryFile?: string | null): CodeLanguage | null {
   return LANG_FROM_EXT[ext] ?? null;
 }
 
-/** Explicit languages declared on `<rantai-artifact ...>` attributes or its inner code fence. */
-function declaredTagLanguages(reply: string): {
+/** Explicit languages declared on a parsed `<rantai-artifact>` span or its inner code fence. */
+function declaredTagLanguages(span: TagSpan): {
   attrLang: CodeLanguage | null;
   innerFenceLang: string | null;
 } {
-  // Match opening-tag attributes while respecting quoted strings (so `title="A > B"` stays inside).
-  const open = /<rantai-artifact\b((?:[^>"']|"[^"]*"|'[^']*')*)>/i.exec(reply);
-  if (!open) return { attrLang: null, innerFenceLang: null };
-  const attrs = parseAttributes(open[1] ?? "");
+  const attrs = parseAttributes(span.attrs);
   const named = (attrs.kind ?? attrs.type ?? "").trim().toLowerCase();
   const attrLang = normalizeLanguage(attrs.language) ?? normalizeLanguage(named);
-  const bodyStart = open.index + open[0].length;
-  const closeIdx = reply.toLowerCase().lastIndexOf("</rantai-artifact>");
-  const slice = closeIdx > bodyStart ? reply.slice(bodyStart, closeIdx) : reply.slice(bodyStart);
-  const rawBody = slice.replace(/\r\n?/g, "\n").replace(/^(?:[ \t]*\n)+|\s+$/g, "");
+  const rawBody = span.body.replace(/\r\n?/g, "\n").replace(/^(?:[ \t]*\n)+|\s+$/g, "");
   const firstLine = rawBody.split("\n", 1)[0] ?? "";
   const innerFenceLang =
     /^\s*(?:`{3,}|~{3,})\s*([\w+-]+)/.exec(firstLine)?.[1]?.toLowerCase() ?? null;
@@ -222,7 +222,10 @@ export function extractSource(
   if (tag) {
     if (tags.length !== 1 || tag.incomplete || tag.kind !== kind || !tag.body.trim()) return null;
     if (kind === "code") {
-      const { attrLang, innerFenceLang } = declaredTagLanguages(reply);
+      const spans = findTagSpans(reply).filter((s) => !(s.closed && !unwrapFence(s.body).trim()));
+      const [span] = spans;
+      if (!span || spans.length !== 1) return null;
+      const { attrLang, innerFenceLang } = declaredTagLanguages(span);
       if (language && attrLang && attrLang !== language) return null;
       if (innerFenceLang && !langFits("code", innerFenceLang, language ?? attrLang)) return null;
       const declared = attrLang ?? (innerFenceLang ? normalizeLanguage(innerFenceLang) : null);

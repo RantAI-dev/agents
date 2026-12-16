@@ -537,5 +537,23 @@ describe("preview transition & deck export guards", () => {
     const matching =
       '<rantai-artifact title="A > B" kind="code" language="javascript">const x = 1;</rantai-artifact>';
     expect(extractSource("code", matching, "javascript")).toBe("const x = 1;");
+    const withInlineExample = [
+      'Example: `<rantai-artifact kind="code">`',
+      '<rantai-artifact title="A > B" kind="code">',
+      "```typescript",
+      "const x: number = 1;",
+      "```",
+      "</rantai-artifact>",
+    ].join("\n");
+    expect(extractSource("code", withInlineExample, "javascript")).toBeNull();
+    const withInlineExampleJs = [
+      'Example: `<rantai-artifact kind="code" language="python">`',
+      '<rantai-artifact title="A > B" kind="code">',
+      "```javascript",
+      "const x = 1;",
+      "```",
+      "</rantai-artifact>",
+    ].join("\n");
+    expect(extractSource("code", withInlineExampleJs, "javascript")).toBe("const x = 1;");
   });
 });

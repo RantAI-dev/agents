@@ -123,3 +123,13 @@ export function nextTag(content: string, from: number): TagSpan | null {
     closed: true,
   };
 }
+
+/** All artifact tags in `content`, in order, skipping tags quoted in code or blockquotes. */
+export function findTagSpans(content: string): TagSpan[] {
+  const spans: TagSpan[] = [];
+  for (let pos = 0, tag = nextTag(content, 0); tag; tag = nextTag(content, pos)) {
+    spans.push(tag);
+    pos = tag.end;
+  }
+  return spans;
+}
