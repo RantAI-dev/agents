@@ -1,0 +1,40 @@
+{
+  "faces": [
+    {
+      "axes": {
+        "wght": [
+          100,
+          900
+        ]
+      },
+      "file": "Geist.ttf",
+      "ofl": "OFL.txt",
+      "sha256": "b6640630582de819084142335ddd425d52f62e075a6fef40cd0bd992973d459c",
+      "token": "brand-sans"
+    },
+    {
+      "axes": {
+        "wght": [
+          200,
+          900
+        ]
+      },
+      "file": "SourceSerif4.ttf",
+      "ofl": "OFL-SourceSerif4.txt",
+      "sha256": "97b2d4da6e3cb494b5a1e66ae176914d852ccabef49e0c02c0df25f3e39aca0b",
+      "token": "brand-serif"
+    },
+    {
+      "axes": {
+        "wght": [
+          100,
+          900
+        ]
+      },
+      "file": "GeistMono.ttf",
+      "ofl": "OFL.txt",
+      "sha256": "145e96a93840b486280030d0cf975e64f7a1e8739e361a36406b00cc03aa60a6",
+      "token": "brand-mono"
+    }
+  ]
+}

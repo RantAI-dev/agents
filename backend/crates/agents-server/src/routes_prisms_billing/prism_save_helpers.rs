@@ -42,17 +42,31 @@ pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
     }
 }
 
+/// `MOTION_MAX_SCHEMA`: 1 (default) or 2; schema-2 writes stay off until every reader ships.
+pub(super) fn motion_max_schema() -> u8 {
+    std::env::var("MOTION_MAX_SCHEMA")
+        .ok()
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .filter(|value| matches!(value, 1 | 2))
+        .unwrap_or(1)
+}
+
 /// A Motion version body must pass the typed scene validator before it is stored.
 pub(super) fn validate_motion_body(kind: PrismKind, body: &str) -> Result<(), ApiError> {
     if kind != PrismKind::Motion {
         return Ok(());
     }
-    agents_prism::validate_scene(body.as_bytes())
-        .map(|_| ())
-        .map_err(|err| {
-            ApiError::new(ErrorCode::MotionInvalid)
-                .details(serde_json::json!({ "code": err.code(), "path": err.path() }))
-        })
+    agents_prism::validate_scene(
+        body.as_bytes(),
+        agents_prism::ValidateOptions {
+            max_schema: motion_max_schema(),
+        },
+    )
+    .map(|_| ())
+    .map_err(|err| {
+        ApiError::new(ErrorCode::MotionInvalid)
+            .details(serde_json::json!({ "code": err.code(), "path": err.path() }))
+    })
 }
 
 /// Replaces any caller-supplied metadata for the entry file with the size and digest derived

@@ -9,7 +9,7 @@
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::ApiError;
-use agents_prism::{svg_diagnostics, validate_scene};
+use agents_prism::{ValidateOptions, svg_diagnostics, validate_scene};
 use agents_sandbox::{
     DeckDocument, ResolvedDesignPalette, SandboxExecError, deck_raw_diagnostics,
     evaluate_preview_check, has_mountable_react_export, validate_deck,
@@ -228,7 +228,12 @@ pub(crate) async fn validate_body(
                 outcome("invalid", diagnostics, body)
             }
         }
-        "motion" => match validate_scene(body.as_bytes()) {
+        "motion" => match validate_scene(
+            body.as_bytes(),
+            ValidateOptions {
+                max_schema: super::prism_save_helpers::motion_max_schema(),
+            },
+        ) {
             Ok(_) => outcome("ok", Vec::new(), body),
             Err(err) => outcome(
                 "invalid",
