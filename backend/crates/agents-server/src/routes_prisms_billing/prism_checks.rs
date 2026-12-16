@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::prism_repair::attempt_repair;
+use super::prism_save_helpers::is_active_tenant_member;
 use super::prism_validate::{
     CheckInput, OccurrenceKey, PendingPrismCheck, finish_validation, load_check_input,
     parse_diagnostics, validate_body,
@@ -293,9 +294,11 @@ async fn find_stranded_repair_in_tenant(
                 "edit",
                 AccessLevel::Edit,
             );
-            let can_edit = authorize(&mut user_tx, &edit_req, ErrorCode::NotFound)
-                .await
-                .is_ok();
+            let is_active = is_active_tenant_member(&mut user_tx, actor).await?;
+            let can_edit = is_active
+                && authorize(&mut user_tx, &edit_req, ErrorCode::NotFound)
+                    .await
+                    .is_ok();
             let eligible = if can_edit {
                 sqlx::query_scalar(
                     "SELECT EXISTS( \

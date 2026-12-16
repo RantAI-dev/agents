@@ -12,6 +12,7 @@ pub mod ai_policy;
 pub mod audit;
 pub mod federation;
 pub mod guard_endpoint;
+mod preflight;
 pub mod rbac;
 pub mod retracted;
 
@@ -73,6 +74,7 @@ impl DbPool {
     /// # Errors
     /// Returns `DbError::Migrate` if any migration fails.
     pub async fn migrate(&self) -> Result<(), DbError> {
+        preflight::preflight_before_0062(&self.pool).await?;
         sqlx::migrate!("./migrations").run(&self.pool).await?;
         Ok(())
     }

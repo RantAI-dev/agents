@@ -3,7 +3,7 @@
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_db::rbac::{AccessLevel, AuthzRequest};
-use agents_kernel::{ApiError, ErrorCode, FieldError};
+use agents_kernel::{ApiError, ErrorCode, FieldError, UserId};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::{ManifestFileEntry, PrismKind};
 use agents_sandbox::CodeLanguage;
@@ -276,6 +276,30 @@ pub(super) async fn reconcile_legacy_binding(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     Ok(())
+}
+
+/// Returns whether `user_id` currently holds an `'active'` membership in the transaction's tenant.
+/// Takes `FOR SHARE` on the membership row so a concurrent suspension serializes with the caller.
+pub(super) async fn is_active_tenant_member(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+) -> Result<bool, ApiError> {
+    let active: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM tenant_memberships \
+         WHERE tenant_id = $1 AND user_id = $2 AND status = 'active' \
+         FOR SHARE",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(user_id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(active.is_some())
+}
+
+/// Normalizes CRLF and lone CR line endings to LF so fence containment matches web normalization.
+pub(super) fn normalize_line_endings(input: &str) -> String {
+    input.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Returns whether `principal` currently holds `prism.view` on `prism_id`.

@@ -9,6 +9,7 @@ mod published_head;
 mod r3b_fixes;
 mod r4b_fixes;
 mod r5b_fixes;
+mod r6b_fixes;
 mod repair_guards;
 mod request_context;
 

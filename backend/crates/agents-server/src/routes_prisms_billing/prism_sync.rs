@@ -27,6 +27,7 @@ use super::dto::{
 use super::prism_save::{
     ArtifactSaveBase, KnownPrism, NotSavedReason, SaveOutcome, save_answer_artifact,
 };
+use super::prism_save_helpers::normalize_line_endings;
 use super::prisms::{parse_prism_kind, prism_kind_str};
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
@@ -642,44 +643,12 @@ async fn save_chat_prism(
         if draft_ordinals.contains(&body.ordinal) {
             return Err(ApiError::new(ErrorCode::PrismDraftNotSaved));
         }
-        if finish.as_deref() == Some("truncated") && !body.keep_incomplete {
-            return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
-        }
 
-        let (artifact, artifact_total) = match &body.fence {
-            Some(fence) => {
-                if fence.body.trim().is_empty() || !content.contains(fence.body.as_str()) {
-                    return Err(ApiError::new(ErrorCode::InvalidRequest));
-                }
-                (
-                    fence_artifact(
-                        fence.kind,
-                        fence.language,
-                        &fence.title,
-                        &fence.body,
-                        body.ordinal,
-                    ),
-                    1usize,
-                )
-            }
-            None => {
-                let parsed = parse_answer_artifacts(&content);
-                let total = parsed.len();
-                match parsed.into_iter().find(|a| a.ordinal == body.ordinal) {
-                    Some(mut found) => {
-                        if found.title.trim().is_empty() {
-                            found.title = default_title(found.kind).to_owned();
-                        }
-                        (found, total)
-                    }
-                    None => return Err(ApiError::new(ErrorCode::NotFound)),
-                }
-            }
-        };
-
-        // A replay of an occurrence the turn already stored returns that stored version; a new save
-        // of an answer that still carries a turn placeholder must not write it into a Prism. A
-        // recorded conflict stored nothing, so replacing it is a new save of the masked text.
+        // Check for an already-saved occurrence before applying new-save truncation/placeholder
+        // eligibility gates: reloading a complete artifact or fence previously kept from a
+        // truncated answer must replay (after `save_answer_artifact` verifies `prism.view` and
+        // fence digest/kind) without requiring `keepIncomplete: true` again. A recorded conflict
+        // stored nothing, so replacing it still follows new-save rules.
         let already_stored: bool = sqlx::query_scalar(
             "SELECT EXISTS( \
                SELECT 1 FROM chat_prism_occurrences o \
@@ -695,6 +664,49 @@ async fn save_chat_prism(
         .fetch_one(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        if !already_stored && finish.as_deref() == Some("truncated") && !body.keep_incomplete {
+            return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
+        }
+
+        let (artifact, artifact_total) = match &body.fence {
+            Some(fence) => {
+                let normalized_content = normalize_line_endings(&content);
+                let normalized_body = normalize_line_endings(&fence.body);
+                if normalized_body.trim().is_empty()
+                    || !normalized_content.contains(normalized_body.as_str())
+                {
+                    return Err(ApiError::new(ErrorCode::InvalidRequest));
+                }
+                (
+                    fence_artifact(
+                        fence.kind,
+                        fence.language,
+                        &fence.title,
+                        &normalized_body,
+                        body.ordinal,
+                    ),
+                    1usize,
+                )
+            }
+            None => {
+                let parsed = parse_answer_artifacts(&content);
+                let total = parsed
+                    .iter()
+                    .filter(|a| a.saveable && !draft_ordinals.contains(&a.ordinal))
+                    .count();
+                match parsed.into_iter().find(|a| a.ordinal == body.ordinal) {
+                    Some(mut found) => {
+                        if found.title.trim().is_empty() {
+                            found.title = default_title(found.kind).to_owned();
+                        }
+                        (found, total)
+                    }
+                    None => return Err(ApiError::new(ErrorCode::NotFound)),
+                }
+            }
+        };
+
         let mut repair_policy: Option<Arc<agents_guard::CompiledPolicy>> = None;
         if !already_stored {
             let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)

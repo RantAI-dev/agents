@@ -399,9 +399,11 @@ async fn upsert_prism_grant(
             ErrorCode::NotFound,
         )
         .await?;
+        // Lock the Prism row so grant upgrades/downgrades strictly serialize with in-flight
+        // `store_repaired` publication transactions.
         let prism_row: Option<(Uuid, String)> = sqlx::query_as(
             "SELECT owner_user_id, title FROM prisms \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
@@ -713,8 +715,11 @@ async fn delete_prism_grant(
             ErrorCode::NotFound,
         )
         .await?;
+        // Lock the Prism row so grant revocation strictly serializes with in-flight
+        // `store_repaired` publication transactions.
         let owner: Option<Uuid> = sqlx::query_scalar(
-            "SELECT owner_user_id FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+            "SELECT owner_user_id FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)

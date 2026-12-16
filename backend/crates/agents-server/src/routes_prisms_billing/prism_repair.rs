@@ -22,6 +22,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::prism_save::{content_type_for, entry_file_for, parse_stored_language};
+use super::prism_save_helpers::is_active_tenant_member;
 use super::prism_validate::{
     OccurrenceKey, PendingPrismCheck, ValidationOutcome, VersionValidation, validate_and_store,
     validate_body,
@@ -182,6 +183,12 @@ async fn claim_repair(
 ) -> Result<Option<RepairContext>, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
     let mut tx = tenant_tx(state, principal).await?;
+    if !is_active_tenant_member(&mut tx, principal.user_id).await? {
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        return Ok(None);
+    }
     let edit_req = resource_request(
         principal.user_id,
         "prisms",
@@ -400,6 +407,52 @@ pub async fn finish_failed_for_test(
     finish_failed(state, principal, &check, claimed_at).await;
 }
 
+/// Test hook for exercising `store_repaired` concurrency races against grant revocation.
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test hook mirroring store_repaired inputs"
+)]
+pub async fn store_repaired_for_test(
+    state: &AppState,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: String,
+    ordinal: i32,
+    prism_id: Uuid,
+    version: i32,
+    kind: &str,
+    entry_file: &str,
+    candidate: &str,
+    claimed_at: DateTime<Utc>,
+) -> bool {
+    let check = PendingPrismCheck {
+        chat_id,
+        message_id,
+        ordinal,
+        prism_id,
+        version,
+    };
+    let ctx = RepairContext {
+        kind: kind.to_owned(),
+        title: "Test".to_owned(),
+        body: String::new(),
+        model: None,
+        entry_file: entry_file.to_owned(),
+        language: None,
+        design_snapshot: None,
+        claimed_at,
+    };
+    let checked = ValidationOutcome {
+        status: "ok",
+        diagnostics: Vec::new(),
+    };
+    store_repaired(
+        state, principal, &check, &ctx, candidate, &checked, claimed_at,
+    )
+    .await
+}
+
 async fn store_repaired(
     state: &AppState,
     principal: &Principal,
@@ -431,9 +484,16 @@ async fn store_repaired(
         let _ = tx.rollback().await;
         return false;
     };
-    // Reauthorize the originating actor and recheck chat/message eligibility under the Prism lock
-    // so a grant revoked or chat/message withdrawn while the repair LLM call was in-flight cannot
-    // publish a new version.
+    // Reauthorize the originating actor, confirm active tenant membership, and lock the
+    // chat session + message rows (`FOR SHARE`) under the Prism lock so a concurrent grant
+    // revocation, membership suspension, or message withdrawal cannot race with publication.
+    if !is_active_tenant_member(&mut tx, principal.user_id)
+        .await
+        .unwrap_or(false)
+    {
+        let _ = tx.rollback().await;
+        return false;
+    }
     let edit_req = resource_request(
         principal.user_id,
         "prisms",
@@ -449,26 +509,26 @@ async fn store_repaired(
         let _ = tx.rollback().await;
         return false;
     }
-    let eligible: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM chat_sessions s \
-           JOIN chat_messages m \
-             ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
-           WHERE s.tenant_id = $1 AND s.id = $2 \
-             AND s.is_incognito = false AND s.deleted_at IS NULL \
-             AND m.status = 'active' AND m.stopped IS NULL \
-             AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
-             AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
-         )",
+    let eligible: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM chat_sessions s \
+         JOIN chat_messages m \
+           ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
+         WHERE s.tenant_id = $1 AND s.id = $2 \
+           AND s.is_incognito = false AND s.deleted_at IS NULL \
+           AND m.status = 'active' AND m.stopped IS NULL \
+           AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
+           AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
+         FOR SHARE OF s, m",
     )
     .bind(tenant)
     .bind(check.chat_id)
     .bind(&check.message_id)
     .bind(check.ordinal)
-    .fetch_one(tx.conn())
+    .fetch_optional(tx.conn())
     .await
-    .unwrap_or(false);
-    if !eligible {
+    .ok()
+    .flatten();
+    if eligible.is_none() {
         let _ = tx.rollback().await;
         return false;
     }
