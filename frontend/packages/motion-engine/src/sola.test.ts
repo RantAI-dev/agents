@@ -47,13 +47,18 @@ describe("M02 seeking the Sola film", () => {
     }
   });
 
-  test("the cut frames, rendered backwards, match the native rasters", () => {
-    for (const frame of [359, 240, 239, 120, 119, 0]) {
-      const raster = film.render(frame, SOLA_RASTER.width, SOLA_RASTER.height);
-      expect(raster.length).toBe(SOLA_RASTER.width * SOLA_RASTER.height * 4);
-      expect(sha256(raster), `frame ${frame}`).toBe(golden.get(frame)?.raster as string);
-    }
-  });
+  test(
+    "the cut frames, rendered backwards, match the native rasters",
+    () => {
+      for (const frame of [359, 240, 239, 120, 119, 0]) {
+        const raster = film.render(frame, SOLA_RASTER.width, SOLA_RASTER.height);
+        expect(raster.length).toBe(SOLA_RASTER.width * SOLA_RASTER.height * 4);
+        expect(sha256(raster), `frame ${frame}`).toBe(golden.get(frame)?.raster as string);
+      }
+      // Six full 720p rasters take ~10 s while the rest of the suite shares the CPU; 5 s default is too tight.
+    },
+    { timeout: 120_000 },
+  );
 
   test("each layer anchor projects within two design pixels and hits its own layer", () => {
     for (const a of doc.anchors) {
