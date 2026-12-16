@@ -118,7 +118,9 @@ fn skip_js_non_template_token(bytes: &[u8], from: usize) -> Option<(usize, bool)
             while i < len && byte_at(bytes, i) != Some(b'\n') {
                 i += 1;
             }
-            Some((i, true))
+            // Line comments are skipped in the structured pass without adding to `protected`,
+            // so a real closing tag on the same line (when no later close exists) is not swallowed.
+            Some((i, false))
         }
         b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'*') => {
             let mut i = from.saturating_add(2);
@@ -141,11 +143,17 @@ fn skip_js_non_template_token(bytes: &[u8], from: usize) -> Option<(usize, bool)
 
 /// Scans a JS template literal starting at `` ` `` (`from`), tracking nested `${ ... }`
 /// interpolations, braces, strings, comments, and nested template literals.
-fn skip_js_template(bytes: &[u8], from: usize) -> (usize, bool) {
+/// Balanced nested literals are recorded into `protected` even if the outer template is unfinished.
+fn skip_js_template(
+    bytes: &[u8],
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> (usize, bool) {
     let len = bytes.len();
     let mut i = from.saturating_add(1);
     let mut in_template = true;
     let mut brace_depths: Vec<usize> = Vec::new();
+    let mut template_starts: Vec<usize> = vec![from];
     while i < len {
         let c = bytes.get(i).copied().unwrap_or(0);
         if in_template {
@@ -155,9 +163,11 @@ fn skip_js_template(bytes: &[u8], from: usize) -> (usize, bool) {
             }
             if c == b'`' {
                 i = i.saturating_add(1);
+                let start = template_starts.pop().unwrap_or(from);
                 if brace_depths.is_empty() {
                     return (i, true);
                 }
+                protected.push((start, i));
                 in_template = false;
                 continue;
             }
@@ -183,9 +193,13 @@ fn skip_js_template(bytes: &[u8], from: usize) -> (usize, bool) {
                 }
             }
         } else if c == b'`' {
+            template_starts.push(i);
             in_template = true;
             i = i.saturating_add(1);
-        } else if let Some((next, _)) = skip_js_non_template_token(bytes, i) {
+        } else if let Some((next, closed)) = skip_js_non_template_token(bytes, i) {
+            if closed {
+                protected.push((i, next));
+            }
             i = next;
         } else {
             i = i.saturating_add(1);
@@ -196,9 +210,13 @@ fn skip_js_template(bytes: &[u8], from: usize) -> (usize, bool) {
 
 /// Advances past a JS string, template literal, or comment starting at `from`, returning
 /// `(next_pos, closed)` or `None` if `from` does not begin one.
-fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
+fn skip_js_token(
+    bytes: &[u8],
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, bool)> {
     if byte_at(bytes, from) == Some(b'`') {
-        Some(skip_js_template(bytes, from))
+        Some(skip_js_template(bytes, from, protected))
     } else {
         skip_js_non_template_token(bytes, from)
     }
@@ -208,13 +226,47 @@ fn is_ident_or_close(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b')' | b']')
 }
 
+fn precedes_jsx_keyword(bytes: &[u8], at: usize) -> bool {
+    let mut start = at;
+    while start > 0
+        && byte_at(bytes, start - 1)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    {
+        start -= 1;
+    }
+    if start == at || (start > 0 && byte_at(bytes, start - 1) == Some(b'.')) {
+        return false;
+    }
+    matches!(
+        bytes.get(start..at),
+        Some(
+            b"return"
+                | b"yield"
+                | b"await"
+                | b"throw"
+                | b"case"
+                | b"else"
+                | b"default"
+                | b"typeof"
+                | b"void"
+                | b"delete"
+                | b"in"
+                | b"of"
+        )
+    )
+}
+
 /// Returns true when `<` at `at` begins a JSX opening tag (or fragment `<>`) rather than a
 /// comparison operator or TypeScript generic parameter list.
 fn is_jsx_open_start(bytes: &[u8], at: usize, in_text: bool) -> bool {
     let Some(next) = byte_at(bytes, at.saturating_add(1)) else {
         return false;
     };
-    if !in_text && at > 0 && byte_at(bytes, at - 1).is_some_and(is_ident_or_close) {
+    if !in_text
+        && at > 0
+        && byte_at(bytes, at - 1).is_some_and(is_ident_or_close)
+        && !precedes_jsx_keyword(bytes, at)
+    {
         return false;
     }
     if next == b'>' {
@@ -273,7 +325,7 @@ fn find_close_js(
         let b = bytes.get(i).copied().unwrap_or(0);
         match stack.last().copied() {
             None | Some(JsxFrame::Expr(_)) => {
-                if let Some((next, closed)) = skip_js_token(bytes, i) {
+                if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
                     if closed {
                         protected.push((i, next));
                     }
@@ -391,12 +443,10 @@ fn find_close_code(
             return Some((i, end));
         }
         if byte_at(bytes, i) == Some(b'#') {
-            let start = i;
             while i < len && byte_at(bytes, i) != Some(b'\n') {
                 i += 1;
             }
-            protected.push((start, i));
-        } else if let Some((next, closed)) = skip_js_token(bytes, i) {
+        } else if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
             if closed {
                 protected.push((i, next));
             }
@@ -572,7 +622,7 @@ fn skip_script_body(bytes: &[u8], from: usize, protected: &mut Vec<(usize, usize
             protected.push((start, i));
             continue;
         }
-        if let Some((next, closed)) = skip_js_token(bytes, i) {
+        if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
             if closed {
                 protected.push((i, next));
             }

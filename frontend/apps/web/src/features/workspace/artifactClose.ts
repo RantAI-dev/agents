@@ -123,7 +123,7 @@ function skipJsNonTemplateToken(
   if (c === "/" && content[from + 1] === "/") {
     let i = from + 2;
     while (i < content.length && content[i] !== "\n") i++;
-    return { next: i, closed: true };
+    return { next: i, closed: false };
   }
   if (c === "/" && content[from + 1] === "*") {
     const stop = content.indexOf("*/", from + 2);
@@ -133,10 +133,15 @@ function skipJsNonTemplateToken(
 }
 
 /** Scans a JS template literal starting at backtick `from`, tracking nested `${ ... }`. */
-function skipJsTemplate(content: string, from: number): { next: number; closed: boolean } {
+function skipJsTemplate(
+  content: string,
+  from: number,
+  protectedSpans: Span[],
+): { next: number; closed: boolean } {
   let i = from + 1;
   let inTemplate = true;
   const braceDepths: number[] = [];
+  const templateStarts: number[] = [from];
   while (i < content.length) {
     const c = content[i];
     if (inTemplate) {
@@ -146,7 +151,9 @@ function skipJsTemplate(content: string, from: number): { next: number; closed: 
       }
       if (c === "`") {
         i++;
+        const start = templateStarts.pop() ?? from;
         if (braceDepths.length === 0) return { next: i, closed: true };
+        protectedSpans.push([start, i]);
         inTemplate = false;
         continue;
       }
@@ -174,32 +181,71 @@ function skipJsTemplate(content: string, from: number): { next: number; closed: 
         }
       }
     } else if (c === "`") {
+      templateStarts.push(i);
       inTemplate = true;
       i++;
     } else {
       const token = skipJsNonTemplateToken(content, i);
-      i = token ? token.next : i + 1;
+      if (token) {
+        if (token.closed) protectedSpans.push([i, token.next]);
+        i = token.next;
+      } else {
+        i++;
+      }
     }
   }
   return { next: content.length, closed: false };
 }
 
 /** Advances past a JS string, template literal, or comment at `from`, or returns null. */
-function skipJsToken(content: string, from: number): { next: number; closed: boolean } | null {
-  if (content[from] === "`") return skipJsTemplate(content, from);
+function skipJsToken(
+  content: string,
+  from: number,
+  protectedSpans: Span[],
+): { next: number; closed: boolean } | null {
+  if (content[from] === "`") return skipJsTemplate(content, from, protectedSpans);
   return skipJsNonTemplateToken(content, from);
 }
 
 const ASCII_WS = /[ \t\n\r\f]/;
 const IDENT_OR_CLOSE = /[A-Za-z0-9_$)\]]/;
+const IDENT_CHAR = /[A-Za-z0-9_$]/;
+const JSX_PREFIX_KEYWORDS = new Set([
+  "return",
+  "yield",
+  "await",
+  "throw",
+  "case",
+  "else",
+  "default",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "of",
+]);
 const TAG_START = /[A-Za-z_$]/;
 const TAG_NAME_CHAR = /[A-Za-z0-9_$.:-]/;
 const TAG_AFTER_WS = /[A-Za-z_>${/]/;
 
+function precedesJsxKeyword(content: string, at: number): boolean {
+  let start = at;
+  while (start > 0 && IDENT_CHAR.test(content[start - 1] ?? "")) start--;
+  if (start === at || (start > 0 && content[start - 1] === ".")) return false;
+  return JSX_PREFIX_KEYWORDS.has(content.slice(start, at));
+}
+
 function isJsxOpenStart(content: string, at: number, inText: boolean): boolean {
   const next = content[at + 1];
   if (next === undefined) return false;
-  if (!inText && at > 0 && IDENT_OR_CLOSE.test(content[at - 1] ?? "")) return false;
+  if (
+    !inText &&
+    at > 0 &&
+    IDENT_OR_CLOSE.test(content[at - 1] ?? "") &&
+    !precedesJsxKeyword(content, at)
+  ) {
+    return false;
+  }
   if (next === ">") return true;
   if (!TAG_START.test(next)) return false;
   let k = at + 2;
@@ -231,7 +277,7 @@ function closeInJs(
     const c = content[i] ?? "";
     const top = stack[stack.length - 1];
     if (!top || top.kind === "expr") {
-      const token = skipJsToken(content, i);
+      const token = skipJsToken(content, i, protectedSpans);
       if (token) {
         if (token.closed) protectedSpans.push([i, token.next]);
         i = token.next;
@@ -325,11 +371,9 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     if (content[i] === "#") {
-      const start = i;
       while (i < content.length && content[i] !== "\n") i++;
-      protectedSpans.push([start, i]);
     } else {
-      const token = skipJsToken(content, i);
+      const token = skipJsToken(content, i, protectedSpans);
       if (token) {
         if (token.closed) protectedSpans.push([i, token.next]);
         i = token.next;
@@ -432,7 +476,7 @@ function skipScriptBody(content: string, from: number, protectedSpans: Span[]): 
       protectedSpans.push([start, i]);
       continue;
     }
-    const token = skipJsToken(content, i);
+    const token = skipJsToken(content, i, protectedSpans);
     if (token) {
       if (token.closed) protectedSpans.push([i, token.next]);
       i = token.next;

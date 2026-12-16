@@ -490,6 +490,49 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "generic code with hash or line comment on the closing line does not swallow the real close",
+      "content": "<rantai-artifact kind=\"code\">class A { #x = 1 }</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "class A { #x = 1 }",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "unfinished outer JS template literal still protects nested template close literal",
+      "content": "<rantai-artifact kind=\"code\" language=\"javascript\">const x = `outer ${`</rantai-artifact>`}",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const x = `outer ${`</rantai-artifact>`}",
+          "language": "javascript",
+          "unnamed": true,
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "compact return<p> JSX with apostrophe and trailing prose apostrophe closes cleanly",
+      "content": "<rantai-artifact kind=\"react\">export default () => {return<p>It's fine</p>}</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => {return<p>It's fine</p>}",
+          "language": null,
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [
