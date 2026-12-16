@@ -649,21 +649,47 @@ async fn create_prism_version(
                 ))
             })
     };
+    let files_nonempty = body.files.as_ref().is_some_and(|files| !files.is_empty());
     let mut files = body.files.unwrap_or_default();
-    let stored_body: Option<String> = body.patch.is_some().then_some(head_body);
-    let resolved_body = match version_content(
-        body.patch.as_deref(),
-        body.body_content.as_deref(),
-        body.base_html.as_deref(),
-        stored_body.as_deref().unwrap_or(""),
-    ) {
-        Ok(value) => value,
-        Err(code) => return ApiError::new(code).into_response(&req_id),
-    };
-    let body_content = if body.patch.is_some() || body.body_content.is_some() {
-        Some(resolved_body)
+    let body_content = if let Some(operations) = body.operations.as_deref() {
+        if kind != PrismKind::Motion
+            || body.body_content.is_some()
+            || body.patch.is_some()
+            || files_nonempty
+            || body.expected_base_version != Some(latest_version)
+        {
+            return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
+        }
+        let approved = body.approved_operations.as_deref().unwrap_or(&[]);
+        match super::motion_direct::resolve_direct_operations(
+            tx.conn(),
+            principal.tenant_id.as_uuid(),
+            latest_version,
+            &head_body,
+            operations,
+            approved,
+        )
+        .await
+        {
+            Ok(candidate) => Some(candidate),
+            Err(err) => return err.into_response(&req_id),
+        }
     } else {
-        None
+        let stored_body: Option<String> = body.patch.is_some().then_some(head_body.clone());
+        let resolved_body = match version_content(
+            body.patch.as_deref(),
+            body.body_content.as_deref(),
+            body.base_html.as_deref(),
+            stored_body.as_deref().unwrap_or(""),
+        ) {
+            Ok(value) => value,
+            Err(code) => return ApiError::new(code).into_response(&req_id),
+        };
+        if body.patch.is_some() || body.body_content.is_some() {
+            Some(resolved_body)
+        } else {
+            None
+        }
     };
     // The entry file's size and hash are computed here from the text that will be stored, never
     // trusted from a caller-supplied file entry describing the same path.

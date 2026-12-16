@@ -24,6 +24,10 @@ pub(crate) mod default_agents;
 pub mod dto;
 mod erasure;
 mod idempotency;
+mod motion_direct;
+mod motion_proposal_dto;
+mod motion_proposal_generate;
+mod motion_proposals;
 pub mod prism_checks;
 mod prism_comment_motion;
 mod prism_comment_store;
@@ -53,6 +57,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(prisms::router())
         .merge(prism_comments::router())
         .merge(prism_motion_media::router())
+        .merge(motion_proposals::router())
         .merge(agents_mcp::router())
         .merge(avatars::router())
         .merge(agent_versions::router())

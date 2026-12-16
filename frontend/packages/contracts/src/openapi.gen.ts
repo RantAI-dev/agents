@@ -2825,6 +2825,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/motion/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_motion_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/motion/proposals/{proposalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_motion_proposal"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_motion_proposal"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/motion/proposals/{proposalId}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["accept_motion_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/preview-url": {
         parameters: {
             query?: never;
@@ -2899,6 +2947,38 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["create_prism_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/versions/{version}/motion/poster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_motion_poster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/versions/{version}/motion/stills/{assetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_motion_still"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3245,6 +3325,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AcceptMotionProposalRequest: {
+            candidateDigest: string;
+            /** Format: int32 */
+            expectedBaseVersion: number;
+            resolveRootIds: string[];
+        };
         AccessCheckRequest: {
             featureKey: string;
             permission: string;
@@ -4076,6 +4162,16 @@ export interface components {
             summary?: string | null;
             title?: string | null;
         };
+        CreateMotionProposalRequest: {
+            allowAssetReplacement?: boolean;
+            allowDurationChange?: boolean;
+            allowReparenting?: boolean;
+            /** Format: int32 */
+            expectedBaseVersion: number;
+            instruction?: string | null;
+            scope?: string | null;
+            threads: components["schemas"]["MotionProposalThreadRef"][];
+        };
         CreateOrgUnitRequest: {
             name: string;
             /** Format: uuid */
@@ -4106,6 +4202,9 @@ export interface components {
             title: string;
         };
         CreatePrismVersionRequest: {
+            /** @description Allowlist operations in `operations` that need explicit approval (`replaceApprovedAsset`,
+             *     `setShotDuration`, `setParent`). */
+            approvedOperations?: string[] | null;
             baseHtml?: string | null;
             bodyContent?: string | null;
             /** Format: uuid */
@@ -4120,6 +4219,8 @@ export interface components {
             language?: null | components["schemas"]["CodeLanguage"];
             /** @description The model that wrote this version when made by AI (e.g. Studio Quick Edit / Fix with AI). */
             model?: string | null;
+            /** @description Direct Motion overrides through the §11.14 operation allowlist instead of a full body. */
+            operations?: unknown[] | null;
             origin?: null | components["schemas"]["PrismVersionOrigin"];
             patch?: components["schemas"]["RidPatchOp"][] | null;
             /** @description Re-resolve the design snapshot even when the same design system is repeated. */
@@ -5219,6 +5320,55 @@ export interface components {
             /** Format: int64 */
             amount: number;
             currency: components["schemas"]["Currency"];
+        };
+        MotionProposalCreatedDto: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            retryAfterMs: number;
+            state: string;
+        };
+        MotionProposalDto: {
+            /** Format: int32 */
+            acceptedVersion?: number | null;
+            affectedScope: unknown;
+            allowAssetReplacement: boolean;
+            allowDurationChange: boolean;
+            allowReparenting: boolean;
+            /** Format: int32 */
+            baseVersion: number;
+            candidateBody?: string | null;
+            candidateDigest?: string | null;
+            createdAt: string;
+            diagnostics: string[];
+            /** Format: int32 */
+            durationDeltaFrames: number;
+            errorCode?: string | null;
+            expiresAt: string;
+            /** Format: uuid */
+            id: string;
+            operations: unknown[];
+            outcomes: components["schemas"]["MotionProposalOutcomeDto"][];
+            /** Format: int64 */
+            retryAfterMs?: number | null;
+            scope: string;
+            state: string;
+            threads: components["schemas"]["MotionProposalThreadRef"][];
+            updatedAt: string;
+        };
+        MotionProposalOutcomeDto: {
+            result: string;
+            /** Format: uuid */
+            rootId: string;
+            summary: string;
+        };
+        MotionProposalThreadRef: {
+            /** Format: int32 */
+            placementRevision: number;
+            /** Format: uuid */
+            rootId: string;
+            /** Format: int32 */
+            threadRevision: number;
         };
         MoveChatProjectRequest: {
             /** Format: uuid */
@@ -15426,6 +15576,201 @@ export interface operations {
             };
         };
     };
+    create_motion_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMotionProposalRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionProposalCreatedDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_motion_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionProposalDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_motion_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    accept_motion_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptMotionProposalRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismVersionDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     create_prism_preview_url: {
         parameters: {
             query?: never;
@@ -15629,6 +15974,77 @@ export interface operations {
                 content?: never;
             };
             /** @description Missing, ungranted, or cross-tenant prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_motion_poster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rendered PNG poster of this version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_motion_still: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+                assetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Normalized PNG still for an asset of this version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;

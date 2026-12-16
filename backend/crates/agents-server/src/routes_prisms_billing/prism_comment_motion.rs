@@ -1,6 +1,6 @@
 //! Motion comment anchor validation against a stored scene, with a bounded prepared-film cache.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use agents_kernel::{ApiError, ErrorCode};
 use agents_motion::{Film, Fonts};
@@ -13,12 +13,10 @@ use uuid::Uuid;
 use crate::AppState;
 
 /// Packaged faces parsed once per process; anchor validation must not rebuild them per request.
-static FONTS: OnceLock<Fonts> = OnceLock::new();
-
 pub(crate) const FILM_CACHE_CAPACITY: usize = 32;
 
-fn packaged_fonts() -> &'static Fonts {
-    FONTS.get_or_init(Fonts::packaged)
+pub(crate) fn packaged_fonts() -> &'static Fonts {
+    agents_worker::motion::packaged_fonts()
 }
 
 #[derive(Debug, Deserialize)]

@@ -10841,6 +10841,251 @@
         ]
       }
     },
+    "/v1/prisms/{id}/motion/proposals": {
+      "post": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "create_motion_proposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMotionProposalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MotionProposalCreatedDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/prisms/{id}/motion/proposals/{proposalId}": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "get_motion_proposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "proposalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MotionProposalDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "delete_motion_proposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "proposalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/prisms/{id}/motion/proposals/{proposalId}/accept": {
+      "post": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "accept_motion_proposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "proposalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptMotionProposalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrismVersionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/preview-url": {
       "post": {
         "tags": [
@@ -12509,6 +12754,31 @@
   },
   "components": {
     "schemas": {
+      "AcceptMotionProposalRequest": {
+        "type": "object",
+        "required": [
+          "expectedBaseVersion",
+          "candidateDigest",
+          "resolveRootIds"
+        ],
+        "properties": {
+          "candidateDigest": {
+            "type": "string"
+          },
+          "expectedBaseVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "resolveRootIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "AccessCheckRequest": {
         "type": "object",
         "required": [
@@ -15559,6 +15829,47 @@
         },
         "additionalProperties": false
       },
+      "CreateMotionProposalRequest": {
+        "type": "object",
+        "required": [
+          "expectedBaseVersion",
+          "threads"
+        ],
+        "properties": {
+          "allowAssetReplacement": {
+            "type": "boolean"
+          },
+          "allowDurationChange": {
+            "type": "boolean"
+          },
+          "allowReparenting": {
+            "type": "boolean"
+          },
+          "expectedBaseVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "instruction": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MotionProposalThreadRef"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateOrgUnitRequest": {
         "type": "object",
         "required": [
@@ -15690,6 +16001,16 @@
       "CreatePrismVersionRequest": {
         "type": "object",
         "properties": {
+          "approvedOperations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowlist operations in `operations` that need explicit approval (`replaceApprovedAsset`,\n`setShotDuration`, `setParent`)."
+          },
           "baseHtml": {
             "type": [
               "string",
@@ -15749,6 +16070,14 @@
               "null"
             ],
             "description": "The model that wrote this version when made by AI (e.g. Studio Quick Edit / Fix with AI)."
+          },
+          "operations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {},
+            "description": "Direct Motion overrides through the §11.14 operation allowlist instead of a full body."
           },
           "origin": {
             "oneOf": [
@@ -19850,6 +20179,187 @@
           },
           "currency": {
             "$ref": "#/components/schemas/Currency"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionProposalCreatedDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "retryAfterMs"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "retryAfterMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionProposalDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "baseVersion",
+          "state",
+          "scope",
+          "allowDurationChange",
+          "allowAssetReplacement",
+          "allowReparenting",
+          "durationDeltaFrames",
+          "threads",
+          "operations",
+          "outcomes",
+          "affectedScope",
+          "diagnostics",
+          "expiresAt",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "acceptedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "affectedScope": {},
+          "allowAssetReplacement": {
+            "type": "boolean"
+          },
+          "allowDurationChange": {
+            "type": "boolean"
+          },
+          "allowReparenting": {
+            "type": "boolean"
+          },
+          "baseVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "candidateBody": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "candidateDigest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "durationDeltaFrames": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operations": {
+            "type": "array",
+            "items": {}
+          },
+          "outcomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MotionProposalOutcomeDto"
+            }
+          },
+          "retryAfterMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MotionProposalThreadRef"
+            }
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionProposalOutcomeDto": {
+        "type": "object",
+        "required": [
+          "rootId",
+          "result",
+          "summary"
+        ],
+        "properties": {
+          "result": {
+            "type": "string"
+          },
+          "rootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionProposalThreadRef": {
+        "type": "object",
+        "required": [
+          "rootId",
+          "threadRevision",
+          "placementRevision"
+        ],
+        "properties": {
+          "placementRevision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "rootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "threadRevision": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
