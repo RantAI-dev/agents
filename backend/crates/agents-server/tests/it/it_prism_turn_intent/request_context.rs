@@ -87,9 +87,10 @@ async fn focus_prism_beats_a_more_recently_touched_prism() -> TestResult {
     let chat = fx.chat(&fx.tok_owner, false).await?;
     let two = format!(
         "{}\n{}",
-        Fx::tag("doc", "<h1>DOCBODYTOKEN</h1>"),
-        "<rantai-artifact id=\"notes\" kind=\"html\" title=\"Notes\">\
-         <h1>NOTESBODYTOKEN</h1></rantai-artifact>"
+        Fx::svg_tag("doc", "DOCBODYTOKEN"),
+        "<rantai-artifact id=\"notes\" kind=\"svg\" title=\"Notes\">\
+         <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 80 30\">\
+         <text x=\"4\" y=\"18\">NOTESBODYTOKEN</text></svg></rantai-artifact>"
     );
     fx.stub.enqueue(&two)?;
     fx.turn(chat, json!({ "content": "make two things" }))
@@ -105,8 +106,13 @@ async fn focus_prism_beats_a_more_recently_touched_prism() -> TestResult {
             .cloned()
             .ok_or("notes prism")?,
     )?;
-    fx.studio_version(notes_prism, "<h1>NOTESNEWTOKEN</h1>", 1)
-        .await?;
+    fx.studio_version(
+        notes_prism,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 80 30\">\
+         <text x=\"4\" y=\"18\">NOTESNEWTOKEN</text></svg>",
+        1,
+    )
+    .await?;
 
     // Paired control: without focus, the most recently touched Prism is shown.
     fx.stub.enqueue("plain follow-up")?;

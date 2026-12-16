@@ -22,6 +22,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::prism_save::{content_type_for, entry_file_for, parse_stored_language};
+use super::prism_save_helpers::is_active_tenant_member;
 use super::prism_validate::{
     OccurrenceKey, PendingPrismCheck, ValidationOutcome, VersionValidation, validate_and_store,
     validate_body,
@@ -182,6 +183,12 @@ async fn claim_repair(
 ) -> Result<Option<RepairContext>, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
     let mut tx = tenant_tx(state, principal).await?;
+    if !is_active_tenant_member(&mut tx, principal.user_id).await? {
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        return Ok(None);
+    }
     let edit_req = resource_request(
         principal.user_id,
         "prisms",
@@ -400,6 +407,146 @@ pub async fn finish_failed_for_test(
     finish_failed(state, principal, &check, claimed_at).await;
 }
 
+/// Test hook for exercising `store_repaired` concurrency races against grant revocation,
+/// message withdrawal, and follow-up turns.
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test hook mirroring store_repaired inputs"
+)]
+pub async fn store_repaired_for_test(
+    state: &AppState,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: String,
+    ordinal: i32,
+    prism_id: Uuid,
+    version: i32,
+    kind: &str,
+    entry_file: &str,
+    candidate: &str,
+    claimed_at: DateTime<Utc>,
+) -> bool {
+    store_repaired_with_barriers_for_test(
+        state, principal, chat_id, message_id, ordinal, prism_id, version, kind, entry_file,
+        candidate, claimed_at, None,
+    )
+    .await
+}
+
+/// Stage at which `store_repaired_with_barriers_for_test` pauses on its test barriers.
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RepairBarrierStage {
+    /// Pause after locking `chat_sessions` (`FOR UPDATE`) and `chat_messages` (`FOR SHARE`),
+    /// before locking `prisms` (`FOR UPDATE`).
+    AfterSessionLock,
+    /// Pause after locking both `chat_sessions`/`chat_messages` and `prisms` (`FOR UPDATE`).
+    AfterPrismLock,
+}
+
+/// Test hook for deterministically coordinating `store_repaired` at a chosen lock boundary.
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test hook mirroring store_repaired inputs"
+)]
+pub async fn store_repaired_with_barriers_for_test(
+    state: &AppState,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: String,
+    ordinal: i32,
+    prism_id: Uuid,
+    version: i32,
+    kind: &str,
+    entry_file: &str,
+    candidate: &str,
+    claimed_at: DateTime<Utc>,
+    lock_barriers: Option<(
+        RepairBarrierStage,
+        std::sync::Arc<tokio::sync::Barrier>,
+        std::sync::Arc<tokio::sync::Barrier>,
+    )>,
+) -> bool {
+    store_repaired_with_pid_barriers_for_test(
+        state,
+        principal,
+        chat_id,
+        message_id,
+        ordinal,
+        prism_id,
+        version,
+        kind,
+        entry_file,
+        candidate,
+        claimed_at,
+        lock_barriers,
+        None,
+    )
+    .await
+}
+
+/// Variant of `store_repaired_with_barriers_for_test` that writes `pg_backend_pid()` to `pid_out`.
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test hook mirroring store_repaired plus PID"
+)]
+pub async fn store_repaired_with_pid_barriers_for_test(
+    state: &AppState,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: String,
+    ordinal: i32,
+    prism_id: Uuid,
+    version: i32,
+    kind: &str,
+    entry_file: &str,
+    candidate: &str,
+    claimed_at: DateTime<Utc>,
+    lock_barriers: Option<(
+        RepairBarrierStage,
+        std::sync::Arc<tokio::sync::Barrier>,
+        std::sync::Arc<tokio::sync::Barrier>,
+    )>,
+    pid_out: Option<std::sync::Arc<std::sync::atomic::AtomicI32>>,
+) -> bool {
+    let check = PendingPrismCheck {
+        chat_id,
+        message_id,
+        ordinal,
+        prism_id,
+        version,
+    };
+    let ctx = RepairContext {
+        kind: kind.to_owned(),
+        title: "Test".to_owned(),
+        body: String::new(),
+        model: None,
+        entry_file: entry_file.to_owned(),
+        language: None,
+        design_snapshot: None,
+        claimed_at,
+    };
+    let checked = ValidationOutcome {
+        status: "ok",
+        diagnostics: Vec::new(),
+    };
+    store_repaired_inner(
+        state,
+        principal,
+        &check,
+        &ctx,
+        candidate,
+        &checked,
+        claimed_at,
+        lock_barriers,
+        pid_out,
+    )
+    .await
+}
+
 async fn store_repaired(
     state: &AppState,
     principal: &Principal,
@@ -409,6 +556,31 @@ async fn store_repaired(
     checked: &ValidationOutcome,
     claimed_at: DateTime<Utc>,
 ) -> bool {
+    store_repaired_inner(
+        state, principal, check, ctx, candidate, checked, claimed_at, None, None,
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal helper separating test lock barriers from production store_repaired"
+)]
+async fn store_repaired_inner(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+    ctx: &RepairContext,
+    candidate: &str,
+    checked: &ValidationOutcome,
+    claimed_at: DateTime<Utc>,
+    lock_barriers: Option<(
+        RepairBarrierStage,
+        std::sync::Arc<tokio::sync::Barrier>,
+        std::sync::Arc<tokio::sync::Barrier>,
+    )>,
+    pid_out: Option<std::sync::Arc<std::sync::atomic::AtomicI32>>,
+) -> bool {
     let tenant = principal.tenant_id.as_uuid();
     let Some(kind) = parse_prism_kind(&ctx.kind) else {
         return false;
@@ -416,6 +588,58 @@ async fn store_repaired(
     let Ok(mut tx) = tenant_tx(state, principal).await else {
         return false;
     };
+    // Lock `chat_sessions` (`FOR UPDATE`) FIRST — matching `turn_store` and `save_chat_prism` —
+    // then `chat_messages` (`FOR SHARE`), then `prisms` (`FOR UPDATE`), so concurrent follow-up
+    // turns, manual saves, and repair publications strictly serialize on the session and cannot
+    // deadlock on `chat_prism_bindings` <-> `prisms`.
+    let session_live: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM chat_sessions \
+         WHERE tenant_id = $1 AND id = $2 AND is_incognito = false AND deleted_at IS NULL \
+         FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .fetch_optional(tx.conn())
+    .await
+    .ok()
+    .flatten();
+    if session_live.is_none() {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    let message_eligible: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM chat_messages \
+         WHERE tenant_id = $1 AND session_id = $2 AND id = $3::uuid \
+           AND status = 'active' AND stopped IS NULL \
+           AND (finish_outcome IS NULL OR finish_outcome NOT IN ('failed', 'truncated')) \
+           AND NOT ($4 = ANY(COALESCE(prism_draft_ordinals, '{}'))) \
+         FOR SHARE",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .bind(&check.message_id)
+    .bind(check.ordinal)
+    .fetch_optional(tx.conn())
+    .await
+    .ok()
+    .flatten();
+    if message_eligible.is_none() {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    if let Some((RepairBarrierStage::AfterSessionLock, ref locked_barrier, ref release_barrier)) =
+        lock_barriers
+    {
+        if let Some(ref slot) = pid_out
+            && let Ok(pid) = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                .fetch_one(tx.conn())
+                .await
+        {
+            slot.store(pid, std::sync::atomic::Ordering::SeqCst);
+        }
+        locked_barrier.wait().await;
+        release_barrier.wait().await;
+    }
     // A newer version saved meanwhile wins; the repair goes nowhere.
     let head: Option<i32> = sqlx::query_scalar(
         "SELECT latest_version FROM prisms \
@@ -431,9 +655,21 @@ async fn store_repaired(
         let _ = tx.rollback().await;
         return false;
     };
-    // Reauthorize the originating actor and recheck chat/message eligibility under the Prism lock
-    // so a grant revoked or chat/message withdrawn while the repair LLM call was in-flight cannot
-    // publish a new version.
+    if let Some((RepairBarrierStage::AfterPrismLock, locked_barrier, release_barrier)) =
+        lock_barriers
+    {
+        locked_barrier.wait().await;
+        release_barrier.wait().await;
+    }
+    // Reauthorize the originating actor and confirm active tenant membership under both locks so
+    // a concurrent grant revocation, membership suspension, or message withdrawal cannot race.
+    if !is_active_tenant_member(&mut tx, principal.user_id)
+        .await
+        .unwrap_or(false)
+    {
+        let _ = tx.rollback().await;
+        return false;
+    }
     let edit_req = resource_request(
         principal.user_id,
         "prisms",
@@ -446,29 +682,6 @@ async fn store_repaired(
         .await
         .is_err()
     {
-        let _ = tx.rollback().await;
-        return false;
-    }
-    let eligible: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM chat_sessions s \
-           JOIN chat_messages m \
-             ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
-           WHERE s.tenant_id = $1 AND s.id = $2 \
-             AND s.is_incognito = false AND s.deleted_at IS NULL \
-             AND m.status = 'active' AND m.stopped IS NULL \
-             AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
-             AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
-         )",
-    )
-    .bind(tenant)
-    .bind(check.chat_id)
-    .bind(&check.message_id)
-    .bind(check.ordinal)
-    .fetch_one(tx.conn())
-    .await
-    .unwrap_or(false);
-    if !eligible {
         let _ = tx.rollback().await;
         return false;
     }

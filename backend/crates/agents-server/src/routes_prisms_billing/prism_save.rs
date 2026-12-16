@@ -18,8 +18,9 @@ use uuid::Uuid;
 use super::prism_occurrence::write_occurrence;
 use super::prism_save_helpers::{
     advisory_lock, can_view_prism, design_for_base, effective_design_for_version, is_known_prism,
-    known_head_for, known_shown_for, matches_repaired_predecessor, reconcile_legacy_binding,
-    saved_by_old_client, scoped_binding_key, shown_base_version, upsert_binding,
+    known_head_for, known_shown_for, matches_repaired_predecessor, matches_version_normalized_body,
+    reconcile_legacy_binding, saved_by_old_client, scoped_binding_key, shown_base_version,
+    upsert_binding,
 };
 pub(crate) use super::prism_save_helpers::{check_language_conflict, set_entry_file_metadata};
 pub use super::prism_save_helpers::{
@@ -71,6 +72,13 @@ pub struct ArtifactSaveBase {
     /// Specific Prism ID whose restore intent is permitted (used when `explicit_prism_id` is not
     /// set, e.g. manual save of a truncated turn).
     pub explicit_restore_prism_id: Option<Uuid>,
+    /// True when creating a new Prism or version is blocked because the answer was truncated and
+    /// `keepIncomplete` was not set. Enforced under the occurrence lock so concurrent deletion of
+    /// a previously saved Prism cannot bypass truncation gating.
+    pub truncated_blocked: bool,
+    /// True when creating a new Prism or version is blocked because the answer still contains an
+    /// unrestored guard placeholder. Enforced under the occurrence lock.
+    pub placeholder_blocked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,7 +368,17 @@ pub async fn save_answer_artifact(
                     return Err(ApiError::new(ErrorCode::InvalidRequest));
                 }
                 if sha != requested_sha {
-                    let matches_pre_repair = outcome != "conflict"
+                    let matches_legacy_crlf = outcome != "conflict"
+                        && matches_version_normalized_body(
+                            tx,
+                            tenant,
+                            prism_id,
+                            version,
+                            &artifact.body,
+                        )
+                        .await?;
+                    let matches_pre_repair = !matches_legacy_crlf
+                        && outcome != "conflict"
                         && repair_status.as_deref() == Some("repaired")
                         && matches_repaired_predecessor(
                             tx,
@@ -370,12 +388,18 @@ pub async fn save_answer_artifact(
                             &artifact.body,
                         )
                         .await?;
-                    if !matches_pre_repair {
+                    if !matches_legacy_crlf && !matches_pre_repair {
                         return Err(ApiError::new(ErrorCode::InvalidRequest));
                     }
                 }
             }
             if outcome == "conflict" {
+                if base.truncated_blocked {
+                    return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
+                }
+                if base.placeholder_blocked {
+                    return Err(ApiError::new(ErrorCode::PrismPlaceholderUnrestored));
+                }
                 if !base.replace_newer || base.expected_version != Some(latest_version) {
                     return Ok(SaveOutcome::Conflict {
                         binding_key: slug,
@@ -402,7 +426,14 @@ pub async fn save_answer_artifact(
                 }));
             }
         } else {
-            // Its Prism was deleted, so this card has nothing to open: the save below makes a new one.
+            // Its Prism was deleted, so this card has nothing to open: new-save gates apply
+            // before removing the stale occurrence or creating a replacement Prism.
+            if base.truncated_blocked {
+                return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
+            }
+            if base.placeholder_blocked {
+                return Err(ApiError::new(ErrorCode::PrismPlaceholderUnrestored));
+            }
             sqlx::query(
                 "DELETE FROM chat_prism_occurrences \
                  WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
@@ -415,6 +446,15 @@ pub async fn save_answer_artifact(
             .await
             .map_err(|_| internal())?;
         }
+    }
+
+    // No live saved occurrence existed under the occurrence lock; enforce new-save truncation
+    // and placeholder gates before creating a new Prism or version.
+    if base.truncated_blocked {
+        return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
+    }
+    if base.placeholder_blocked {
+        return Err(ApiError::new(ErrorCode::PrismPlaceholderUnrestored));
     }
 
     // The stored message decides eligibility, never the caller's copy of it.

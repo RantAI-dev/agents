@@ -5,6 +5,13 @@ import { DEFAULT_PREFERENCES, applyPreferences } from "../settings/preferences";
 import { ArtifactCard, IDLE_CARD } from "./ArtifactCard";
 import { ChatThreadView } from "./ChatThreadView";
 import {
+  intervalVisits,
+  protectedContains,
+  protectedCoverage,
+  resetIntervalVisits,
+} from "./artifactProtected";
+import { findTagSpans, partialSuffix, unfinishedTag } from "./artifactTags";
+import {
   type ParsedArtifact,
   artifactSubtitle,
   artifactsIn,
@@ -19,6 +26,26 @@ import { completedArtifacts, streamingArtifact } from "./useChatArtifacts";
 
 const APP = "export default function App() {\n  return <button onClick={() => 1}>Hi</button>;\n}";
 const TAGGED = `Here is the counter.\n\n<rantai-artifact id="counter-app" kind="react" title="Counter">\n${APP}\n</rantai-artifact>\n\nClick it!`;
+
+type QuotedCase = { content: string; quotedRanges?: number[][] };
+const RAW_TAG_FRAGMENT = /<rantai-a/gi;
+
+function unexpectedRawTags(prose: string, c: QuotedCase, prefixLength: number): number {
+  const shown = [...prose.matchAll(RAW_TAG_FRAGMENT)].length;
+  if (!shown || !c.quotedRanges) return shown;
+  const prefix = c.content.slice(0, prefixLength);
+  const visible = prefix.slice(0, prefix.length - unfinishedTag(prefix));
+  const tags = findTagSpans(visible);
+  let allowed = 0;
+  for (const match of visible.matchAll(RAW_TAG_FRAGMENT)) {
+    const pos = match.index;
+    if (tags.some(({ start, end }) => start <= pos && pos < end)) continue;
+    if (c.quotedRanges.some(([a = 0, b = 0]) => a <= pos && pos + match[0].length <= b)) {
+      allowed++;
+    }
+  }
+  return Math.max(0, shown - allowed);
+}
 
 describe("rantai-artifact parsing", () => {
   test("a completed block becomes one artifact between two Markdown runs", () => {
@@ -125,12 +152,164 @@ describe("the cases shared with the server", () => {
     });
   }
 
-  test("no prefix of a live answer shows a raw tag", () => {
+  test("no prefix of a live answer shows a raw tag outside a declared example", () => {
     for (const c of shared.cases.filter((x) => x.artifacts.length > 0)) {
       for (let n = 0; n <= c.content.length; n++) {
         const parts = splitArtifacts(c.content.slice(0, n), { live: true, fences: false });
-        if (!c.content.includes("```xml")) expect(proseOf(parts)).not.toMatch(/<rantai-a/i);
+        const prose = proseOf(parts);
+        expect(unexpectedRawTags(prose, c, n), `${c.name} prefix ${n}`).toBe(0);
       }
+    }
+  });
+
+  test("recovery with many protected literal closes is linear", () => {
+    const visited: number[] = [];
+    for (const n of [200, 400]) {
+      const lines = Array.from({ length: n }, () => 's="</rantai-artifact>";');
+      const content = `<rantai-artifact kind=js>${lines.map((line) => `${line}\n`).join("")}`;
+      resetIntervalVisits();
+      const arts = artifactsIn(content, { fences: false });
+      const visits = intervalVisits();
+      expect(arts).toHaveLength(1);
+      expect(arts[0]?.incomplete).toBe(true);
+      expect(arts[0]?.body).toBe(lines.join("\n"));
+      expect(visits).toBeGreaterThanOrEqual(n);
+      expect(visits).toBeLessThanOrEqual(4 * content.length);
+      visited.push(visits);
+    }
+    expect(visited[1] ?? 0).toBeLessThanOrEqual(3 * (visited[0] ?? 1) + 8);
+  });
+
+  test("protected coverage handles nested, overlapping and out-of-order spans", () => {
+    const spans: Array<[number, number]> = [
+      [8, 12],
+      [2, 15],
+      [6, 10],
+      [4, 5],
+    ];
+    resetIntervalVisits();
+    const cover = protectedCoverage(20, spans);
+    for (let position = 0; position < 20; position++) {
+      const expected = spans.some(([start, end]) => position >= start && position < end);
+      expect(protectedContains(cover, position)).toBe(expected);
+    }
+  });
+
+  test("the prefix guard rejects a second identical opener outside the declared example", () => {
+    const c: QuotedCase | undefined = shared.cases.find((x) => x.name === "spec probe 25");
+    if (!c) throw new Error("Missing repeated SVG example");
+    expect(c.quotedRanges).toEqual([[77, 127]]);
+    const prose = proseOf(splitArtifacts(c.content, { fences: false }));
+    expect(unexpectedRawTags(prose, c, c.content.length)).toBe(0);
+    const leaked = `${prose}<rantai-artifact kind=svg>`;
+    expect(unexpectedRawTags(leaked, c, c.content.length)).toBe(1);
+    // The same count at the wrong source position must also fail.
+    const swapped = { ...c, quotedRanges: [[130, 180]] };
+    expect(unexpectedRawTags(prose, swapped, c.content.length)).toBe(1);
+  });
+
+  const liveCards = (content: string, n: number) =>
+    artifactsIn(content.slice(0, n), { live: true, fences: false });
+  const sharedCase = (name: string) => {
+    const c = shared.cases.find((x) => x.name === name);
+    if (!c) throw new Error(`Missing case ${name}`);
+    return c.content;
+  };
+
+  test("a code span still open in a live answer holds the example after it", () => {
+    const content = sharedCase("spec probe 25");
+    const genuine = content.lastIndexOf("<rantai-artifact");
+    const example = content.indexOf("Use ");
+    for (let n = 0; n <= genuine; n++) {
+      const cards = liveCards(content, n);
+      expect(cards.length, `prefix ${n}`).toBeLessThanOrEqual(1);
+      if (n >= example) {
+        expect(cards[0]?.language).toBe("python");
+        expect(streamingArtifact(content.slice(0, n))).toBeNull();
+      }
+    }
+    // The genuine SVG after the example streams before its close arrives.
+    expect(streamingArtifact(content.slice(0, -1))?.kind).toBe("svg");
+    const streaming = liveCards(content, content.length - 1);
+    expect(streaming.map((a) => [a.kind, a.streaming])).toEqual([
+      ["code", false],
+      ["svg", true],
+    ]);
+  });
+
+  test("a span that cannot close any more no longer holds a genuine card", () => {
+    const tag = "<rantai-artifact kind=svg><svg/>";
+    const held = `Use \`x\n${tag}`;
+    expect(liveCards(held, held.length)).toEqual([]);
+    expect(proseOf(splitArtifacts(held, { live: true }))).toBe("Use `x\n");
+    for (const content of [`Use \`x\` here\n${tag}`, `Use \`x\n\n${tag}`]) {
+      expect(liveCards(content, content.length).map((a) => a.kind)).toEqual(["svg"]);
+    }
+    // The finished answer is not held: the run was literal after all.
+    expect(artifactsIn(held, { fences: false }).map((a) => a.kind)).toEqual(["svg"]);
+  });
+
+  test("a JS template still open in a live answer keeps its source in the code card", () => {
+    const content = sharedCase("review probe 147");
+    const declaration = content.indexOf("const tag");
+    for (let n = 0; n <= content.length; n++) {
+      const cards = liveCards(content, n);
+      expect(cards.length, `prefix ${n}`).toBeLessThanOrEqual(1);
+      if (n >= declaration + "const t".length && n < content.length) {
+        // Everything that arrived, apart from a half-typed tag, is source in the open card.
+        const sent = content.slice(declaration, n);
+        const typing = Math.max(partialSuffix(sent, "</rantai-artifact>"), unfinishedTag(sent));
+        const source = sent.slice(0, sent.length - typing);
+        expect(streamingArtifact(content.slice(0, n))?.kind).toBe("code");
+        expect(cards[0]?.streaming, `prefix ${n}`).toBe(true);
+        expect(cards[0]?.body, `prefix ${n}`).toEndWith(source.trimEnd());
+      }
+    }
+  });
+
+  test("a soft break before the closing backtick does not release a quoted card", () => {
+    const prefix = "Use `example:\n<rantai-artifact kind=svg><svg/></rantai-artifact>\n";
+    for (const tail of ["", " ", "  ", "  `"]) {
+      expect(liveCards(prefix + tail, prefix.length + tail.length)).toEqual([]);
+    }
+    const paragraph = `${prefix}\n`;
+    expect(liveCards(paragraph, paragraph.length).map((a) => a.kind)).toEqual(["svg"]);
+  });
+
+  test("a quoted example in continuing source never opens a second live card", () => {
+    for (const name of ["spec probe 62", "spec probe 78", "spec probe 94", "spec probe 102"]) {
+      const content = sharedCase(name);
+      for (let n = content.indexOf("<rantai-artifact", 1); n <= content.length; n++) {
+        expect(liveCards(content, n), `${name} prefix ${n}`).toHaveLength(1);
+      }
+    }
+  });
+
+  test("an unfinished comment without an example still recovers the real close", () => {
+    const content = sharedCase("spec probe 98");
+    expect(liveCards(content, content.length)).toEqual(artifactsIn(content));
+  });
+
+  test("a source-like phrase in prose does not reopen a completed code card", () => {
+    for (const kind of ["js", "python", "code"]) {
+      const body = kind === "python" ? "# done" : "// done";
+      const tag = `<rantai-artifact kind=${kind}>${body}</rantai-artifact>`;
+      for (const prose of ["Note (optional)", "Example.com is the host.", "print(1)"]) {
+        const text = `${tag}\n${prose}`;
+        expect(liveCards(text, text.length)).toEqual(artifactsIn(tag));
+      }
+    }
+  });
+
+  test("prose after a genuine comment close leaves the card complete", () => {
+    const content = "<rantai-artifact kind=js>// done</rantai-artifact>\nThat prints nothing.";
+    const after = content.indexOf("\n");
+    for (let n = after; n <= content.length; n++) {
+      const cards = liveCards(content, n);
+      expect(
+        cards.map((a) => [a.body, a.streaming]),
+        `prefix ${n}`,
+      ).toEqual([["// done", false]]);
     }
   });
 

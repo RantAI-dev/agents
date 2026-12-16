@@ -16,8 +16,12 @@ const CLOSE: &str = "</rantai-artifact>";
 
 mod close;
 mod fences;
+mod inference;
+mod markdown;
+mod outer;
 
 pub use fences::{fence_artifact, fence_artifact_kind, single_fenced_artifact};
+pub use inference::infer_language;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagSpan {
@@ -74,160 +78,6 @@ fn partial_suffix_len(text: &str, token: &str) -> usize {
     0
 }
 
-/// A fence line for the tag scanner: up to three spaces, then a run of backticks or tildes.
-fn fence_line(line: &str) -> Option<(String, String)> {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < 3 && byte_at(bytes, i) == Some(b' ') {
-        i += 1;
-    }
-    let marker = byte_at(bytes, i)?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let start = i;
-    while byte_at(bytes, i) == Some(marker) {
-        i += 1;
-    }
-    if i - start < 3 {
-        return None;
-    }
-    Some((
-        str_slice(line, start..i).to_owned(),
-        str_slice(line, i..line.len()).to_owned(),
-    ))
-}
-
-/// Code spans on one line, mirroring /(`+)(?!`).*?[^`]\1(?!`)/g without a regex engine.
-fn code_spans(line: &str) -> Vec<(usize, usize)> {
-    let bytes = line.as_bytes();
-    let mut spans = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if byte_at(bytes, i) != Some(b'`') {
-            i += 1;
-            continue;
-        }
-        let run_start = i;
-        while byte_at(bytes, i) == Some(b'`') {
-            i += 1;
-        }
-        let run_len = i - run_start;
-        let content_start = i;
-        let mut found = None;
-        let mut j = content_start;
-        while j < bytes.len() {
-            if byte_at(bytes, j) == Some(b'`') {
-                let close_start = j;
-                let mut k = j;
-                while byte_at(bytes, k) == Some(b'`') {
-                    k += 1;
-                }
-                if k - close_start == run_len
-                    && close_start > content_start
-                    && byte_at(bytes, close_start - 1) != Some(b'`')
-                {
-                    found = Some((run_start, k));
-                    break;
-                }
-                j = k;
-            } else {
-                j += 1;
-            }
-        }
-        match found {
-            Some(span) => {
-                i = span.1;
-                spans.push(span);
-            }
-            None => {
-                // No match from here: the regex engine advances one char and may match a later run.
-                i = run_start + 1;
-            }
-        }
-    }
-    spans
-}
-
-fn is_blockquote_line(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < 3 && byte_at(bytes, i) == Some(b' ') {
-        i += 1;
-    }
-    byte_at(bytes, i) == Some(b'>')
-}
-
-fn is_indented_code_line(line: &str) -> bool {
-    line.starts_with('\t') || line.starts_with("    ")
-}
-
-fn previous_line_is_blank(content: &str, line_start: usize) -> bool {
-    if line_start == 0 {
-        return true;
-    }
-    let before = str_slice(content, 0..line_start.saturating_sub(1));
-    let prev_start = before.rfind('\n').map_or(0, |i| i + 1);
-    str_slice(before, prev_start..before.len())
-        .trim()
-        .is_empty()
-}
-
-fn find_open_tag(content: &str, from: usize) -> Option<usize> {
-    let mut fence: Option<String> = None;
-    let mut in_indented_code = false;
-    let mut prev_blank = previous_line_is_blank(content, from);
-    let mut at = from;
-    while at < content.len() {
-        let stop = str_slice(content, at..content.len())
-            .find('\n')
-            .map_or(content.len(), |rel| at + rel);
-        let line = str_slice(content, at..stop);
-        let line_start = at == 0 || str_slice(content, 0..at).ends_with('\n');
-        let mark = if line_start { fence_line(line) } else { None };
-        if let Some(current) = &fence {
-            if let Some((run, rest)) = &mark
-                && run.starts_with(current.as_str())
-                && rest.trim().is_empty()
-            {
-                fence = None;
-            }
-        } else if let Some((run, _rest)) = mark {
-            fence = Some(run);
-            in_indented_code = false;
-        } else if line_start && is_blockquote_line(line) {
-            in_indented_code = false;
-        } else if line_start && is_indented_code_line(line) && (prev_blank || in_indented_code) {
-            // Four spaces or a tab after a blank line is a Markdown indented code block.
-            in_indented_code = true;
-        } else {
-            if line_start && !line.trim().is_empty() {
-                in_indented_code = false;
-            }
-            let spans = code_spans(line);
-            // With its line break, so a name alone on its line counts.
-            let hay_end = (stop + 1).min(content.len());
-            let hay = str_slice(content, at..hay_end);
-            let mut search = 0;
-            while let Some(rel) =
-                find_ascii_case_insensitive(str_slice(hay, search..hay.len()), NAME)
-            {
-                let idx = search + rel;
-                let after = hay.get(idx + NAME.len()..).and_then(|s| s.chars().next());
-                let boundary =
-                    matches!(after, Some(c) if c.is_whitespace() || c == '/' || c == '>');
-                if boundary && !spans.iter().any(|&(a, b)| idx > a && idx < b) {
-                    return Some(at + idx);
-                }
-                search = idx + 1;
-            }
-        }
-        prev_blank = line.trim().is_empty();
-        at = stop + 1;
-    }
-    None
-}
-
 fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
     let hay = haystack.as_bytes();
     let need = needle.as_bytes();
@@ -262,8 +112,7 @@ fn open_tag_end(content: &str, from: usize) -> Option<usize> {
         } else if c == b'>' {
             return Some(i);
         } else if c == b'"' || c == b'\'' {
-            // A quote opens a value only just after `=` (whitespace allowed between); the web
-            // regex looks back at most 4 chars, beyond which fixtures never separate them.
+            // A quote opens a value only after `=` with optional whitespace between.
             let mut j = i;
             while j > from && byte_at(bytes, j - 1).is_some_and(|b| b.is_ascii_whitespace()) {
                 j -= 1;
@@ -279,7 +128,7 @@ fn open_tag_end(content: &str, from: usize) -> Option<usize> {
 
 /// The next tag at or after `from`, or `None` when only prose is left.
 pub fn next_tag(content: &str, from: usize) -> Option<TagSpan> {
-    let start = find_open_tag(content, from)?;
+    let start = outer::find_open_tag(content, from)?;
     let head = start + NAME.len();
     let Some(tag_end) = open_tag_end(content, head) else {
         return Some(TagSpan {
@@ -488,107 +337,6 @@ fn normalize_language(value: &str) -> Option<CodeLanguage> {
         "typescript" | "ts" => Some(CodeLanguage::Typescript),
         _ => None,
     }
-}
-
-fn word_at(text: &str, index: usize) -> bool {
-    // `\b` before the word at `index`: previous char absent or non-word.
-    index == 0
-        || !str_slice(text, 0..index)
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-}
-
-fn js_module(body: &str) -> bool {
-    for line in body.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("import") {
-            let ok = rest.starts_with([' ', '\t', '"', '\'', '{', '*'])
-                || rest.starts_with("type ")
-                || rest
-                    .trim_start()
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
-            if ok {
-                return true;
-            }
-        }
-        if let Some(rest) = t.strip_prefix("export")
-            && rest.starts_with(|c: char| c.is_whitespace())
-        {
-            return true;
-        }
-    }
-    body.match_indices("require(")
-        .any(|(i, _)| word_at(body, i))
-}
-
-fn pythonish(body: &str) -> bool {
-    for line in body.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("import")
-            && rest
-                .trim_start()
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
-        {
-            return true;
-        }
-        if t.starts_with("from ") && t.contains(" import") {
-            return true;
-        }
-        if t.starts_with("def ") || t.starts_with("async def ") {
-            return true;
-        }
-    }
-    body.match_indices("print(").any(|(i, _)| word_at(body, i))
-}
-
-fn has_types(body: &str) -> bool {
-    for needle in [
-        ": string",
-        ":string",
-        ": number",
-        ":number",
-        ": boolean",
-        ":boolean",
-    ] {
-        if body.contains(needle) {
-            return true;
-        }
-    }
-    for line in body.lines() {
-        let t = line.trim_start();
-        let t = t.strip_prefix("export ").unwrap_or(t).trim_start();
-        if t.starts_with("interface ") || t.starts_with("type ") {
-            return true;
-        }
-    }
-    false
-}
-
-/// The runtime of a script that names none. Only for old sources: new ones carry their language.
-pub fn infer_language(body: &str) -> CodeLanguage {
-    let module = js_module(body);
-    if !module && pythonish(body) {
-        return CodeLanguage::Python;
-    }
-    if has_types(body) {
-        return CodeLanguage::Typescript;
-    }
-    let jsy = body.lines().any(|line| {
-        let t = line.trim_start();
-        t.starts_with("const ")
-            || t.starts_with("let ")
-            || t.starts_with("var ")
-            || t.starts_with("function ")
-    }) || body.contains("console.");
-    if module || jsy {
-        return CodeLanguage::Javascript;
-    }
-    CodeLanguage::Python
 }
 
 fn is_deck(body: &str) -> bool {
@@ -967,6 +715,41 @@ mod tests {
         assert_ne!(slug_first, slug_second);
         // Short ids are unchanged.
         assert_eq!(slugify("Chart One"), "chart-one");
+    }
+
+    #[test]
+    fn recovery_with_many_protected_candidates_is_linear() {
+        let mut measured = Vec::new();
+        for n in [200_usize, 400] {
+            let content = format!(
+                "<rantai-artifact kind=js>{}",
+                "s=\"</rantai-artifact>\";\n".repeat(n)
+            );
+            close::reset_interval_visits();
+            let parsed = parse_answer_artifacts(&content);
+            let visits = close::interval_visits();
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed.first().map(|a| a.incomplete), Some(true));
+            assert_eq!(parsed.first().map(|a| a.saveable), Some(false));
+            let body = parsed.first().map(|a| a.body.as_str()).unwrap_or_default();
+            assert_eq!(body.lines().count(), n);
+            assert!(
+                visits >= n,
+                "recovery must visit the protected intervals and candidates (n={n}, visits={visits})"
+            );
+            assert!(
+                visits <= 4 * content.len(),
+                "recovery must stay linear (n={n}, visits={visits}, bytes={})",
+                content.len()
+            );
+            measured.push(visits);
+        }
+        let first = measured.first().copied().unwrap_or(1);
+        let second = measured.get(1).copied().unwrap_or_default();
+        assert!(
+            second <= 3 * first + 8,
+            "visits must scale linearly: {measured:?}"
+        );
     }
 
     #[test]

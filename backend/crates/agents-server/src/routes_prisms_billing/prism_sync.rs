@@ -27,6 +27,7 @@ use super::dto::{
 use super::prism_save::{
     ArtifactSaveBase, KnownPrism, NotSavedReason, SaveOutcome, save_answer_artifact,
 };
+use super::prism_save_helpers::normalize_line_endings;
 use super::prisms::{parse_prism_kind, prism_kind_str};
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
@@ -591,9 +592,12 @@ async fn save_chat_prism(
         }
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        // Lock the chat session row `FOR UPDATE` first (matching `turn_store` and `prism_repair`)
+        // so manual saves, follow-up turns, and background repair publications serialize on the
+        // session before touching `chat_prism_bindings` or `prisms`.
         let chat_row: Option<(bool,)> = sqlx::query_as(
             "SELECT is_incognito FROM chat_sessions \
-             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL",
+             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(chat_id)
@@ -642,13 +646,19 @@ async fn save_chat_prism(
         if draft_ordinals.contains(&body.ordinal) {
             return Err(ApiError::new(ErrorCode::PrismDraftNotSaved));
         }
-        if finish.as_deref() == Some("truncated") && !body.keep_incomplete {
-            return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
-        }
+
+        // Defer truncation and placeholder gating into `save_answer_artifact` under the
+        // occurrence lock so replay vs. new-save eligibility is a single atomic decision (even if
+        // a previously saved Prism is deleted concurrently).
+        let truncated_blocked = finish.as_deref() == Some("truncated") && !body.keep_incomplete;
 
         let (artifact, artifact_total) = match &body.fence {
             Some(fence) => {
-                if fence.body.trim().is_empty() || !content.contains(fence.body.as_str()) {
+                let normalized_content = normalize_line_endings(&content);
+                let normalized_body = normalize_line_endings(&fence.body);
+                if normalized_body.trim().is_empty()
+                    || !normalized_content.contains(normalized_body.as_str())
+                {
                     return Err(ApiError::new(ErrorCode::InvalidRequest));
                 }
                 (
@@ -656,7 +666,7 @@ async fn save_chat_prism(
                         fence.kind,
                         fence.language,
                         &fence.title,
-                        &fence.body,
+                        &normalized_body,
                         body.ordinal,
                     ),
                     1usize,
@@ -664,7 +674,10 @@ async fn save_chat_prism(
             }
             None => {
                 let parsed = parse_answer_artifacts(&content);
-                let total = parsed.len();
+                let total = parsed
+                    .iter()
+                    .filter(|a| a.saveable && !draft_ordinals.contains(&a.ordinal))
+                    .count();
                 match parsed.into_iter().find(|a| a.ordinal == body.ordinal) {
                     Some(mut found) => {
                         if found.title.trim().is_empty() {
@@ -677,40 +690,18 @@ async fn save_chat_prism(
             }
         };
 
-        // A replay of an occurrence the turn already stored returns that stored version; a new save
-        // of an answer that still carries a turn placeholder must not write it into a Prism. A
-        // recorded conflict stored nothing, so replacing it is a new save of the masked text.
-        let already_stored: bool = sqlx::query_scalar(
-            "SELECT EXISTS( \
-               SELECT 1 FROM chat_prism_occurrences o \
-               JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id \
-                 AND p.deleted_at IS NULL \
-               WHERE o.tenant_id = $1 AND o.chat_id = $2 AND o.message_id = $3 AND o.ordinal = $4 \
-                 AND o.outcome = 'saved')",
+        let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let rules = crate::routes_workspace::chat_guard::compiled_policy(
+            &state,
+            principal.tenant_id,
+            &ai_policy,
         )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(chat_id)
-        .bind(body.message_id.to_string())
-        .bind(body.ordinal)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let mut repair_policy: Option<Arc<agents_guard::CompiledPolicy>> = None;
-        if !already_stored {
-            let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            let rules = crate::routes_workspace::chat_guard::compiled_policy(
-                &state,
-                principal.tenant_id,
-                &ai_policy,
-            )
-            .map_err(|()| ApiError::new(ErrorCode::Internal))?;
-            if agents_guard::mentions_placeholder(&artifact.body, &rules.entity_names()) {
-                return Err(ApiError::new(ErrorCode::PrismPlaceholderUnrestored));
-            }
-            repair_policy = Some(rules);
-        }
+        .map_err(|()| ApiError::new(ErrorCode::Internal))?;
+        let placeholder_blocked =
+            agents_guard::mentions_placeholder(&artifact.body, &rules.entity_names());
+        let repair_policy: Option<Arc<agents_guard::CompiledPolicy>> = Some(rules);
 
         let origin_context: Option<Option<Jsonb<StoredRequestContext>>> = sqlx::query_scalar(
             "SELECT request_context FROM chat_messages \
@@ -730,6 +721,8 @@ async fn save_chat_prism(
             design_system_id: body.design_system_id,
             refresh_design: body.refresh_design,
             model: generation_model.or_else(|| Some(state.llm_default_model.as_ref().to_owned())),
+            truncated_blocked,
+            placeholder_blocked,
             ..ArtifactSaveBase::default()
         };
         if let Some(ctx) = &origin_context {

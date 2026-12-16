@@ -3,7 +3,7 @@
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_db::rbac::{AccessLevel, AuthzRequest};
-use agents_kernel::{ApiError, ErrorCode, FieldError};
+use agents_kernel::{ApiError, ErrorCode, FieldError, UserId};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::{ManifestFileEntry, PrismKind};
 use agents_sandbox::CodeLanguage;
@@ -278,6 +278,30 @@ pub(super) async fn reconcile_legacy_binding(
     Ok(())
 }
 
+/// Returns whether `user_id` currently holds an `'active'` membership in the transaction's tenant.
+/// Takes `FOR SHARE` on the membership row so a concurrent suspension serializes with the caller.
+pub(super) async fn is_active_tenant_member(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+) -> Result<bool, ApiError> {
+    let active: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM tenant_memberships \
+         WHERE tenant_id = $1 AND user_id = $2 AND status = 'active' \
+         FOR SHARE",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(user_id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(active.is_some())
+}
+
+/// Normalizes CRLF and lone CR line endings to LF so fence containment matches web normalization.
+pub(super) fn normalize_line_endings(input: &str) -> String {
+    input.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Returns whether `principal` currently holds `prism.view` on `prism_id`.
 pub(super) async fn can_view_prism(
     tx: &mut TenantTx<'_>,
@@ -301,6 +325,30 @@ pub(super) async fn can_view_prism(
     .is_ok()
 }
 
+/// Returns true when the stored `body_content` of `(prism_id, version)` matches `body` after
+/// line-ending normalization (`\r\n` / `\r` -> `\n`), allowing legacy CRLF occurrences saved before
+/// LF normalization to replay while keeping canonical LF for all new saves.
+pub(super) async fn matches_version_normalized_body(
+    tx: &mut TenantTx<'_>,
+    tenant: Uuid,
+    prism_id: Uuid,
+    version: i32,
+    body: &str,
+) -> Result<bool, ApiError> {
+    let stored_body: Option<String> = sqlx::query_scalar(
+        "SELECT body_content FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+    )
+    .bind(tenant)
+    .bind(prism_id)
+    .bind(version)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(stored_body
+        .is_some_and(|stored| normalize_line_endings(&stored) == normalize_line_endings(body)))
+}
+
 /// Returns true only when `body` matches the exact invalid predecessor version that automatic
 /// repair replaced (`repaired_from_version`), never an unrelated earlier version.
 pub(super) async fn matches_repaired_predecessor(
@@ -313,20 +361,7 @@ pub(super) async fn matches_repaired_predecessor(
     let Some(pre_version) = repaired_from_version else {
         return Ok(false);
     };
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS( \
-           SELECT 1 FROM prism_versions \
-           WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
-             AND body_content = $4 \
-         )",
-    )
-    .bind(tenant)
-    .bind(prism_id)
-    .bind(pre_version)
-    .bind(body)
-    .fetch_one(tx.conn())
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::Internal))
+    matches_version_normalized_body(tx, tenant, prism_id, pre_version, body).await
 }
 
 pub fn entry_file_for(kind: PrismKind, language: Option<CodeLanguage>) -> String {

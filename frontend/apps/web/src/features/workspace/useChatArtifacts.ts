@@ -17,7 +17,7 @@ import {
   saveArtifact,
 } from "./artifactSync";
 import { type ParsedArtifact, splitArtifacts } from "./artifacts";
-import { type ChatThread, turnPrismsEnabled } from "./chatThread";
+import { type ChatThread, type ThreadMessage, turnPrismsEnabled } from "./chatThread";
 
 export interface ChatArtifacts {
   target: CanvasTarget | null;
@@ -196,6 +196,31 @@ export function replaceSaveChoice(newer: number | null, keepIncomplete: boolean)
     ...(newer !== null ? { replace: newer } : {}),
     ...(keepIncomplete ? { keepIncomplete: true } : {}),
   };
+}
+
+export type OpenAction =
+  | { kind: "prism"; prismId: string; version: number }
+  | { kind: "draft"; unsaved: boolean }
+  | { kind: "persist" };
+
+/** Decides whether clicking a card opens a cached Prism, a local draft, or replays via save. */
+export function resolveOpenAction(
+  saved: ArtifactOccurrence | undefined,
+  seenIdentity: SeenIdentity | undefined,
+  artifact: ParsedArtifact,
+  ownerStatus: ThreadMessage["status"] | undefined,
+  conflict: boolean,
+  reason: UnsavedReason | undefined,
+): OpenAction {
+  const matched = saved && seenMatchesArtifact(seenIdentity, artifact) ? saved : undefined;
+  if (matched && seenMatchesArtifact(seenIdentity, artifact, { verifyFence: true })) {
+    return { kind: "prism", prismId: matched.prismId, version: matched.version };
+  }
+  const held = !matched && (conflict || reason !== undefined);
+  if (artifact.streaming || artifact.incomplete || ownerStatus !== "done" || held) {
+    return { kind: "draft", unsaved: ownerStatus !== "streaming" };
+  }
+  return { kind: "persist" };
 }
 
 interface ConflictEntry {
@@ -505,30 +530,25 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
 
   const open = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
     const { key, conflict, reason } = heldBack(messageId, ordinal);
-    const rawSeen = registry.seen[key];
-    const seen =
-      rawSeen && seenMatchesArtifact(identities[key], artifact, { verifyFence: true })
-        ? rawSeen
-        : undefined;
-    if (seen) {
-      setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
-      return;
-    }
-    // Until the server has cleared the answer, its text is shown but never stored.
     const owner = ownerOf(messageId);
-    if (
-      artifact.streaming ||
-      artifact.incomplete ||
-      owner?.status !== "done" ||
-      conflict ||
-      reason !== undefined
-    ) {
-      dismissed.current.delete(messageId);
-      const unsaved = owner?.status !== "streaming";
-      setTarget({ type: "draft", artifact, ...(unsaved ? { unsaved } : {}) });
+    const action = resolveOpenAction(
+      registry.seen[key],
+      identities[key],
+      artifact,
+      owner?.status,
+      conflict,
+      reason,
+    );
+    if (action.kind === "prism") {
+      setTarget({ type: "prism", prismId: action.prismId, version: action.version });
       return;
     }
-    if (incognito || !chatRef.current) return;
+    if (action.kind === "draft") {
+      dismissed.current.delete(messageId);
+      setTarget({ type: "draft", artifact, ...(action.unsaved ? { unsaved: true } : {}) });
+      return;
+    }
+    if (incognito || !chatRef.current || !owner) return;
     persist([{ messageId: owner.storedId ?? messageId, ordinal, artifact }], true);
   };
 

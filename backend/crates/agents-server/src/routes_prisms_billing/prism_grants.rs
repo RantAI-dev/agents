@@ -109,7 +109,12 @@ fn dispatch_invite_email_async(to_email: String, prism_title: String, invite_url
 }
 
 /// Auto-claims any pending `prism_email_invites` for `email` when that user signs into `tenant_id`.
-pub(crate) async fn claim_pending_prism_invites(
+///
+/// Locks each target `prisms` row (`FOR UPDATE`, in deterministic `prism_id` order) before
+/// revalidating the pending invite and upserting the grant, and never downgrades a stronger
+/// existing direct grant (e.g. direct `'edit'` or `'admin'` is preserved when claiming a `'view'`
+/// invite).
+pub async fn claim_pending_prism_invites(
     pool: &DbPool,
     tenant_id: TenantId,
     user_id: UserId,
@@ -118,37 +123,88 @@ pub(crate) async fn claim_pending_prism_invites(
     let Ok(mut tx) = pool.begin_tenant(tenant_id, Some(user_id)).await else {
         return;
     };
-    let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
-        "SELECT id, prism_id, access_level FROM prism_email_invites \
+    let tenant_uuid = tenant_id.as_uuid();
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, prism_id FROM prism_email_invites \
          WHERE tenant_id = $1 AND status = 'pending' AND expires_at > now() \
-           AND lower(email) = lower($2)",
+           AND lower(email) = lower($2) \
+         ORDER BY prism_id ASC, id ASC",
     )
-    .bind(tenant_id.as_uuid())
+    .bind(tenant_uuid)
     .bind(email)
     .fetch_all(tx.conn())
     .await
     .unwrap_or_default();
 
-    for (invite_id, prism_id, level_str) in rows {
-        let Some(level) = parse_level(&level_str) else {
+    for (invite_id, prism_id) in rows {
+        // Lock the Prism row first so invite claiming strictly serializes with grant edits,
+        // revocations, and `store_repaired` publication.
+        let prism_live: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(tenant_uuid)
+        .bind(prism_id)
+        .fetch_optional(tx.conn())
+        .await
+        .ok()
+        .flatten();
+        if prism_live.is_none() {
+            continue;
+        }
+        // Revalidate the pending invite under the Prism lock using `clock_timestamp()` (not
+        // transaction-start `now()`) so an invite that expired while waiting on the lock is
+        // rejected.
+        let level_str: Option<String> = sqlx::query_scalar(
+            "SELECT access_level FROM prism_email_invites \
+             WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 \
+               AND status = 'pending' AND expires_at > clock_timestamp() \
+               AND lower(email) = lower($4) \
+             FOR UPDATE",
+        )
+        .bind(tenant_uuid)
+        .bind(invite_id)
+        .bind(prism_id)
+        .bind(email)
+        .fetch_optional(tx.conn())
+        .await
+        .ok()
+        .flatten();
+        let Some(level) = level_str.as_deref().and_then(parse_level) else {
             continue;
         };
-        if RbacStore::upsert_resource_grant(
-            &mut tx,
-            "prism",
-            prism_id,
-            PrincipalKind::User,
-            user_id.as_uuid(),
-            level,
+        let level_label = match level {
+            AccessLevel::View => "view",
+            AccessLevel::Edit => "edit",
+            AccessLevel::Admin => "admin",
+        };
+        // Insert or upgrade the user's grant while preserving any stronger existing grant.
+        let granted = sqlx::query(
+            "INSERT INTO resource_grants \
+               (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, access_level) \
+             VALUES ($1, $2, 'prism', $3, 'user', $4, $5) \
+             ON CONFLICT (tenant_id, resource_kind, resource_id, principal_kind, principal_id) \
+             DO UPDATE SET access_level = CASE \
+               WHEN (CASE resource_grants.access_level WHEN 'admin' THEN 3 WHEN 'edit' THEN 2 ELSE 1 END) \
+                  >= (CASE EXCLUDED.access_level WHEN 'admin' THEN 3 WHEN 'edit' THEN 2 ELSE 1 END) \
+               THEN resource_grants.access_level \
+               ELSE EXCLUDED.access_level \
+             END",
         )
+        .bind(Uuid::now_v7())
+        .bind(tenant_uuid)
+        .bind(prism_id)
+        .bind(user_id.as_uuid())
+        .bind(level_label)
+        .execute(tx.conn())
         .await
-        .is_ok()
-        {
+        .is_ok();
+        if granted {
             let _ = sqlx::query(
                 "UPDATE prism_email_invites SET status = 'accepted', updated_at = now() \
-                 WHERE tenant_id = $1 AND id = $2",
+                 WHERE tenant_id = $1 AND id = $2 AND status = 'pending'",
             )
-            .bind(tenant_id.as_uuid())
+            .bind(tenant_uuid)
             .bind(invite_id)
             .execute(tx.conn())
             .await;
@@ -393,15 +449,13 @@ async fn upsert_prism_grant(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         };
         let mut tx = tenant_tx(&state, &principal).await?;
-        authorize(
-            &mut tx,
-            &authz_req(principal.user_id, id, "share", AccessLevel::Admin),
-            ErrorCode::NotFound,
-        )
-        .await?;
+        let share_req = authz_req(principal.user_id, id, "share", AccessLevel::Admin);
+        authorize(&mut tx, &share_req, ErrorCode::NotFound).await?;
+        // Lock the Prism row so grant edits strictly serialize with concurrent revocations and
+        // `store_repaired` publication transactions, then re-verify authorization under the lock.
         let prism_row: Option<(Uuid, String)> = sqlx::query_as(
             "SELECT owner_user_id, title FROM prisms \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
@@ -411,6 +465,7 @@ async fn upsert_prism_grant(
         let Some((owner_user_id, prism_title)) = prism_row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
+        authorize(&mut tx, &share_req, ErrorCode::NotFound).await?;
         let tenant_uuid = principal.tenant_id.as_uuid();
 
         // Update role and version on an existing pending email invite.
@@ -707,21 +762,25 @@ async fn delete_prism_grant(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        authorize(
-            &mut tx,
-            &authz_req(principal.user_id, id, "share", AccessLevel::Admin),
-            ErrorCode::NotFound,
-        )
-        .await?;
+        let share_req = authz_req(principal.user_id, id, "share", AccessLevel::Admin);
+        authorize(&mut tx, &share_req, ErrorCode::NotFound).await?;
+        // Lock the Prism row so grant revocations strictly serialize with concurrent revocations
+        // and `store_repaired` publication transactions, then re-verify authorization under the
+        // lock.
         let owner: Option<Uuid> = sqlx::query_scalar(
-            "SELECT owner_user_id FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+            "SELECT owner_user_id FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        if owner == Some(principal_id) {
+        let Some(owner) = owner else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        authorize(&mut tx, &share_req, ErrorCode::NotFound).await?;
+        if owner == principal_id {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let deleted = sqlx::query(

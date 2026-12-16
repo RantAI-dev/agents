@@ -1,22 +1,33 @@
 //! Closing-tag recognition inside an artifact body, by the artifact's own language.
 
+#[path = "close_html.rs"]
+mod close_html;
+#[path = "close_lex.rs"]
+mod close_lex;
+#[path = "lookahead.rs"]
+mod lookahead;
+
+use close_lex::{
+    CommentLang, SuffixBoundary, backtick_run, line_end, line_spans, marker_run, suffix_boundary,
+    wrapper_close_end, wrapper_fence,
+};
+pub(super) use close_lex::{prose_spans, starts_js_line, starts_ts_decl};
+use lookahead::has_later_close_before_open;
+
 use super::{
-    CLOSE, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
+    CLOSE, NAME, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
 };
 
-/// How a closing tag is recognized inside an artifact body. The web parser mirrors this rule:
-///
-/// - With a known language, skip `</rantai-artifact ...>` inside a string or comment of that
-///   language: JS/TS/React and Python strings with backslash escapes plus their comments, and
-///   HTML/SVG/Markdown `<!-- ... -->` comments and quoted attributes.
-/// - When the language cannot be told, keep the old heuristic: prefer the first candidate whose
-///   next character is not `"`, `'`, `` ` `` or `\`, else the first candidate.
+/// How a closing tag is recognized inside an artifact body (mirrors web `artifactClose.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CloseScan {
     Js,
+    Jsx,
     Python,
     Json,
     Html,
+    Markdown,
+    Code,
     Heuristic,
 }
 
@@ -40,6 +51,7 @@ impl CloseScan {
             .find(|lang| !lang.is_empty());
         role_from_name(&named)
             .or_else(|| language.and_then(role_from_language))
+            .or_else(|| (named == "code").then_some(Self::Code))
             .unwrap_or(Self::Heuristic)
     }
 }
@@ -47,24 +59,28 @@ impl CloseScan {
 fn role_from_language(language: &str) -> Option<CloseScan> {
     match language {
         "python" | "py" => Some(CloseScan::Python),
-        "javascript" | "js" | "mjs" | "typescript" | "ts" | "tsx" | "jsx" => Some(CloseScan::Js),
+        "javascript" | "js" | "mjs" | "typescript" | "ts" => Some(CloseScan::Js),
+        "tsx" | "jsx" => Some(CloseScan::Jsx),
         "json" => Some(CloseScan::Json),
-        "html" | "svg" | "markdown" | "md" => Some(CloseScan::Html),
+        "html" | "svg" => Some(CloseScan::Html),
+        "markdown" | "md" => Some(CloseScan::Markdown),
         _ => None,
     }
 }
 
 fn role_from_name(named: &str) -> Option<CloseScan> {
     match named {
-        "react" | "tsx" | "jsx" | "javascript" | "js" | "typescript" | "ts" => Some(CloseScan::Js),
+        "react" | "tsx" | "jsx" => Some(CloseScan::Jsx),
+        "javascript" | "js" | "typescript" | "ts" => Some(CloseScan::Js),
         "python" | "py" => Some(CloseScan::Python),
         "deck" | "slides" | "presentation" | "json" => Some(CloseScan::Json),
-        "html" | "svg" | "markdown" | "md" | "document" => Some(CloseScan::Html),
+        "html" | "svg" => Some(CloseScan::Html),
+        "markdown" | "md" | "document" => Some(CloseScan::Markdown),
         _ => None,
     }
 }
 
-fn close_at(content: &str, at: usize) -> Option<usize> {
+pub(super) fn close_at(content: &str, at: usize) -> Option<usize> {
     let close_name = str_slice(CLOSE, 0..CLOSE.len() - 1);
     let bytes = content.as_bytes();
     let end_name = at.checked_add(close_name.len())?;
@@ -81,56 +97,212 @@ fn close_at(content: &str, at: usize) -> Option<usize> {
     (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
 }
 
-/// Advances past a JS string, template literal, or comment starting at `from`, returning
+fn open_at(bytes: &[u8], at: usize) -> bool {
+    let end = at.saturating_add(NAME.len());
+    bytes
+        .get(at..end)
+        .is_some_and(|part| part.eq_ignore_ascii_case(NAME.as_bytes()))
+        && matches!(
+            byte_at(bytes, end),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C | b'>')
+        )
+}
+
+/// Scans a line comment body starting at `from` until `\n` or EOF.
+/// Returns `Ok((start, end))` if a genuine closing tag (no later close before the next open)
+/// appears on the same line, or `Err(next_pos)` at the end of the line. A candidate inside a
+/// backtick span of the comment is an example and never a boundary.
+fn scan_line_comment(
+    content: &str,
+    from: usize,
+    lang: CommentLang,
+    wrapper: Option<(u8, usize)>,
+    protected: &mut Vec<(usize, usize)>,
+) -> Result<(usize, usize), usize> {
+    let bytes = content.as_bytes();
+    let eol = line_end(bytes, from);
+    let spans = line_spans(bytes, from, eol);
+    // Code spans in a comment are finished literals: recovery must not take a quoted close.
+    protected.extend(spans.iter().copied());
+    let mut quoted = spans.iter().peekable();
+    let mut k = from;
+    while k < eol {
+        if let Some(&&(s, e)) = quoted.peek()
+            && k >= s
+        {
+            k = e.max(k + 1);
+            quoted.next();
+            continue;
+        }
+        if let Some(quote @ (b'\'' | b'"')) = byte_at(bytes, k)
+            && open_at(bytes, k + 1)
+            && let (next, true) = skip_line_string(bytes, k, quote)
+            && next <= eol
+        {
+            protected.push((k, next));
+            k = next;
+            while quoted.next_if(|&&(_, end)| end <= k).is_some() {}
+            continue;
+        }
+        if let Some(end) = close_at(content, k) {
+            let later = match suffix_boundary(content, end, eol, lang, &spans) {
+                Some(SuffixBoundary::Close) => true,
+                Some(SuffixBoundary::Open) => false,
+                None => has_later_close_before_open(content, eol, lang, wrapper),
+            };
+            if !later {
+                return Ok((k, end));
+            }
+            protected.push((k, end));
+            k = end;
+            continue;
+        }
+        k += 1;
+    }
+    Err(eol)
+}
+
+fn skip_ws_and_comments_fwd(bytes: &[u8], mut k: usize) -> usize {
+    loop {
+        while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
+            k += 1;
+        }
+        if byte_at(bytes, k) == Some(b'/')
+            && byte_at(bytes, k.saturating_add(1)) == Some(b'*')
+            && let Some((next, true)) = skip_js_non_template_token(bytes, k)
+        {
+            k = next;
+            continue;
+        }
+        return k;
+    }
+}
+
+fn has_floor_div_rhs(bytes: &[u8], from: usize) -> bool {
+    let mut next = from;
+    while matches!(byte_at(bytes, next), Some(b' ' | b'\t')) {
+        next += 1;
+    }
+    byte_at(bytes, next).is_some_and(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'(' | b'-' | b'+' | b'~' | b'=')
+    })
+}
+
+fn is_js_private_ident(bytes: &[u8], at: usize) -> bool {
+    if at > 0 && byte_at(bytes, at - 1) == Some(b'.') {
+        return true;
+    }
+    if !byte_at(bytes, at.saturating_add(1))
+        .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
+    {
+        return false;
+    }
+    let mut k = at.saturating_add(2);
+    while byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')) {
+        k += 1;
+    }
+    k = skip_ws_and_comments_fwd(bytes, k);
+    matches!(
+        byte_at(bytes, k),
+        Some(b'=' | b';' | b'(' | b'}' | b',' | b')' | b':' | b'?' | b'.' | b'[')
+    ) || (bytes.get(k..k.saturating_add(2)) == Some(b"in")
+        && byte_at(bytes, k.saturating_add(2)).is_some_and(|b| b.is_ascii_whitespace()))
+}
+
+fn skip_triple_quoted(bytes: &[u8], from: usize, quote: u8) -> (usize, bool) {
+    let len = bytes.len();
+    let mut i = from.saturating_add(3);
+    while i < len {
+        let c = bytes.get(i).copied().unwrap_or(0);
+        if c == b'\\' {
+            i = i.saturating_add(2);
+            continue;
+        }
+        if byte_at(bytes, i) == Some(quote)
+            && byte_at(bytes, i + 1) == Some(quote)
+            && byte_at(bytes, i + 2) == Some(quote)
+        {
+            return (i.saturating_add(3), true);
+        }
+        i += 1;
+    }
+    (i.min(len), false)
+}
+
+fn skip_ts_type_args(
+    bytes: &[u8],
+    from: usize,
+    mut protected: Option<&mut Vec<(usize, usize)>>,
+) -> Option<usize> {
+    if byte_at(bytes, from) != Some(b'<') {
+        return None;
+    }
+    let len = bytes.len();
+    let mut k = from;
+    let mut depth: usize = 0;
+    while k < len {
+        let c = bytes.get(k).copied().unwrap_or(0);
+        if c == b'"' || c == b'\'' {
+            let Some((next, true)) = skip_js_non_template_token(bytes, k) else {
+                return None;
+            };
+            if let Some(spans) = protected.as_deref_mut() {
+                spans.push((k, next));
+            }
+            k = next;
+        } else if c == b'<' {
+            depth = depth.saturating_add(1);
+            k += 1;
+        } else if c == b'>' {
+            if k > from && byte_at(bytes, k - 1) == Some(b'=') {
+                k += 1;
+                continue;
+            }
+            depth = depth.saturating_sub(1);
+            k += 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        } else {
+            k += 1;
+        }
+    }
+    None
+}
+
+/// Skips a one-line quoted string starting at the quote in `from`; a newline ends it unclosed.
+fn skip_line_string(bytes: &[u8], from: usize, quote: u8) -> (usize, bool) {
+    let len = bytes.len();
+    let mut i = from.saturating_add(1);
+    while i < len {
+        let c = bytes.get(i).copied().unwrap_or(0);
+        if c == b'\\' {
+            i = i.saturating_add(2);
+            continue;
+        }
+        i = i.saturating_add(1);
+        if c == quote || c == b'\n' {
+            return (i.min(len), c == quote);
+        }
+    }
+    (i.min(len), false)
+}
+
+/// Advances past a JS single/double-quoted string or comment starting at `from`, returning
 /// `(next_pos, closed)` or `None` if `from` does not begin one.
-fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
+fn skip_js_non_template_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
     let len = bytes.len();
     let b = bytes.get(from).copied()?;
     match b {
-        b'"' | b'\'' => {
-            let quote = b;
-            let mut i = from.saturating_add(1);
-            let mut closed = false;
-            while i < len {
-                let c = bytes.get(i).copied().unwrap_or(0);
-                if c == b'\\' {
-                    i = i.saturating_add(2);
-                    continue;
-                }
-                i = i.saturating_add(1);
-                if c == quote {
-                    closed = true;
-                    break;
-                }
-                if c == b'\n' {
-                    break;
-                }
-            }
-            Some((i, closed))
-        }
-        b'`' => {
-            let mut i = from.saturating_add(1);
-            let mut closed = false;
-            while i < len {
-                let c = bytes.get(i).copied().unwrap_or(0);
-                if c == b'\\' {
-                    i = i.saturating_add(2);
-                    continue;
-                }
-                i = i.saturating_add(1);
-                if c == b'`' {
-                    closed = true;
-                    break;
-                }
-            }
-            Some((i, closed))
-        }
+        b'"' | b'\'' => Some(skip_line_string(bytes, from, b)),
         b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'/') => {
             let mut i = from.saturating_add(2);
             while i < len && byte_at(bytes, i) != Some(b'\n') {
                 i += 1;
             }
-            Some((i, true))
+            // Line comments are skipped in the structured pass without adding to `protected`,
+            // so a real closing tag on the same line (when no later close exists) is not swallowed.
+            Some((i, false))
         }
         b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'*') => {
             let mut i = from.saturating_add(2);
@@ -151,7 +323,325 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
     }
 }
 
+/// Scans a JS template literal starting at `` ` `` (`from`), tracking nested `${ ... }`
+/// interpolations, braces, strings, comments, and nested template literals.
+/// Balanced nested literals are recorded into `protected` even if the outer template is unfinished.
+fn skip_js_template(
+    bytes: &[u8],
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> (usize, bool) {
+    let len = bytes.len();
+    let mut i = from.saturating_add(1);
+    let mut in_template = true;
+    let mut brace_depths: Vec<usize> = Vec::new();
+    let mut template_starts: Vec<usize> = vec![from];
+    while i < len {
+        let c = bytes.get(i).copied().unwrap_or(0);
+        if in_template {
+            if c == b'\\' {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if c == b'`' {
+                i = i.saturating_add(1);
+                let start = template_starts.pop().unwrap_or(from);
+                if brace_depths.is_empty() {
+                    return (i, true);
+                }
+                protected.push((start, i));
+                in_template = false;
+                continue;
+            }
+            if c == b'$' && byte_at(bytes, i.saturating_add(1)) == Some(b'{') {
+                brace_depths.push(1);
+                in_template = false;
+                i = i.saturating_add(2);
+                continue;
+            }
+            i = i.saturating_add(1);
+        } else if c == b'{' {
+            if let Some(top) = brace_depths.last_mut() {
+                *top = top.saturating_add(1);
+            }
+            i = i.saturating_add(1);
+        } else if c == b'}' {
+            i = i.saturating_add(1);
+            if let Some(top) = brace_depths.last_mut() {
+                *top = top.saturating_sub(1);
+                if *top == 0 {
+                    brace_depths.pop();
+                    in_template = true;
+                }
+            }
+        } else if c == b'`' {
+            template_starts.push(i);
+            in_template = true;
+            i = i.saturating_add(1);
+        } else if let Some((next, closed)) = skip_js_non_template_token(bytes, i) {
+            if closed {
+                protected.push((i, next));
+            }
+            i = next;
+        } else {
+            i = i.saturating_add(1);
+        }
+    }
+    (len, false)
+}
+
+/// Advances past a JS string, template literal, or comment starting at `from`, returning
+/// `(next_pos, closed)` or `None` if `from` does not begin one.
+fn skip_js_token(
+    bytes: &[u8],
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, bool)> {
+    if byte_at(bytes, from) == Some(b'`') {
+        Some(skip_js_template(bytes, from, protected))
+    } else {
+        skip_js_non_template_token(bytes, from)
+    }
+}
+
+const JSX_PREFIX_KW: &[&[u8]] = &[
+    b"return", b"yield", b"await", b"throw", b"case", b"else", b"default", b"typeof", b"void",
+    b"delete", b"in", b"of",
+];
+
+/// Returns true when `<` at `at` begins a JSX opening tag (or fragment `<>`) rather than a
+/// comparison operator or TypeScript generic parameter list.
+fn is_jsx_open_start(bytes: &[u8], at: usize, prev_blocks_jsx: bool) -> bool {
+    let Some(next) = byte_at(bytes, at.saturating_add(1)) else {
+        return false;
+    };
+    if prev_blocks_jsx {
+        return false;
+    }
+    if next == b'>' {
+        return true;
+    }
+    if !(next.is_ascii_alphabetic() || matches!(next, b'_' | b'$')) {
+        return false;
+    }
+    let mut k = at.saturating_add(2);
+    while byte_at(bytes, k)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.' | b':' | b'-'))
+    {
+        k += 1;
+    }
+    let t = skip_ws_and_comments_fwd(bytes, k);
+    if byte_at(bytes, t) == Some(b'<') {
+        let Some(after_args) = skip_ts_type_args(bytes, t, None) else {
+            return false;
+        };
+        k = after_args;
+    }
+    match byte_at(bytes, k) {
+        Some(b'>' | b'/') => true,
+        Some(b) if b.is_ascii_whitespace() => {
+            let mut m = k;
+            while byte_at(bytes, m).is_some_and(|c| c.is_ascii_whitespace()) {
+                m += 1;
+            }
+            if bytes.get(m..m.saturating_add(7)) == Some(b"extends")
+                && byte_at(bytes, m.saturating_add(7)).is_some_and(|c| c.is_ascii_whitespace())
+            {
+                return false;
+            }
+            byte_at(bytes, m).is_some_and(|c| {
+                c.is_ascii_alphabetic() || matches!(c, b'>' | b'/' | b'_' | b'$' | b'{')
+            })
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ExprState {
+    blocks_jsx: bool,
+    was_dot: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum JsxFrame {
+    Tag,
+    Text,
+    Expr(usize, ExprState),
+}
+
+fn set_expr(stack: &mut [JsxFrame], top: &mut ExprState, blocks_jsx: bool, was_dot: bool) {
+    let target = match stack.last_mut() {
+        Some(JsxFrame::Expr(_, state)) => state,
+        _ => top,
+    };
+    *target = ExprState {
+        blocks_jsx,
+        was_dot,
+    };
+}
+
 fn find_close_js(
+    content: &str,
+    from: usize,
+    jsx: bool,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut i = from;
+    let mut stack: Vec<JsxFrame> = Vec::new();
+    let mut top_expr = ExprState::default();
+    while i < len {
+        if let Some(end) = close_at(content, i) {
+            return Some((i, end));
+        }
+        let b = bytes.get(i).copied().unwrap_or(0);
+        match stack.last().copied() {
+            None | Some(JsxFrame::Expr(..)) => {
+                let expr = match stack.last() {
+                    Some(JsxFrame::Expr(_, state)) => *state,
+                    _ => top_expr,
+                };
+                if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+                    match scan_line_comment(
+                        content,
+                        i.saturating_add(2),
+                        CommentLang::Js,
+                        None,
+                        protected,
+                    ) {
+                        Ok(found) => return Some(found),
+                        Err(next) => i = next,
+                    }
+                } else if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
+                    if closed {
+                        protected.push((i, next));
+                    }
+                    if b != b'/' {
+                        set_expr(&mut stack, &mut top_expr, true, false);
+                    }
+                    i = next;
+                } else if b.is_ascii_whitespace() {
+                    i += 1;
+                } else if b == b'{' || b == b'}' {
+                    if b == b'{' {
+                        if let Some(JsxFrame::Expr(depth, _)) = stack.last_mut() {
+                            *depth = depth.saturating_add(1);
+                        }
+                    } else if let Some(JsxFrame::Expr(depth, _)) = stack.last_mut() {
+                        *depth = depth.saturating_sub(1);
+                        if *depth == 0 {
+                            stack.pop();
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    set_expr(&mut stack, &mut top_expr, false, false);
+                    i += 1;
+                } else if jsx && b == b'<' && is_jsx_open_start(bytes, i, expr.blocks_jsx) {
+                    let frag = byte_at(bytes, i.saturating_add(1)) == Some(b'>');
+                    stack.push(if frag { JsxFrame::Text } else { JsxFrame::Tag });
+                    i = i.saturating_add(if frag { 2 } else { 1 });
+                } else if b.is_ascii_alphabetic() || matches!(b, b'_' | b'$') {
+                    let start = i;
+                    i += 1;
+                    while byte_at(bytes, i)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
+                    {
+                        i += 1;
+                    }
+                    let blocks = expr.was_dot
+                        || !bytes
+                            .get(start..i)
+                            .is_some_and(|w| JSX_PREFIX_KW.contains(&w));
+                    set_expr(&mut stack, &mut top_expr, blocks, false);
+                } else if bytes.get(i..i.saturating_add(3)) == Some(b"...") {
+                    set_expr(&mut stack, &mut top_expr, false, false);
+                    i += 3;
+                } else {
+                    let was_dot = b == b'.';
+                    let blocks = was_dot || b.is_ascii_digit() || matches!(b, b')' | b']');
+                    set_expr(&mut stack, &mut top_expr, blocks, was_dot);
+                    i += 1;
+                }
+            }
+            Some(JsxFrame::Tag) => {
+                if b == b'"' || b == b'\'' {
+                    let start = i;
+                    i += 1;
+                    while i < len && bytes.get(i).copied() != Some(b) {
+                        i += 1;
+                    }
+                    if i < len {
+                        i += 1;
+                        protected.push((start, i));
+                    }
+                } else if b == b'{' {
+                    stack.push(JsxFrame::Expr(1, ExprState::default()));
+                    i += 1;
+                } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
+                    stack.pop();
+                    i = i.saturating_add(2);
+                } else if b == b'<' {
+                    i = skip_ts_type_args(bytes, i, Some(protected)).unwrap_or(i + 1);
+                } else if b == b'>' {
+                    if let Some(top) = stack.last_mut() {
+                        *top = JsxFrame::Text;
+                    }
+                    i += 1;
+                } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+                    match scan_line_comment(
+                        content,
+                        i.saturating_add(2),
+                        CommentLang::Js,
+                        None,
+                        protected,
+                    ) {
+                        Ok(found) => return Some(found),
+                        Err(next) => i = next,
+                    }
+                } else if b == b'/'
+                    && byte_at(bytes, i.saturating_add(1)) == Some(b'*')
+                    && let Some((next, closed)) = skip_js_non_template_token(bytes, i)
+                {
+                    if closed {
+                        protected.push((i, next));
+                    }
+                    i = next;
+                } else {
+                    i += 1;
+                }
+            }
+            Some(JsxFrame::Text) => {
+                if b == b'{' {
+                    stack.push(JsxFrame::Expr(1, ExprState::default()));
+                    i += 1;
+                } else if b == b'<' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+                    let mut k = i.saturating_add(2);
+                    while k < len && !matches!(byte_at(bytes, k), Some(b'>' | b'<')) {
+                        k += 1;
+                    }
+                    if byte_at(bytes, k) == Some(b'>') {
+                        stack.pop();
+                        i = k.saturating_add(1);
+                    } else {
+                        i += 1;
+                    }
+                } else if b == b'<' && is_jsx_open_start(bytes, i, false) {
+                    let frag = byte_at(bytes, i.saturating_add(1)) == Some(b'>');
+                    stack.push(if frag { JsxFrame::Text } else { JsxFrame::Tag });
+                    i = i.saturating_add(if frag { 2 } else { 1 });
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_close_code(
     content: &str,
     from: usize,
     protected: &mut Vec<(usize, usize)>,
@@ -159,17 +649,90 @@ fn find_close_js(
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = from;
+    let mut line_is_js = false;
+    let mut at_line_start = true;
+    let mut prev_is_floor_lhs = false;
     while i < len {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        if let Some((next, closed)) = skip_js_token(bytes, i) {
+        let b = bytes.get(i).copied().unwrap_or(0);
+        if b == b'\n' {
+            line_is_js = false;
+            at_line_start = true;
+            prev_is_floor_lhs = false;
+            i += 1;
+            continue;
+        }
+        if matches!(b, b' ' | b'\t') {
+            i += 1;
+            continue;
+        }
+        let was_line_start = at_line_start;
+        let was_floor_lhs = prev_is_floor_lhs;
+        at_line_start = false;
+        prev_is_floor_lhs = false;
+        if b == b'#' {
+            if is_js_private_ident(bytes, i) {
+                i += 1;
+            } else {
+                match scan_line_comment(
+                    content,
+                    i.saturating_add(1),
+                    CommentLang::Code,
+                    None,
+                    protected,
+                ) {
+                    Ok(found) => return Some(found),
+                    Err(next) => i = next,
+                }
+            }
+        } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+            if !line_is_js && was_floor_lhs && has_floor_div_rhs(bytes, i.saturating_add(2)) {
+                i = i.saturating_add(2);
+            } else {
+                match scan_line_comment(
+                    content,
+                    i.saturating_add(2),
+                    CommentLang::Code,
+                    None,
+                    protected,
+                ) {
+                    Ok(found) => return Some(found),
+                    Err(next) => i = next,
+                }
+            }
+        } else if (b == b'"' || b == b'\'')
+            && byte_at(bytes, i + 1) == Some(b)
+            && byte_at(bytes, i + 2) == Some(b)
+        {
+            let (next, closed) = skip_triple_quoted(bytes, i, b);
+            if closed {
+                protected.push((i, next));
+            }
+            i = next;
+        } else if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
             if closed {
                 protected.push((i, next));
             }
             i = next;
         } else {
-            i += 1;
+            if was_line_start && starts_js_line(content, i) {
+                line_is_js = true;
+            }
+            if b == b'=' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
+                line_is_js = true;
+                i = i.saturating_add(2);
+            } else if matches!(b, b'=' | b'!')
+                && byte_at(bytes, i.saturating_add(1)) == Some(b'=')
+                && byte_at(bytes, i.saturating_add(2)) == Some(b'=')
+            {
+                line_is_js = true;
+                i = i.saturating_add(3);
+            } else {
+                prev_is_floor_lhs = b.is_ascii_alphanumeric() || matches!(b, b'_' | b')' | b']');
+                i += 1;
+            }
         }
     }
     None
@@ -182,61 +745,61 @@ fn find_close_python(
 ) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
+    let (wrapper_at, mut wrapper) =
+        wrapper_fence(bytes, from).map_or((0, None), |(at, marker, n)| (at, Some((marker, n))));
     let mut i = from;
     while i < len {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
         let b = bytes.get(i).copied().unwrap_or(0);
-        if b == b'#' {
-            let start = i;
-            while i < len && byte_at(bytes, i) != Some(b'\n') {
-                i += 1;
-            }
-            protected.push((start, i));
-        } else if b == b'\'' || b == b'"' {
-            let start = i;
-            let quote = b;
-            let mut closed = false;
-            if byte_at(bytes, i + 1) == Some(quote) && byte_at(bytes, i + 2) == Some(quote) {
-                i = i.saturating_add(3);
-                while i < len {
-                    let c = bytes.get(i).copied().unwrap_or(0);
-                    if c == b'\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    if byte_at(bytes, i) == Some(quote)
-                        && byte_at(bytes, i + 1) == Some(quote)
-                        && byte_at(bytes, i + 2) == Some(quote)
-                    {
-                        i = i.saturating_add(3);
-                        closed = true;
-                        break;
-                    }
+        if b == b'`' || b == b'~' {
+            let run = marker_run(bytes, i, b).max(1);
+            let closed = if let Some((marker, w)) = wrapper
+                && i > wrapper_at
+                && marker == b
+                && let Some(next) = wrapper_close_end(content, i, marker, w)
+            {
+                wrapper = None;
+                i = next;
+                true
+            } else {
+                false
+            };
+            if !closed {
+                if b == b'`' || wrapper.is_some_and(|(marker, _)| marker == b) {
+                    // One step per run keeps long delimiter runs linear.
+                    i += run;
+                } else {
                     i += 1;
                 }
-            } else {
-                i = i.saturating_add(1);
-                while i < len {
-                    let c = bytes.get(i).copied().unwrap_or(0);
-                    if c == b'\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    i = i.saturating_add(1);
-                    if c == quote {
-                        closed = true;
-                        break;
-                    }
-                    if c == b'\n' {
-                        break;
-                    }
+            }
+        } else if b == b'#' {
+            let start = i;
+            match scan_line_comment(
+                content,
+                i.saturating_add(1),
+                CommentLang::Python,
+                wrapper,
+                protected,
+            ) {
+                Ok(found) => return Some(found),
+                Err(next) => {
+                    protected.push((start, next));
+                    i = next;
                 }
             }
+        } else if b == b'\'' || b == b'"' {
+            let (next, closed) =
+                if byte_at(bytes, i + 1) == Some(b) && byte_at(bytes, i + 2) == Some(b) {
+                    skip_triple_quoted(bytes, i, b)
+                } else {
+                    skip_js_non_template_token(bytes, i).unwrap_or((i + 1, false))
+                };
             if closed {
-                protected.push((start, i));
+                protected.push((i, next));
             }
+            i = next;
         } else {
             i += 1;
         }
@@ -256,90 +819,9 @@ fn find_close_json(
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        if byte_at(bytes, i) == Some(b'"') {
-            let start = i;
-            i = i.saturating_add(1);
-            let mut closed = false;
-            while i < len {
-                let c = bytes.get(i).copied().unwrap_or(0);
-                if c == b'\\' {
-                    i = i.saturating_add(2);
-                    continue;
-                }
-                i = i.saturating_add(1);
-                if c == b'"' {
-                    closed = true;
-                    break;
-                }
-                if c == b'\n' {
-                    break;
-                }
-            }
-            if closed {
-                protected.push((start, i));
-            }
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
-
-fn is_script_open(bytes: &[u8], at: usize) -> bool {
-    let end = at.saturating_add(7);
-    bytes
-        .get(at..end)
-        .is_some_and(|part| part.eq_ignore_ascii_case(b"<script"))
-        && matches!(
-            byte_at(bytes, end),
-            Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C | b'>' | b'/')
-        )
-}
-
-fn script_close_at(bytes: &[u8], at: usize) -> Option<usize> {
-    let end_name = at.checked_add(8)?;
-    if !bytes
-        .get(at..end_name)
-        .is_some_and(|part| part.eq_ignore_ascii_case(b"</script"))
-    {
-        return None;
-    }
-    let mut k = end_name;
-    while matches!(byte_at(bytes, k), Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
-        k += 1;
-    }
-    (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
-}
-
-fn in_protected(pos: usize, protected: &[(usize, usize)]) -> bool {
-    protected
-        .iter()
-        .any(|&(start, end)| pos >= start && pos < end)
-}
-
-fn skip_script_body(bytes: &[u8], from: usize, protected: &mut Vec<(usize, usize)>) -> usize {
-    let len = bytes.len();
-    let mut i = from;
-    while i < len {
-        if let Some(end) = script_close_at(bytes, i) {
-            protected.push((from, end));
-            return end;
-        }
-        if byte_at(bytes, i) == Some(b'/') && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-            // Inside `<script>`, `</script>` ends the element even inside a `//` line comment.
-            let start = i;
-            i = i.saturating_add(2);
-            while i < len && byte_at(bytes, i) != Some(b'\n') {
-                if let Some(end) = script_close_at(bytes, i) {
-                    protected.push((from, end));
-                    return end;
-                }
-                i += 1;
-            }
-            protected.push((start, i));
-            continue;
-        }
-        if let Some((next, closed)) = skip_js_token(bytes, i) {
+        if byte_at(bytes, i) == Some(b'"')
+            && let Some((next, closed)) = skip_js_non_template_token(bytes, i)
+        {
             if closed {
                 protected.push((i, next));
             }
@@ -348,84 +830,56 @@ fn skip_script_body(bytes: &[u8], from: usize, protected: &mut Vec<(usize, usize
             i += 1;
         }
     }
-    len
+    None
 }
 
-fn find_close_html(
-    content: &str,
-    from: usize,
-    protected: &mut Vec<(usize, usize)>,
-) -> Option<(usize, usize)> {
-    let bytes = content.as_bytes();
-    let len = bytes.len();
-    let mut i = from;
-    let mut in_tag = false;
-    let mut opening_script = false;
-    let mut prev_tag_byte = 0_u8;
-    let mut quote = 0_u8;
-    let mut quote_start = 0_usize;
-    while i < len {
-        let b = bytes.get(i).copied().unwrap_or(0);
-        if quote != 0 {
-            if b == quote {
-                protected.push((quote_start, i + 1));
-                quote = 0;
-            }
-            prev_tag_byte = b;
-            i += 1;
-            continue;
-        }
-        if in_tag {
-            if b == b'"' || b == b'\'' {
-                quote = b;
-                quote_start = i;
-                prev_tag_byte = b;
-                i += 1;
-            } else if b == b'>' {
-                in_tag = false;
-                let enter_script = opening_script && prev_tag_byte != b'/';
-                opening_script = false;
-                prev_tag_byte = 0;
-                i += 1;
-                if enter_script {
-                    i = skip_script_body(bytes, i, protected);
-                }
-            } else {
-                if !b.is_ascii_whitespace() {
-                    prev_tag_byte = b;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'<' && bytes.get(i..i.saturating_add(4)) == Some(b"<!--") {
-            let start = i;
-            i = i.saturating_add(4);
-            while i < len {
-                if bytes.get(i..i.saturating_add(3)) == Some(b"-->") {
-                    i = i.saturating_add(3);
-                    protected.push((start, i));
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(end) = close_at(content, i) {
-            return Some((i, end));
-        }
-        if b == b'<'
-            && bytes.get(i.saturating_add(1)).is_some_and(|next| {
-                next.is_ascii_alphabetic() || matches!(*next, b'/' | b'!' | b'?')
-            })
-        {
-            in_tag = true;
-            opening_script = is_script_open(bytes, i);
-            prev_tag_byte = b'<';
-        }
-        i += 1;
+#[cfg(test)]
+thread_local! {
+    static INTERVAL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_visits(count: usize) {
+    INTERVAL_VISITS.with(|visits| visits.set(visits.get().saturating_add(count)));
+}
+
+#[cfg(test)]
+pub(super) fn reset_interval_visits() {
+    INTERVAL_VISITS.with(|visits| visits.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn interval_visits() -> usize {
+    INTERVAL_VISITS.with(|visits| visits.get())
+}
+
+/// Coverage counts for every byte position: O(content + intervals) time and O(content) space,
+/// handling nested, overlapping and out-of-order intervals.
+fn protected_coverage(len: usize, protected: &[(usize, usize)]) -> Vec<i32> {
+    #[cfg(test)]
+    record_visits(protected.len());
+    if protected.is_empty() {
+        return Vec::new();
     }
-    None
+    let mut cover = vec![0_i32; len.saturating_add(1)];
+    for &(start, end) in protected {
+        let start = start.min(len);
+        let end = end.min(len);
+        if start < end {
+            if let Some(slot) = cover.get_mut(start) {
+                *slot = slot.saturating_add(1);
+            }
+            if let Some(slot) = cover.get_mut(end) {
+                *slot = slot.saturating_sub(1);
+            }
+        }
+    }
+    let mut running = 0_i32;
+    for slot in &mut cover {
+        running = running.saturating_add(*slot);
+        *slot = running;
+    }
+    cover
 }
 
 fn find_close_heuristic(
@@ -433,6 +887,7 @@ fn find_close_heuristic(
     from: usize,
     protected: &[(usize, usize)],
 ) -> Option<(usize, usize)> {
+    let cover = protected_coverage(content.len(), protected);
     let mut first: Option<(usize, usize)> = None;
     let mut search = from;
     let close_name = str_slice(CLOSE, 0..CLOSE.len() - 1);
@@ -444,7 +899,9 @@ fn find_close_heuristic(
             search = start + 1;
             continue;
         };
-        if in_protected(start, protected) {
+        #[cfg(test)]
+        record_visits(1);
+        if cover.get(start).copied().unwrap_or(0) > 0 {
             search = end;
             continue;
         }
@@ -466,11 +923,35 @@ fn find_close_heuristic(
 pub(super) fn find_close(content: &str, from: usize, scan: CloseScan) -> Option<(usize, usize)> {
     let mut protected = Vec::new();
     let scanned = match scan {
-        CloseScan::Js => find_close_js(content, from, &mut protected),
+        CloseScan::Js => find_close_js(content, from, false, &mut protected),
+        CloseScan::Jsx => find_close_js(content, from, true, &mut protected),
         CloseScan::Python => find_close_python(content, from, &mut protected),
         CloseScan::Json => find_close_json(content, from, &mut protected),
-        CloseScan::Html => find_close_html(content, from, &mut protected),
+        CloseScan::Html => close_html::find_close_html(content, from, &mut protected, false),
+        CloseScan::Markdown => close_html::find_close_html(content, from, &mut protected, true),
+        CloseScan::Code => find_close_code(content, from, &mut protected),
         CloseScan::Heuristic => None,
     };
     scanned.or_else(|| find_close_heuristic(content, from, &protected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_coverage_handles_nested_overlapping_and_out_of_order_spans() {
+        let spans = [(8, 12), (2, 15), (6, 10), (4, 5)];
+        let cover = protected_coverage(20, &spans);
+        for position in 0..20 {
+            let expected = spans
+                .iter()
+                .any(|&(start, end)| position >= start && position < end);
+            assert_eq!(
+                cover.get(position).copied().unwrap_or(0) > 0,
+                expected,
+                "position {position}"
+            );
+        }
+    }
 }

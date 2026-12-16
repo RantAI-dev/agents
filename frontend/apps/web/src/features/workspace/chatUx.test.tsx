@@ -34,6 +34,7 @@ import {
   allowsFenceAutoSave,
   completedArtifacts,
   replaceSaveChoice,
+  resolveOpenAction,
   streamingArtifact,
   turnPrismIntent,
 } from "./useChatArtifacts";
@@ -459,7 +460,7 @@ describe("context forwarding", () => {
     );
   });
 
-  test("cut-off conflict replacement preserves keepIncomplete with replaceNewer and expectedVersion", async () => {
+  test("cut-off conflict replacement preserves keepIncomplete; reloaded saved fence replays saveChatPrism", async () => {
     const occ = {
       messageId: "m1",
       ordinal: 0,
@@ -491,6 +492,19 @@ describe("context forwarding", () => {
       expectedVersion: 3,
       keepIncomplete: true,
     });
+    const fence = { ...art, slug: "fence-html-1", origin: "fence" as const };
+    const saved = { prismId: "p1", version: 4 };
+    const id = { kind: "html", slug: "fence-html-1", contentSha256: "abc" };
+    expect(resolveOpenAction(saved, id, fence, "done", false, "cut-off")).toEqual({
+      kind: "persist",
+    });
+    expect(resolveOpenAction(undefined, undefined, fence, "done", false, "cut-off")).toEqual({
+      kind: "draft",
+      unsaved: true,
+    });
+    const replayed = await saveArtifact(api, EMPTY_REGISTRY, "c1", "m1", 0, fence);
+    expect(seen[1]?.path).toBe("/v1/chats/c1/prisms/save");
+    expect(replayed.occurrence).toMatchObject(saved);
   });
 
   test("Incognito never sends knowledge or memory; empty lists are omitted", () => {

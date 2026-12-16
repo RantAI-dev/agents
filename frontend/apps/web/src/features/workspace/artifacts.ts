@@ -3,7 +3,9 @@
 // split into Markdown runs and artifact parts so each artifact renders as one inline card.
 
 import type { CodeLanguage, PrismKind } from "@rantai/api-client";
+import { inferLanguage } from "./artifactInference";
 import { nextTag, unfinishedTag } from "./artifactTags";
+export { inferLanguage };
 
 export interface ParsedArtifact {
   /** Chat-scoped identity: the same slug in a later answer is a new version of the same Prism. */
@@ -110,20 +112,6 @@ export function languageName(language: CodeLanguage): string {
 export function normalizeLanguage(value: string | undefined): CodeLanguage | null {
   const name = (value ?? "").trim().toLowerCase();
   return Object.hasOwn(LANGUAGE_ALIASES, name) ? (LANGUAGE_ALIASES[name] ?? null) : null;
-}
-
-const JS_MODULE = /^\s*(?:import\s+(?:["'{*]|type\s|[\w$]+\s*(?:,|from\s))|export\s)|\brequire\(/m;
-const PYTHON =
-  /^\s*(?:import\s+[\w.]+|from\s+[\w.]+\s+import\b|(?:async\s+)?def\s+\w+\()|\bprint\(/m;
-const TYPES = /:\s*(?:string|number|boolean)\b|^\s*(?:export\s+)?(?:interface|type)\s+\w+/m;
-
-/** The runtime of a script that names none. Only for old sources: new ones carry their language. */
-export function inferLanguage(body: string): CodeLanguage {
-  const module = JS_MODULE.test(body);
-  if (!module && PYTHON.test(body)) return "python";
-  if (TYPES.test(body)) return "typescript";
-  if (module || /console\.\w+\(|^\s*(const|let|var|function)\s/m.test(body)) return "javascript";
-  return "python";
 }
 
 const MERMAID =
@@ -246,8 +234,13 @@ export function splitArtifacts(content: string, options: SplitOptions = {}): Mes
   const parts: MessagePart[] = [];
   let ordinal = 0;
   let pos = 0;
-  for (let tag = nextTag(text, 0); tag; tag = nextTag(text, pos)) {
+  let stop = text.length;
+  for (let tag = nextTag(text, 0, live); tag; tag = nextTag(text, pos, live)) {
     pushMarkdown(parts, text.slice(pos, tag.start));
+    if (tag.held) {
+      stop = pos = tag.start;
+      break;
+    }
     const open = tag.closed
       ? { streaming: false }
       : live
@@ -261,8 +254,8 @@ export function splitArtifacts(content: string, options: SplitOptions = {}): Mes
     ordinal++;
     pos = tag.end;
   }
-  if (ordinal === 0 && fences) return splitFences(text, live);
-  pushMarkdown(parts, text.slice(pos));
+  if (ordinal === 0 && fences) return splitFences(text.slice(0, stop), live);
+  pushMarkdown(parts, text.slice(pos, stop));
   return parts;
 }
 
