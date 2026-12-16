@@ -175,7 +175,8 @@ async fn a_connectors_configuration_never_leaves_the_server() -> TestResult {
     }
     for answer in answers {
         let text = answer.to_string();
-        for secret in ["hunter2", "configJson", "8443", "private", "svc"] {
+        // Match the URL parts with their delimiters: random UUIDs in the answer can contain "8443".
+        for secret in ["hunter2", "configJson", ":8443", "/private", "svc:"] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
     }
