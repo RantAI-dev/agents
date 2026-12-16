@@ -177,7 +177,14 @@ fn has_later_close_before_open(content: &str, after_pos: usize, lang: CommentLan
         } else if lang == CommentLang::Python && (b == b'"' || b == b'\'') {
             let (next, closed) = skip_line_string(bytes, i, b);
             i = if closed { next } else { i + 1 };
-        } else if (lang != CommentLang::Python || b == b'`')
+        } else if lang == CommentLang::Python && b == b'`' {
+            // Markdown code span in prose; a lone backtick (in a comment) pairs with nothing.
+            i = bytes
+                .get(i + 1..)
+                .and_then(|rest| rest.iter().position(|&c| c == b'`' || c == b'\n'))
+                .filter(|&k| byte_at(bytes, i + 1 + k) == Some(b'`'))
+                .map_or(i + 1, |k| i + k + 2);
+        } else if lang != CommentLang::Python
             && let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch)
         {
             i = if closed { next } else { i + 1 };

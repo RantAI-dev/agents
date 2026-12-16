@@ -107,11 +107,17 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number, lang: Commen
     ) {
       const s = skipTripleQuoted(content, i, c);
       i = s.closed ? s.next : i + 1;
+    } else if (lang === "python" && c === "`") {
+      // Markdown code span in prose; a lone backtick (in a comment) pairs with nothing.
+      const stop = /[`\n]/g;
+      stop.lastIndex = i + 1;
+      const m = stop.exec(content);
+      i = m?.[0] === "`" ? m.index + 1 : i + 1;
     } else if (lang === "python" && (c === '"' || c === "'")) {
       const s = skipLineString(content, i, c);
       i = s.closed ? s.next : i + 1;
     } else {
-      const t = lang !== "python" || c === "`" ? skipJsToken(content, i, scratch) : null;
+      const t = lang !== "python" ? skipJsToken(content, i, scratch) : null;
       if (t) {
         i = t.closed ? t.next : i + 1;
       } else {

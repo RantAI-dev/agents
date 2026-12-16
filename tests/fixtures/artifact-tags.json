@@ -1078,6 +1078,20 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "python comment with a backtick-quoted close keeps the whole function",
+      "content": "<rantai-artifact kind=\"python\"># Strip the `</rantai-artifact>` marker\ndef clean(text):\n    return text.removesuffix(\"</rantai-artifact>\")\n</rantai-artifact>\n\nCall `clean(text)` to remove the marker.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Strip the `</rantai-artifact>` marker\ndef clean(text):\n    return text.removesuffix(\"</rantai-artifact>\")",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [
