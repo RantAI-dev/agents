@@ -22,6 +22,7 @@ agents-kernel.workspace = true
 agents-llm = { path = "../agents-llm" }
 agents-mcp = { path = "../agents-mcp" }
 agents-memory = { path = "../agents-memory" }
+agents-motion.workspace = true
 agents-pipeline = { path = "../agents-pipeline" }
 agents-prism.workspace = true
 agents-prompts = { path = "../agents-prompts" }

@@ -344,6 +344,7 @@ dependencies = [
  "agents-llm",
  "agents-mcp",
  "agents-memory",
+ "agents-motion",
  "agents-pipeline",
  "agents-prism",
  "agents-prompts",

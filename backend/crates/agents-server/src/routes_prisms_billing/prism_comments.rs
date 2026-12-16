@@ -315,7 +315,7 @@ async fn create_prism_comment(
                 return Err(invalid());
             }
             let scene = load_version_scene(tx.conn(), tenant, id, version).await?;
-            let canonical = validate_motion_anchor(&scene, &raw_anchor)?;
+            let canonical = validate_motion_anchor(scene, &raw_anchor)?;
             let payload = json!({
                 "version": version,
                 "parentId": Value::Null,
@@ -815,7 +815,7 @@ async fn put_prism_comment_placement(
                 .message("The placement changed. Refresh and try again."));
         }
         let scene = load_version_scene(tx.conn(), tenant, id, version).await?;
-        let anchor = validate_motion_anchor(&scene, &raw_anchor)?;
+        let anchor = validate_motion_anchor(scene, &raw_anchor)?;
         let (mapping_state, provenance) = if version == root_version {
             let existing_state = existing.as_ref().map(|(_, state, _)| state.as_str());
             if anchor != root_anchor || existing_state.is_some_and(|state| state != "exact") {
