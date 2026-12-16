@@ -202,7 +202,7 @@ describe("MP4 export", () => {
       .filter((r) => r.method === "POST")
       .map((r) => r.headers.get("Idempotency-Key"));
     expect(keys).toHaveLength(2);
-    expect(keys[0]).toBe(keys[1]);
+    expect(keys[0]).toBe(keys[1] ?? "missing");
   });
 
   test("cancel ends the job and nothing is offered for download", async () => {
