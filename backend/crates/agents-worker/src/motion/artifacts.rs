@@ -39,7 +39,7 @@ struct RenderClaim {
     claimed_at: DateTime<Utc>,
 }
 
-fn sha256_bytes_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_bytes_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
     for byte in digest {
@@ -48,7 +48,7 @@ fn sha256_bytes_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn normalize_declared_hash(raw: &str) -> Option<String> {
+pub(crate) fn normalize_declared_hash(raw: &str) -> Option<String> {
     let body = raw.strip_prefix("sha256:").unwrap_or(raw);
     (body.len() == 64 && body.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| body.to_ascii_lowercase())

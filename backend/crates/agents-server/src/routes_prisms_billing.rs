@@ -25,6 +25,8 @@ pub mod dto;
 mod erasure;
 mod idempotency;
 mod motion_direct;
+mod motion_export_dto;
+mod motion_exports;
 mod motion_proposal_dto;
 mod motion_proposal_generate;
 mod motion_proposals;
@@ -58,6 +60,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(prism_comments::router())
         .merge(prism_motion_media::router())
         .merge(motion_proposals::router())
+        .merge(motion_exports::router())
         .merge(agents_mcp::router())
         .merge(avatars::router())
         .merge(agent_versions::router())

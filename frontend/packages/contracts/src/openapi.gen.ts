@@ -2793,6 +2793,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/exports/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_motion_export"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_motion_export"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/exports/{jobId}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["download_motion_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/grants": {
         parameters: {
             query?: never;
@@ -2947,6 +2979,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["create_prism_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/versions/{version}/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_motion_export"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4162,6 +4210,12 @@ export interface components {
             summary?: string | null;
             title?: string | null;
         };
+        CreateMotionExportRequest: {
+            /** Format: uuid */
+            audioFileId?: string | null;
+            format: string;
+            profile: components["schemas"]["MotionExportProfile"];
+        };
         CreateMotionProposalRequest: {
             allowAssetReplacement?: boolean;
             allowDurationChange?: boolean;
@@ -5321,6 +5375,48 @@ export interface components {
             amount: number;
             currency: components["schemas"]["Currency"];
         };
+        MotionExportDto: {
+            /** Format: int32 */
+            attempts: number;
+            buildKey: string;
+            completedAt?: string | null;
+            /** Format: int32 */
+            completedFrames: number;
+            createdAt: string;
+            engineFingerprint: string;
+            error?: null | components["schemas"]["MotionExportErrorDto"];
+            expiresAt?: string | null;
+            format: string;
+            /** Format: int32 */
+            frameCount: number;
+            hasAudio: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            outputBytes?: number | null;
+            /** Format: int64 */
+            outputDurationMs?: number | null;
+            outputSha256?: string | null;
+            /** Format: uuid */
+            prismId: string;
+            profile: string;
+            /** Format: int64 */
+            retryAfterMs?: number | null;
+            stage?: string | null;
+            startedAt?: string | null;
+            status: string;
+            updatedAt: string;
+            /** Format: int32 */
+            version: number;
+        };
+        MotionExportErrorDto: {
+            code: string;
+            details?: unknown;
+            message: string;
+            requestId: string;
+        };
+        /** @enum {string} */
+        MotionExportProfile: "proof720" | "delivery1080";
         MotionProposalCreatedDto: {
             /** Format: uuid */
             id: string;
@@ -15461,6 +15557,131 @@ export interface operations {
             };
         };
     };
+    get_motion_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionExportDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_motion_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    download_motion_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified MP4 bytes (private, authenticated delivery) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_prism_grants: {
         parameters: {
             query?: never;
@@ -15975,6 +16196,69 @@ export interface operations {
             };
             /** @description Missing, ungranted, or cross-tenant prism */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_motion_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMotionExportRequest"];
+            };
+        };
+        responses: {
+            /** @description Durable export job, new or matching an existing active/verified job */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionExportDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

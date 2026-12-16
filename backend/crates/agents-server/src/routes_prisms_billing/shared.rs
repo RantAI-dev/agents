@@ -207,6 +207,46 @@ pub(crate) fn resource_request(
     }
 }
 
+/// A visible Prism that the caller may edit. A visible caller without edit receives 403; an
+/// invisible one receives 404 so tenancy is never leaked.
+pub(crate) async fn require_prism_edit(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    prism_id: Uuid,
+) -> Result<(), ApiError> {
+    authorize(
+        tx,
+        &resource_request(
+            user_id,
+            "prisms",
+            "prism",
+            prism_id,
+            "view",
+            AccessLevel::View,
+        ),
+        ErrorCode::NotFound,
+    )
+    .await?;
+    let decision = RbacStore::authorize(
+        tx,
+        &resource_request(
+            user_id,
+            "prisms",
+            "prism",
+            prism_id,
+            "edit",
+            AccessLevel::Edit,
+        ),
+    )
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    if matches!(decision, AuthzDecision::Allow) {
+        Ok(())
+    } else {
+        Err(ApiError::new(ErrorCode::PermissionDenied))
+    }
+}
+
 /// Removes an uploaded object no row names. Only a row's own deletion queues its key by itself, so
 /// when the store refuses, the key is queued here for the sweeper.
 pub(crate) async fn discard_object(state: &AppState, principal: &Principal, key: &str) {

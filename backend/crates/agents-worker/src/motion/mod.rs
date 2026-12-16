@@ -3,6 +3,8 @@
 //! §7.6, §8).
 
 mod artifacts;
+mod export;
+mod export_verify;
 mod mapping;
 mod proposal_assets;
 mod proposal_generate;
@@ -20,6 +22,14 @@ pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
     render_motion_artifacts,
 };
+pub use export::{
+    EXPORT_ATTEMPT_CAP, EXPORT_CLAIM_LEASE_SECS, EXPORT_HEARTBEAT_INTERVAL_MS,
+    EXPORT_MAX_OUTPUT_BYTES, EXPORT_RETRY_BACKOFF_SECS, EXPORT_RETRY_JITTER_SECS, ExportOutcome,
+    ExportSweepReport, MotionExportClaim, claim_motion_export, complete_motion_export_success,
+    process_claimed_motion_export, process_next_motion_export, sweep_motion_exports,
+    sweep_motion_exports_tenant,
+};
+pub use export_verify::VerifiedReport;
 pub use mapping::map_motion_placements;
 pub use proposal_assets::check_in_conn;
 pub use proposal_generate::{

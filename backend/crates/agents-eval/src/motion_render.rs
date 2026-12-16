@@ -189,6 +189,10 @@ fn peak_rss_kib() -> u64 {
     0
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per verified decode target"
+)]
 fn verify_decode_and_extremes(
     ffmpeg: &str,
     video: &Path,
@@ -196,6 +200,7 @@ fn verify_decode_and_extremes(
     width: u32,
     height: u32,
     frames: u32,
+    min_psnr: f64,
 ) -> Result<(f64, f64, u64), String> {
     // Independent engine render of the first and last frames for clean-frame T4 checks.
     let bytes = serde_json::to_vec(scene_value).map_err(|_| "scene serialization failed")?;
@@ -284,15 +289,400 @@ fn verify_decode_and_extremes(
     let last = last_decoded.ok_or_else(|| "missing last decoded frame".to_owned())?;
     let first_psnr = psnr(&first_expected, &first);
     let last_psnr = psnr(&last_expected, &last);
-    if first_psnr < 38.0 || last_psnr < 38.0 {
+    if first_psnr < min_psnr || last_psnr < min_psnr {
         return Err(format!(
-            "first/last PSNR below 38 dB: {first_psnr:.2}, {last_psnr:.2}"
+            "first/last PSNR below {min_psnr:.2} dB: {first_psnr:.2}, {last_psnr:.2}"
         ));
     }
     if luma_variance(&first) < 1.0 || luma_variance(&last) < 1.0 {
         return Err("first or last frame is blank".into());
     }
     Ok((first_psnr, last_psnr, total_bytes))
+}
+
+fn sine_wav(samples: u64, rate: u32) -> Vec<u8> {
+    let data_bytes = samples.saturating_mul(4).min(u64::from(u32::MAX));
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36_u32.saturating_add(data_bytes as u32)).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&2_u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&rate.saturating_mul(4).to_le_bytes());
+    out.extend_from_slice(&4_u16.to_le_bytes());
+    out.extend_from_slice(&16_u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+    for index in 0..samples {
+        let t = index as f64 / f64::from(rate);
+        let left = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 8_000.0).round() as i16;
+        let right = ((2.0 * std::f64::consts::PI * 660.0 * t).sin() * 8_000.0).round() as i16;
+        out.extend_from_slice(&left.to_le_bytes());
+        out.extend_from_slice(&right.to_le_bytes());
+    }
+    out
+}
+
+fn decode_audio_pcm(ffmpeg: &str, path: &Path) -> Result<Vec<u8>, String> {
+    let (ok, code, stdout, stderr) = run_command(Command::new(ffmpeg).args([
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-i",
+        &path.to_string_lossy(),
+        "-map",
+        "0:a:0",
+        "-f",
+        "s16le",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "pipe:1",
+    ]))?;
+    if !ok {
+        return Err(format!(
+            "audio decode failed ({code}): {}",
+            String::from_utf8_lossy(&stderr).trim()
+        ));
+    }
+    Ok(stdout)
+}
+
+fn mono_48k(bytes: &[u8]) -> Vec<i32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(48_000)
+        .map(|chunk| {
+            let left = i16::from_le_bytes([
+                chunk.first().copied().unwrap_or(0),
+                chunk.get(1).copied().unwrap_or(0),
+            ]);
+            let right = i16::from_le_bytes([
+                chunk.get(2).copied().unwrap_or(0),
+                chunk.get(3).copied().unwrap_or(0),
+            ]);
+            (i32::from(left) + i32::from(right)) / 2
+        })
+        .collect()
+}
+
+fn verify_audio_alignment(
+    ffmpeg: &str,
+    video: &Path,
+    reference_wav: &Path,
+    frames: u32,
+) -> Result<(i64, usize), String> {
+    for (label, path) in [("video", video), ("bed", reference_wav)] {
+        if !path.is_file() {
+            return Err(format!("{label} file missing"));
+        }
+    }
+    let decoded = decode_audio_pcm(ffmpeg, video)?;
+    let reference = decode_audio_pcm(ffmpeg, reference_wav)?;
+    let samples = decoded.len() / 4;
+    let expected = (frames as usize).saturating_mul(1_600);
+    if samples.abs_diff(expected) > 1_600 {
+        return Err(format!(
+            "decoded audio samples {samples} != expected {expected} within one frame"
+        ));
+    }
+    let reference_mono = mono_48k(&reference);
+    let decoded_mono = mono_48k(&decoded);
+    let mut best_lag = 0_i64;
+    let mut best_score = i128::MIN;
+    for lag in -2_400_i64..=2_400 {
+        let mut score = 0_i128;
+        for (index, reference_sample) in reference_mono.iter().enumerate().step_by(4) {
+            let target = index as i64 + lag;
+            if target >= 0
+                && let Some(decoded_sample) = decoded_mono.get(target as usize)
+            {
+                score += i128::from(*reference_sample) * i128::from(*decoded_sample);
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_lag = lag;
+        }
+    }
+    if best_lag.abs() > 1_600 {
+        return Err(format!(
+            "audio offset {best_lag} samples exceeds one frame (1600)"
+        ));
+    }
+    Ok((best_lag, samples))
+}
+
+fn run_render_child(
+    binary: &Path,
+    in_dir: &Path,
+    out_dir: &Path,
+    ffmpeg: &str,
+    ffprobe: &str,
+) -> Result<(i32, u64), String> {
+    let start = Instant::now();
+    let (ok, first_code, _stdout, first_stderr) = run_command(
+        Command::new(binary)
+            .env("MOTION_RENDER_IN", in_dir)
+            .env("MOTION_RENDER_OUT", out_dir)
+            .env("MOTION_RENDER_FFMPEG", ffmpeg)
+            .env("MOTION_RENDER_FFPROBE", ffprobe)
+            .env_remove("MOTION_RENDER_SKIP_SELFTEST"),
+    )?;
+    let video = out_dir.join("film.mp4");
+    if ok && video.is_file() {
+        return Ok((
+            0,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ));
+    }
+    if first_code != 3 {
+        return Err(format!(
+            "render child failed with code {first_code}: {}",
+            String::from_utf8_lossy(&first_stderr).trim()
+        ));
+    }
+    let fallback_start = Instant::now();
+    let (ok, code, _stdout, stderr) = run_command(
+        Command::new(binary)
+            .env("MOTION_RENDER_IN", in_dir)
+            .env("MOTION_RENDER_OUT", out_dir)
+            .env("MOTION_RENDER_FFMPEG", ffmpeg)
+            .env("MOTION_RENDER_FFPROBE", ffprobe)
+            .env("MOTION_RENDER_SKIP_SELFTEST", "1"),
+    )?;
+    if !ok {
+        return Err(format!(
+            "render child failed ({code}): {}",
+            String::from_utf8_lossy(&stderr).trim()
+        ));
+    }
+    if !video.is_file() {
+        return Err("film.mp4 was not produced".into());
+    }
+    Ok((
+        3,
+        u64::try_from(fallback_start.elapsed().as_millis()).unwrap_or(u64::MAX),
+    ))
+}
+
+fn verify_video_streams(
+    ffprobe: &str,
+    video: &Path,
+    width: u32,
+    height: u32,
+    with_audio: bool,
+) -> Result<(), String> {
+    let stream_json = ffprobe_json(
+        ffprobe,
+        video,
+        "v:0",
+        "stream=width,height,codec_name,pix_fmt,nb_frames",
+    )?;
+    let stream = stream_json
+        .get("streams")
+        .and_then(Value::as_array)
+        .and_then(|streams| streams.first())
+        .ok_or_else(|| "ffprobe returned no video stream".to_owned())?;
+    if stream.get("width").and_then(Value::as_u64) != Some(u64::from(width))
+        || stream.get("height").and_then(Value::as_u64) != Some(u64::from(height))
+        || stream.get("codec_name").and_then(Value::as_str) != Some("h264")
+        || stream.get("pix_fmt").and_then(Value::as_str) != Some("yuv420p")
+    {
+        return Err(format!("unexpected video stream: {stream_json}"));
+    }
+    let audio_probe = ffprobe_json(
+        ffprobe,
+        video,
+        "a",
+        "stream=codec_name,sample_rate,channels",
+    )?;
+    let streams = audio_probe
+        .get("streams")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if with_audio {
+        let audio = streams.first().ok_or("audio export has no audio stream")?;
+        if audio.get("codec_name").and_then(Value::as_str) != Some("aac")
+            || audio.get("sample_rate").and_then(Value::as_str) != Some("48000")
+            || audio.get("channels").and_then(Value::as_u64) != Some(2)
+        {
+            return Err(format!("unexpected audio stream: {audio_probe}"));
+        }
+    } else if !streams.is_empty() {
+        return Err("silent export contains an audio stream".into());
+    }
+    Ok(())
+}
+
+fn write_render_inputs(
+    in_dir: &Path,
+    out_dir: &Path,
+    scene_bytes: &[u8],
+    job: &Value,
+) -> Result<(), String> {
+    std::fs::create_dir_all(in_dir.join("stills"))
+        .map_err(|err| format!("create input dir: {err}"))?;
+    std::fs::create_dir_all(out_dir).map_err(|err| format!("create output dir: {err}"))?;
+    std::fs::write(in_dir.join("scene.json"), scene_bytes)
+        .map_err(|err| format!("write scene.json: {err}"))?;
+    std::fs::write(in_dir.join("job.json"), job.to_string())
+        .map_err(|err| format!("write job.json: {err}"))?;
+    Ok(())
+}
+
+fn child_report(out_dir: &Path) -> Result<Value, String> {
+    let raw = std::fs::read_to_string(out_dir.join("report.json"))
+        .map_err(|_| "child report.json missing".to_owned())?;
+    serde_json::from_str(&raw).map_err(|_| "child report.json invalid".to_owned())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one parameter per negative fixture input and expected safe code"
+)]
+fn run_negative(
+    binary: &Path,
+    ffmpeg: &str,
+    ffprobe: &str,
+    work: &Path,
+    name: &str,
+    job_json: &str,
+    scene_bytes: &[u8],
+    stills: &[(&str, &[u8])],
+    expected_code: &str,
+) -> Result<Value, String> {
+    let in_dir = work.join("negatives").join(format!("{name}-in"));
+    let out_dir = work.join("negatives").join(format!("{name}-out"));
+    std::fs::create_dir_all(in_dir.join("stills"))
+        .map_err(|err| format!("create negative input: {err}"))?;
+    std::fs::create_dir_all(&out_dir).map_err(|err| format!("create negative output: {err}"))?;
+    std::fs::write(in_dir.join("scene.json"), scene_bytes)
+        .map_err(|err| format!("write negative scene: {err}"))?;
+    std::fs::write(in_dir.join("job.json"), job_json)
+        .map_err(|err| format!("write negative job: {err}"))?;
+    for (asset_id, bytes) in stills {
+        std::fs::write(in_dir.join("stills").join(format!("{asset_id}.png")), bytes)
+            .map_err(|err| format!("write negative still: {err}"))?;
+    }
+    let (ok, code, _stdout, stderr) = run_command(
+        Command::new(binary)
+            .env("MOTION_RENDER_IN", &in_dir)
+            .env("MOTION_RENDER_OUT", &out_dir)
+            .env("MOTION_RENDER_FFMPEG", ffmpeg)
+            .env("MOTION_RENDER_FFPROBE", ffprobe)
+            .env("MOTION_RENDER_SKIP_SELFTEST", "1"),
+    )?;
+    let actual = String::from_utf8_lossy(&stderr)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if ok || actual != expected_code {
+        return Err(format!(
+            "negative {name}: expected {expected_code}, got ok={ok} exit={code} stderr={actual}"
+        ));
+    }
+    Ok(json!({
+        "name": name,
+        "expectedCode": expected_code,
+        "actualCode": actual,
+        "exitCode": code,
+    }))
+}
+
+fn run_negative_checks(
+    binary: &Path,
+    ffmpeg: &str,
+    ffprobe: &str,
+    work: &Path,
+    scene_value: &Value,
+) -> Result<Vec<Value>, String> {
+    let job_ok = json!({
+        "profile": "proof720",
+        "frames": [0, 1],
+        "audio": false,
+        "outputs": ["film.mp4"],
+    });
+    let scene_json =
+        serde_json::to_vec(scene_value).map_err(|_| "scene serialization failed".to_owned())?;
+    let mut oversized = scene_json.clone();
+    oversized.resize(512 * 1024 + 1, b' ');
+    let asset_scene = json!({
+        "schema": 1, "width": 1920, "height": 1080, "fps": 30,
+        "durationFrames": 90, "background": "#ffd382", "seed": 819,
+        "assets": [{
+            "id": "pack", "fileId": "00000000-0000-4000-8000-000000000001",
+            "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "mime": "image/png", "bytes": 10, "width": 2, "height": 2
+        }],
+        "scenes": [{
+            "id": "reveal", "name": "Reveal", "startFrame": 0, "durationFrames": 90,
+            "layers": [{
+                "id": "photo", "type": "image", "name": "Photo", "z": 1,
+                "inFrame": 0, "outFrameExclusive": 90, "box": [200, 100, 400, 400],
+                "asset": "pack"
+            }]
+        }]
+    });
+    let asset_json = serde_json::to_vec(&asset_scene)
+        .map_err(|_| "asset scene serialization failed".to_owned())?;
+    let bad_job = r#"{"profile":"bogus","frames":[0,1],"audio":false,"outputs":["film.mp4"]}"#;
+    let checks = vec![
+        run_negative(
+            binary,
+            ffmpeg,
+            ffprobe,
+            work,
+            "bad-job-profile",
+            bad_job,
+            &scene_json,
+            &[],
+            "invalid_request",
+        )?,
+        run_negative(
+            binary,
+            ffmpeg,
+            ffprobe,
+            work,
+            "oversized-scene",
+            &job_ok.to_string(),
+            &oversized,
+            &[],
+            "motion_invalid",
+        )?,
+        run_negative(
+            binary,
+            ffmpeg,
+            ffprobe,
+            work,
+            "corrupt-still",
+            &job_ok.to_string(),
+            &asset_json,
+            &[("pack", b"not a png")],
+            "asset_unavailable",
+        )?,
+        run_negative(
+            binary,
+            ffmpeg,
+            ffprobe,
+            work,
+            "missing-still",
+            &job_ok.to_string(),
+            &asset_json,
+            &[],
+            "asset_unavailable",
+        )?,
+    ];
+    Ok(checks)
 }
 
 fn run_suite_inner() -> Result<(Value, PathBuf), String> {
@@ -311,124 +701,115 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
     let work =
         std::env::temp_dir().join(format!("agents-motion-render-suite-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
-    let in_dir = work.join("in");
-    let out_dir = work.join("out");
-    std::fs::create_dir_all(in_dir.join("stills"))
-        .map_err(|err| format!("create input dir: {err}"))?;
-    std::fs::create_dir_all(&out_dir).map_err(|err| format!("create output dir: {err}"))?;
     let scene_json = serde_json::to_vec_pretty(&scene_value)
         .map_err(|_| "scene serialization failed".to_owned())?;
-    std::fs::write(in_dir.join("scene.json"), scene_json)
-        .map_err(|err| format!("write scene.json: {err}"))?;
+    let suite_start = Instant::now();
+
+    // Silent delivery1080 control (E07/M12).
+    let in_dir = work.join("in");
+    let out_dir = work.join("out");
     let job = json!({
         "profile": "delivery1080",
         "frames": [0, 360],
         "audio": false,
-        "outputs": ["film.mp4"],
+        "outputs": ["film.mp4", "report.json"],
     });
-    std::fs::write(in_dir.join("job.json"), job.to_string())
-        .map_err(|err| format!("write job.json: {err}"))?;
-    let suite_start = Instant::now();
-    // First attempt keeps the isolation self-test enabled (E07). Outside a hardened
-    // container the child must exit 3; inside it renders directly.
-    let (first_ok, first_code, _stdout, _stderr) = run_command(
-        Command::new(&binary)
-            .env("MOTION_RENDER_IN", &in_dir)
-            .env("MOTION_RENDER_OUT", &out_dir)
-            .env("MOTION_RENDER_FFMPEG", &ffmpeg)
-            .env("MOTION_RENDER_FFPROBE", &ffprobe)
-            .env_remove("MOTION_RENDER_SKIP_SELFTEST"),
-    )?;
-    let isolation_exit = first_code;
-    let mut child_wall_ms = u64::try_from(suite_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    write_render_inputs(&in_dir, &out_dir, &scene_json, &job)?;
+    let (isolation_exit, child_wall_ms) =
+        run_render_child(&binary, &in_dir, &out_dir, &ffmpeg, &ffprobe)?;
     let video = out_dir.join("film.mp4");
-    if first_ok && video.is_file() {
-        // Hardened container path already rendered.
-    } else if first_code == 3 {
-        let local_start = Instant::now();
-        let (ok, code, _stdout, stderr) = run_command(
-            Command::new(&binary)
-                .env("MOTION_RENDER_IN", &in_dir)
-                .env("MOTION_RENDER_OUT", &out_dir)
-                .env("MOTION_RENDER_FFMPEG", &ffmpeg)
-                .env("MOTION_RENDER_FFPROBE", &ffprobe)
-                .env("MOTION_RENDER_SKIP_SELFTEST", "1"),
-        )?;
-        child_wall_ms = u64::try_from(local_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if !ok {
-            let text = String::from_utf8_lossy(&stderr);
-            return Err(format!("render child failed ({code}): {}", text.trim()));
-        }
-    } else {
-        return Err(format!(
-            "render child failed with code {first_code} and isolation exit {isolation_exit}"
-        ));
-    }
-    if !video.is_file() {
-        return Err("film.mp4 was not produced".into());
-    }
+    verify_video_streams(&ffprobe, &video, 1920, 1080, false)?;
     let verify_start = Instant::now();
-    let stream_json = ffprobe_json(
-        &ffprobe,
-        &video,
-        "v:0",
-        "stream=width,height,codec_name,pix_fmt,nb_frames",
-    )?;
-    let stream = stream_json
-        .get("streams")
-        .and_then(Value::as_array)
-        .and_then(|streams| streams.first())
-        .ok_or_else(|| "ffprobe returned no video stream".to_owned())?;
-    if stream.get("width").and_then(Value::as_u64) != Some(1920)
-        || stream.get("height").and_then(Value::as_u64) != Some(1080)
-        || stream.get("codec_name").and_then(Value::as_str) != Some("h264")
-        || stream.get("pix_fmt").and_then(Value::as_str) != Some("yuv420p")
-    {
-        return Err(format!("unexpected video stream: {stream_json}"));
-    }
-    let audio_probe = ffprobe_json(&ffprobe, &video, "a", "stream=index")?;
-    let has_audio = audio_probe
-        .get("streams")
-        .and_then(Value::as_array)
-        .is_some_and(|streams| !streams.is_empty());
-    if has_audio {
-        return Err("silent export contains an audio stream".into());
-    }
     let (first_psnr, last_psnr, decoded_bytes) =
-        verify_decode_and_extremes(&ffmpeg, &video, &scene_value, 1920, 1080, 360)?;
-    let child_report_raw = std::fs::read_to_string(out_dir.join("report.json"))
-        .map_err(|_| "child report.json missing".to_owned())?;
-    let child_report: Value = serde_json::from_str(&child_report_raw)
-        .map_err(|_| "child report.json invalid".to_owned())?;
-    let min_psnr = child_report
-        .get("minPsnr")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
+        verify_decode_and_extremes(&ffmpeg, &video, &scene_value, 1920, 1080, 360, 38.0)?;
+    let mut report = child_report(&out_dir)?;
+    let min_psnr = report.get("minPsnr").and_then(Value::as_f64).unwrap_or(0.0);
     if min_psnr < 38.0 {
         return Err(format!("child report minPsnr {min_psnr:.2} below 38 dB"));
     }
-    if child_report.get("frameCount").and_then(Value::as_u64) != Some(360)
-        || child_report.get("verified").and_then(Value::as_bool) != Some(true)
+    if report.get("frameCount").and_then(Value::as_u64) != Some(360)
+        || report.get("durationMs").and_then(Value::as_u64) != Some(12_000)
+        || report.get("codec").and_then(Value::as_str) != Some("h264")
+        || report.get("pixFmt").and_then(Value::as_str) != Some("yuv420p")
+        || !report.get("audioOffsetSamples").is_some_and(Value::is_null)
+        || report.get("verified").and_then(Value::as_bool) != Some(true)
     {
-        return Err("child report does not confirm 360 verified frames".into());
+        return Err("child report does not confirm 360 verified silent frames".into());
     }
+
+    // Audio delivery control: 12 s bed with AAC alignment within one frame (M12).
+    let audio_in = work.join("audio-in");
+    let audio_out = work.join("audio-out");
+    let audio_job = json!({
+        "profile": "proof720",
+        "frames": [0, 360],
+        "audio": true,
+        "outputs": ["film.mp4", "report.json"],
+    });
+    write_render_inputs(&audio_in, &audio_out, &scene_json, &audio_job)?;
+    let audio_wav = sine_wav(360 * 1_600, 48_000);
+    std::fs::write(audio_in.join("audio.wav"), &audio_wav)
+        .map_err(|err| format!("write audio.wav: {err}"))?;
+    let (audio_isolation_exit, audio_child_wall_ms) =
+        run_render_child(&binary, &audio_in, &audio_out, &ffmpeg, &ffprobe)?;
+    let audio_video = audio_out.join("film.mp4");
+    verify_video_streams(&ffprobe, &audio_video, 1280, 720, true)?;
+    let (_, audio_last_psnr, audio_decoded_bytes) =
+        verify_decode_and_extremes(&ffmpeg, &audio_video, &scene_value, 1280, 720, 360, 34.0)?;
+    let (audio_offset, audio_samples) =
+        verify_audio_alignment(&ffmpeg, &audio_video, &audio_in.join("audio.wav"), 360)?;
+    let audio_report = child_report(&audio_out)?;
+    let audio_min_psnr = audio_report
+        .get("minPsnr")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    if audio_min_psnr < 34.0
+        || audio_report.get("frameCount").and_then(Value::as_u64) != Some(360)
+        || audio_report.get("durationMs").and_then(Value::as_u64) != Some(12_000)
+        || audio_report.get("width").and_then(Value::as_u64) != Some(1280)
+        || audio_report.get("height").and_then(Value::as_u64) != Some(720)
+        || audio_report.get("profile").and_then(Value::as_str) != Some("proof720")
+        || audio_report.get("verified").and_then(Value::as_bool) != Some(true)
+        || audio_report
+            .get("audioOffsetSamples")
+            .and_then(Value::as_i64)
+            .is_none_or(|offset| offset.abs() > 1_600)
+    {
+        return Err("child report does not confirm verified 360 audio frames".into());
+    }
+
+    // M11 negatives: malformed job, oversized scene, corrupt and missing stills.
+    let negatives = run_negative_checks(&binary, &ffmpeg, &ffprobe, &work, &scene_value)?;
+
     let verify_ms = u64::try_from(verify_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let total_ms = u64::try_from(suite_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let video_bytes = std::fs::metadata(&video).map(|m| m.len()).unwrap_or(0);
-    let mut report = child_report.clone();
+    let audio_video_bytes = std::fs::metadata(&audio_video)
+        .map(|m| m.len())
+        .unwrap_or(0);
     if let Some(object) = report.as_object_mut() {
         object.insert(
             "suite".to_owned(),
             json!({
                 "engineFingerprint": ENGINE_FINGERPRINT,
                 "isolationSelfTestExit": isolation_exit,
+                "audioIsolationSelfTestExit": audio_isolation_exit,
                 "childWallMs": child_wall_ms,
+                "audioChildWallMs": audio_child_wall_ms,
                 "verifyMs": verify_ms,
                 "totalMs": total_ms,
                 "firstFramePsnr": first_psnr,
                 "lastFramePsnr": last_psnr,
                 "decodedBytes": decoded_bytes,
                 "videoBytes": video_bytes,
+                "audioReport": audio_report,
+                "audioProfile": "proof720",
+                "audioOffsetSamples": audio_offset,
+                "audioSamples": audio_samples,
+                "audioLastFramePsnr": audio_last_psnr,
+                "audioDecodedBytes": audio_decoded_bytes,
+                "audioVideoBytes": audio_video_bytes,
+                "negativeChecks": negatives,
                 "suitePeakRssKiB": peak_rss_kib(),
             }),
         );
@@ -443,6 +824,7 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
         "reportPath": report_path.to_string_lossy(),
         "workDir": work.to_string_lossy(),
         "videoPath": video.to_string_lossy(),
+        "audioVideoPath": audio_video.to_string_lossy(),
         "binary": binary.to_string_lossy(),
     });
     Ok((details, report_path))

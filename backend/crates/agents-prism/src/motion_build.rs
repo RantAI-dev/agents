@@ -97,6 +97,13 @@ pub fn motion_poster_object_key(tenant_id: &str, sha256: &str) -> String {
     format!("tenants/{tenant_id}/motion/posters/{sha256}.png")
 }
 
+/// Tenant-private immutable key for one verified export MP4. The job segment keeps cleanup and
+/// deletion scoped to one output even when two jobs encode byte-identical bytes.
+#[must_use]
+pub fn motion_export_object_key(tenant_id: &str, export_id: &str, sha256: &str) -> String {
+    format!("tenants/{tenant_id}/motion/exports/{export_id}/{sha256}.mp4")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +159,10 @@ mod tests {
         assert_eq!(
             motion_poster_object_key("t1", "abc"),
             "tenants/t1/motion/posters/abc.png"
+        );
+        assert_eq!(
+            motion_export_object_key("t1", "job1", "abc"),
+            "tenants/t1/motion/exports/job1/abc.mp4"
         );
         assert_eq!(motion_design_revision(None), "design-none");
     }

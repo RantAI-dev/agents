@@ -47,6 +47,8 @@ const KNOWLEDGE_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Motion posters and comment placements recover quickly after a crash or failed render.
 const MOTION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+/// Claimable Motion exports are polled promptly; one long render holds only this loop.
+const MOTION_EXPORT_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Runs the maintenance half of the worker until Ctrl-C: the dead-lease sweep, the file sweep,
 /// the knowledge sweep and the Motion recovery sweep.
@@ -80,6 +82,7 @@ pub async fn run() -> Result<(), WorkerError> {
         () = sweep_files(&pool) => {}
         () = sweep_knowledge(&pool) => {}
         () = sweep_motion(&pool) => {}
+        () = motion_exports(&pool) => {}
     }
     Ok(())
 }
@@ -177,6 +180,34 @@ async fn sweep_motion(pool: &agents_db::DbPool) {
                 "swept motion proposal recovery work"
             ),
             Err(error) => tracing::error!(error = %error, "motion proposal sweep failed"),
+        }
+    }
+}
+
+/// Claims and renders due Motion export jobs, including recovery after a stale lease.
+async fn motion_exports(pool: &agents_db::DbPool) {
+    let store = ObjectStore::from_env_explicit().map_err(WorkerError::StoreNotConfigured);
+    let mut ticker = ticker(MOTION_EXPORT_INTERVAL);
+    loop {
+        ticker.tick().await;
+        let store = match &store {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::error!(error = %error, "motion exports cannot run without storage");
+                continue;
+            }
+        };
+        match motion::sweep_motion_exports(pool, store, 1).await {
+            Ok(report) if report.total() == 0 => {}
+            Ok(report) => tracing::info!(
+                succeeded = report.succeeded,
+                failed = report.failed,
+                retried = report.retried,
+                cancelled = report.cancelled,
+                superseded = report.superseded,
+                "processed motion export work"
+            ),
+            Err(error) => tracing::error!(error = %error, "motion export sweep failed"),
         }
     }
 }
