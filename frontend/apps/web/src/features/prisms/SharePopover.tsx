@@ -1,6 +1,6 @@
 import type { PrismGrantDto, PrismKind, RantaiApi } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { MenuItem } from "./CanvasMenus";
 import { ShareAccessList } from "./ShareAccessList";
 import { copyText } from "./StudioPanels";
@@ -66,6 +66,8 @@ export interface SharePopoverProps {
   initialLinks?: ShareLinks;
   initialAccess?: PrismAccessState;
   initialTab?: ShareTab;
+  /** Rendered exports made on the server (Motion MP4), above the local downloads. */
+  serverExport?: ReactNode;
 }
 
 function exportMeta(item: MenuItem): { badge: string; subtitle: string; isPdf?: boolean } {
@@ -98,6 +100,7 @@ export function SharePopover({
   initialLinks,
   initialAccess,
   initialTab = "share",
+  serverExport,
 }: SharePopoverProps) {
   const [tab, setTab] = useState<ShareTab>(initialTab);
   const [ttl, setTtl] = useState<number>(604_800);
@@ -409,6 +412,7 @@ export function SharePopover({
           </>
         ) : (
           <>
+            {serverExport}
             <div className="pz-sh-callout">
               <div className="pz-sh-callout__head">
                 <Icon name="users" size={15} />

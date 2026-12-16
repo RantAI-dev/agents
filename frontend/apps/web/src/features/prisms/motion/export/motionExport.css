@@ -1,0 +1,197 @@
+/* MP4 export inside the Share menu's Export tab: aligned with its download rows (same badge,
+   same inset), separated from them by one hairline, never a card inside the popover. */
+
+.mx {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 10px 12px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--rai-hair);
+  color: var(--rai-text-primary);
+}
+.mx__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.mx__badge {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--rai-hair);
+  background: var(--rai-well);
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--rai-text-secondary);
+}
+.mx__title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 560;
+}
+.mx__lede {
+  margin: 1px 0 0;
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+.mx__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 46px;
+}
+.mx__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.mx__hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+.mx__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mx__label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--rai-text-secondary);
+}
+.mx__select {
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 8px;
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.mx__select:focus-visible {
+  outline: none;
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 3px var(--rai-accent-ring);
+}
+.mx__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mx__status {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 560;
+}
+.mx__facts {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rai-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mx__steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mx__steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.mx__steps li::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+}
+.mx__steps .is-done {
+  color: var(--rai-text-secondary);
+}
+.mx__steps .is-done::before {
+  background: currentColor;
+}
+.mx__steps [aria-current] {
+  color: var(--rai-text-primary);
+  font-weight: 560;
+}
+.mx__steps [aria-current]::before {
+  border-color: var(--rai-accent);
+  background: var(--rai-accent);
+  animation: mx-breathe 1.1s var(--rai-ease) infinite alternate;
+}
+@keyframes mx-breathe {
+  to {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mx__steps [aria-current]::before {
+    animation: none;
+  }
+}
+
+.mx__meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mx__meter progress {
+  flex: 1;
+  height: 6px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--rai-well);
+  overflow: hidden;
+}
+.mx__meter progress::-webkit-progress-bar {
+  background: var(--rai-well);
+}
+.mx__meter progress::-webkit-progress-value {
+  background: var(--rai-accent);
+  border-radius: 999px;
+}
+.mx__meter progress::-moz-progress-bar {
+  background: var(--rai-accent);
+  border-radius: 999px;
+}
+.mx__count {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+
+.mx__problem {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--rai-warning) 14%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.mx__problem p {
+  margin: 0;
+}
+.mx__problem b {
+  font-weight: 600;
+}
+.mx > .mx__problem {
+  margin-left: 46px;
+}
