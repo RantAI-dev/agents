@@ -1,79 +1,38 @@
-// Where an artifact's closing tag is, read by the artifact's own language. The server's
-// `artifact_tags/close.rs` holds the same rule; both run `tests/fixtures/artifact-tags.json`.
-//
-// With a known language, a `</rantai-artifact>` inside a string or comment of that language is
-// source, not the end: JS/TS/React and Python strings and comments, HTML/SVG/Markdown comments
-// and quoted attributes. Otherwise, and whenever that scan finds nothing, the first close not
-// followed by a quote or backslash ends it, or else the first close.
+// Closing-tag recognition inside an artifact body, by language. Mirrors `artifact_tags/close.rs`
+// on the server; both run `tests/fixtures/artifact-tags.json`.
 
 type Scan = "js" | "jsx" | "python" | "json" | "html" | "code" | "heuristic";
+type Span = readonly [start: number, end: number];
+type Skip = { next: number; closed: boolean };
+export interface Close {
+  start: number;
+  end: number;
+}
 
+const OPEN_NAME = "<rantai-artifact";
 const CLOSE_NAME = "</rantai-artifact";
 const ATTR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 const FENCE_LANG = /^\s*(?:`{3,}|~{3,})\s*([\w+-]+)/;
 
-const BY_LANGUAGE: Record<string, Scan> = {
-  python: "python",
-  py: "python",
-  javascript: "js",
-  js: "js",
-  mjs: "js",
-  typescript: "js",
-  ts: "js",
-  tsx: "jsx",
-  jsx: "jsx",
-  json: "json",
-  html: "html",
-  svg: "html",
-  markdown: "html",
-  md: "html",
-};
-
-const BY_KIND: Record<string, Scan> = {
-  react: "jsx",
-  tsx: "jsx",
-  jsx: "jsx",
-  javascript: "js",
-  js: "js",
-  typescript: "js",
-  ts: "js",
-  python: "python",
-  py: "python",
-  deck: "json",
-  slides: "json",
-  presentation: "json",
-  json: "json",
-  html: "html",
-  svg: "html",
-  markdown: "html",
-  md: "html",
-  document: "html",
-};
-
-function attributes(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const m of raw.matchAll(ATTR)) {
-    out[(m[1] ?? "").toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
-  }
-  return out;
+function scanOf(name: string, isKind: boolean): Scan | undefined {
+  if (/^(?:tsx|jsx)$/.test(name) || (isKind && name === "react")) return "jsx";
+  if (/^(?:javascript|js|typescript|ts)$/.test(name) || (!isKind && name === "mjs")) return "js";
+  if (name === "python" || name === "py") return "python";
+  if (name === "json" || (isKind && /^(?:deck|slides|presentation)$/.test(name))) return "json";
+  if (/^(?:html|svg|markdown|md)$/.test(name) || (isKind && name === "document")) return "html";
+  return undefined;
 }
 
 function scanFor(attrs: string, content: string, bodyStart: number): Scan {
-  const a = attributes(attrs);
+  const a: Record<string, string> = {};
+  for (const m of attrs.matchAll(ATTR)) a[(m[1] ?? "").toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
   const named = (a.kind ?? a.type ?? "").trim().toLowerCase();
-  const declared = (a.language ?? "").trim().toLowerCase();
-  const fence = (FENCE_LANG.exec(content.slice(bodyStart))?.[1] ?? "").toLowerCase();
-  const language = declared || fence;
+  const language =
+    (a.language ?? "").trim().toLowerCase() ||
+    (FENCE_LANG.exec(content.slice(bodyStart))?.[1] ?? "").toLowerCase();
   return (
-    (Object.hasOwn(BY_KIND, named) ? BY_KIND[named] : undefined) ??
-    (Object.hasOwn(BY_LANGUAGE, language) ? BY_LANGUAGE[language] : undefined) ??
-    (named === "code" ? "code" : "heuristic")
+    scanOf(named, true) ?? scanOf(language, false) ?? (named === "code" ? "code" : "heuristic")
   );
-}
-
-export interface Close {
-  start: number;
-  end: number;
 }
 
 /** The end of a closing tag that starts at `at`, or -1. */
@@ -84,12 +43,101 @@ function closeAt(content: string, at: number): number {
   return content[k] === ">" ? k + 1 : -1;
 }
 
+function openAt(content: string, at: number): boolean {
+  if (content.slice(at, at + OPEN_NAME.length).toLowerCase() !== OPEN_NAME) return false;
+  const next = content[at + OPEN_NAME.length];
+  return next !== undefined && " \t\n\r\f>".includes(next);
+}
+
+/** True when another closing tag appears after `afterPos` before any next opening tag. */
+function hasLaterCloseBeforeOpen(content: string, afterPos: number): boolean {
+  const lower = content.toLowerCase();
+  let search = afterPos;
+  let nextClose = -1;
+  for (;;) {
+    const pos = lower.indexOf(CLOSE_NAME, search);
+    if (pos < 0) return false;
+    if (closeAt(content, pos) >= 0) {
+      nextClose = pos;
+      break;
+    }
+    search = pos + 1;
+  }
+  let openSearch = afterPos;
+  for (;;) {
+    const pos = lower.indexOf(OPEN_NAME, openSearch);
+    if (pos < 0 || pos >= nextClose) return true;
+    if (openAt(content, pos)) return false;
+    openSearch = pos + 1;
+  }
+}
+
+/** Scans a line comment body from `from` to `\n`/EOF, returning a genuine same-line Close or next index. */
+function scanLineComment(content: string, from: number): Close | number {
+  let k = from;
+  while (k < content.length && content[k] !== "\n") {
+    const end = closeAt(content, k);
+    if (end >= 0) {
+      if (!hasLaterCloseBeforeOpen(content, end)) return { start: k, end };
+      k = end;
+      continue;
+    }
+    k++;
+  }
+  return k;
+}
+
+function isJsPrivateIdent(content: string, at: number): boolean {
+  if (at > 0 && content[at - 1] === ".") return true;
+  if (!TAG_START.test(content[at + 1] ?? "")) return false;
+  let k = at + 2;
+  while (k < content.length && IDENT_CHAR.test(content[k] ?? "")) k++;
+  while (content[k] === " " || content[k] === "\t") k++;
+  const c = content[k] ?? "";
+  return (
+    "=;(},):?.[".includes(c) || (content.startsWith("in", k) && ASCII_WS.test(content[k + 2] ?? ""))
+  );
+}
+
+function skipTripleQuoted(content: string, from: number, quote: string): Skip {
+  let i = from + 3;
+  const delim = quote.repeat(3);
+  while (i < content.length) {
+    if (content[i] === "\\") i += 2;
+    else if (content.startsWith(delim, i)) return { next: i + 3, closed: true };
+    else i++;
+  }
+  return { next: Math.min(i, content.length), closed: false };
+}
+
+function skipTsTypeArgs(content: string, from: number, protectedSpans?: Span[]): number {
+  if (content[from] !== "<") return -1;
+  let k = from;
+  let depth = 0;
+  while (k < content.length) {
+    const c = content[k];
+    if (c === '"' || c === "'") {
+      const str = skipLineString(content, k, c);
+      if (!str.closed) return -1;
+      protectedSpans?.push([k, str.next]);
+      k = str.next;
+    } else if (c === "<") {
+      depth++;
+      k++;
+    } else if (c === ">") {
+      if (k > from && content[k - 1] === "=") k++;
+      else {
+        depth--;
+        k++;
+        if (depth === 0) return k;
+      }
+    } else k++;
+  }
+  return -1;
+}
+
 /** Skips a one-line string from its opening quote; a backslash escapes the next character. */
-function skipLineString(
-  content: string,
-  from: number,
-  quote: string,
-): { next: number; closed: boolean } {
+function skipLineString(content: string, from: number, quote: string): Skip {
   let i = from + 1;
   while (i < content.length) {
     const c = content[i];
@@ -104,17 +152,7 @@ function skipLineString(
   return { next: i, closed: false };
 }
 
-type Span = readonly [start: number, end: number];
-
-function inProtected(pos: number, spans: readonly Span[]): boolean {
-  return spans.some(([start, end]) => pos >= start && pos < end);
-}
-
-/** Advances past a JS single/double-quoted string or comment at `from`, or returns null. */
-function skipJsNonTemplateToken(
-  content: string,
-  from: number,
-): { next: number; closed: boolean } | null {
+function skipJsNonTemplateToken(content: string, from: number): Skip | null {
   const c = content[from];
   if (c === '"' || c === "'") {
     const res = skipLineString(content, from, c);
@@ -133,11 +171,7 @@ function skipJsNonTemplateToken(
 }
 
 /** Scans a JS template literal starting at backtick `from`, tracking nested `${ ... }`. */
-function skipJsTemplate(
-  content: string,
-  from: number,
-  protectedSpans: Span[],
-): { next: number; closed: boolean } {
+function skipJsTemplate(content: string, from: number, protectedSpans: Span[]): Skip {
   let i = from + 1;
   let inTemplate = true;
   const braceDepths: number[] = [];
@@ -145,25 +179,18 @@ function skipJsTemplate(
   while (i < content.length) {
     const c = content[i];
     if (inTemplate) {
-      if (c === "\\") {
-        i += 2;
-        continue;
-      }
-      if (c === "`") {
+      if (c === "\\") i += 2;
+      else if (c === "`") {
         i++;
         const start = templateStarts.pop() ?? from;
         if (braceDepths.length === 0) return { next: i, closed: true };
         protectedSpans.push([start, i]);
         inTemplate = false;
-        continue;
-      }
-      if (c === "$" && content[i + 1] === "{") {
+      } else if (c === "$" && content[i + 1] === "{") {
         braceDepths.push(1);
         inTemplate = false;
         i += 2;
-        continue;
-      }
-      i++;
+      } else i++;
     } else if (c === "{") {
       const top = braceDepths.length - 1;
       if (top >= 0) braceDepths[top] = (braceDepths[top] ?? 0) + 1;
@@ -176,9 +203,7 @@ function skipJsTemplate(
         if (nextDepth === 0) {
           braceDepths.pop();
           inTemplate = true;
-        } else {
-          braceDepths[top] = nextDepth;
-        }
+        } else braceDepths[top] = nextDepth;
       }
     } else if (c === "`") {
       templateStarts.push(i);
@@ -189,41 +214,24 @@ function skipJsTemplate(
       if (token) {
         if (token.closed) protectedSpans.push([i, token.next]);
         i = token.next;
-      } else {
-        i++;
-      }
+      } else i++;
     }
   }
   return { next: content.length, closed: false };
 }
 
-/** Advances past a JS string, template literal, or comment at `from`, or returns null. */
-function skipJsToken(
-  content: string,
-  from: number,
-  protectedSpans: Span[],
-): { next: number; closed: boolean } | null {
-  if (content[from] === "`") return skipJsTemplate(content, from, protectedSpans);
-  return skipJsNonTemplateToken(content, from);
+function skipJsToken(content: string, from: number, protectedSpans: Span[]): Skip | null {
+  return content[from] === "`"
+    ? skipJsTemplate(content, from, protectedSpans)
+    : skipJsNonTemplateToken(content, from);
 }
 
 const ASCII_WS = /[ \t\n\r\f]/;
 const IDENT_OR_CLOSE = /[A-Za-z0-9_$)\]]/;
 const IDENT_CHAR = /[A-Za-z0-9_$]/;
-const JSX_PREFIX_KEYWORDS = new Set([
-  "return",
-  "yield",
-  "await",
-  "throw",
-  "case",
-  "else",
-  "default",
-  "typeof",
-  "void",
-  "delete",
-  "in",
-  "of",
-]);
+const JSX_PREFIX_KEYWORDS = new Set(
+  "return yield await throw case else default typeof void delete in of".split(" "),
+);
 const TAG_START = /[A-Za-z_$]/;
 const TAG_NAME_CHAR = /[A-Za-z0-9_$.:-]/;
 const TAG_AFTER_WS = /[A-Za-z_>${/]/;
@@ -238,18 +246,26 @@ function precedesJsxKeyword(content: string, at: number): boolean {
 function isJsxOpenStart(content: string, at: number, inText: boolean): boolean {
   const next = content[at + 1];
   if (next === undefined) return false;
-  if (
-    !inText &&
-    at > 0 &&
-    IDENT_OR_CLOSE.test(content[at - 1] ?? "") &&
-    !precedesJsxKeyword(content, at)
-  ) {
-    return false;
+  if (!inText) {
+    let prev = at;
+    while (prev > 0 && (content[prev - 1] === " " || content[prev - 1] === "\t")) prev--;
+    if (
+      prev > 0 &&
+      IDENT_OR_CLOSE.test(content[prev - 1] ?? "") &&
+      !precedesJsxKeyword(content, prev)
+    ) {
+      return false;
+    }
   }
   if (next === ">") return true;
   if (!TAG_START.test(next)) return false;
   let k = at + 2;
   while (k < content.length && TAG_NAME_CHAR.test(content[k] ?? "")) k++;
+  if (content[k] === "<") {
+    const afterArgs = skipTsTypeArgs(content, k);
+    if (afterArgs < 0) return false;
+    k = afterArgs;
+  }
   const after = content[k];
   if (after === ">" || after === "/") return true;
   if (after !== undefined && ASCII_WS.test(after)) {
@@ -277,29 +293,25 @@ function closeInJs(
     const c = content[i] ?? "";
     const top = stack[stack.length - 1];
     if (!top || top.kind === "expr") {
-      const token = skipJsToken(content, i, protectedSpans);
-      if (token) {
-        if (token.closed) protectedSpans.push([i, token.next]);
-        i = token.next;
-      } else if (c === "{") {
-        if (top?.kind === "expr") top.depth++;
-        i++;
-      } else if (c === "}") {
-        if (top?.kind === "expr") {
-          top.depth--;
-          if (top.depth === 0) stack.pop();
-        }
-        i++;
-      } else if (jsx && c === "<" && isJsxOpenStart(content, i, false)) {
-        if (content[i + 1] === ">") {
-          stack.push({ kind: "text" });
-          i += 2;
-        } else {
-          stack.push({ kind: "tag" });
-          i++;
-        }
+      if (c === "/" && content[i + 1] === "/") {
+        const res = scanLineComment(content, i + 2);
+        if (typeof res !== "number") return res;
+        i = res;
       } else {
-        i++;
+        const token = skipJsToken(content, i, protectedSpans);
+        if (token) {
+          if (token.closed) protectedSpans.push([i, token.next]);
+          i = token.next;
+        } else if (c === "{") {
+          if (top?.kind === "expr") top.depth++;
+          i++;
+        } else if (c === "}") {
+          if (top?.kind === "expr" && --top.depth === 0) stack.pop();
+          i++;
+        } else if (jsx && c === "<" && isJsxOpenStart(content, i, false)) {
+          stack.push({ kind: content[i + 1] === ">" ? "text" : "tag" });
+          i += content[i + 1] === ">" ? 2 : 1;
+        } else i++;
       }
     } else if (top.kind === "tag") {
       if (c === '"' || c === "'") {
@@ -308,9 +320,7 @@ function closeInJs(
         i++;
         let closed = false;
         while (i < content.length) {
-          const ch = content[i];
-          i++;
-          if (ch === quote) {
+          if (content[i++] === quote) {
             closed = true;
             break;
           }
@@ -319,23 +329,24 @@ function closeInJs(
       } else if (c === "{") {
         stack.push({ kind: "expr", depth: 1 });
         i++;
+      } else if (c === "<") {
+        const next = skipTsTypeArgs(content, i, protectedSpans);
+        i = next >= 0 ? next : i + 1;
       } else if (c === "/" && content[i + 1] === ">") {
         stack.pop();
         i += 2;
       } else if (c === ">") {
         stack[stack.length - 1] = { kind: "text" };
         i++;
-      } else if (c === "/" && (content[i + 1] === "/" || content[i + 1] === "*")) {
+      } else if (c === "/" && content[i + 1] === "/") {
+        const res = scanLineComment(content, i + 2);
+        if (typeof res !== "number") return res;
+        i = res;
+      } else if (c === "/" && content[i + 1] === "*") {
         const token = skipJsNonTemplateToken(content, i);
-        if (token) {
-          if (token.closed) protectedSpans.push([i, token.next]);
-          i = token.next;
-        } else {
-          i++;
-        }
-      } else {
-        i++;
-      }
+        if (token?.closed) protectedSpans.push([i, token.next]);
+        i = token ? token.next : i + 1;
+      } else i++;
     } else {
       if (c === "{") {
         stack.push({ kind: "expr", depth: 1 });
@@ -346,20 +357,11 @@ function closeInJs(
         if (content[k] === ">") {
           stack.pop();
           i = k + 1;
-        } else {
-          i++;
-        }
+        } else i++;
       } else if (c === "<" && isJsxOpenStart(content, i, true)) {
-        if (content[i + 1] === ">") {
-          stack.push({ kind: "text" });
-          i += 2;
-        } else {
-          stack.push({ kind: "tag" });
-          i++;
-        }
-      } else {
-        i++;
-      }
+        stack.push({ kind: content[i + 1] === ">" ? "text" : "tag" });
+        i += content[i + 1] === ">" ? 2 : 1;
+      } else i++;
     }
   }
   return null;
@@ -370,16 +372,29 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
-    if (content[i] === "#") {
-      while (i < content.length && content[i] !== "\n") i++;
+    const c = content[i] ?? "";
+    if (c === "#") {
+      if (isJsPrivateIdent(content, i)) {
+        i++;
+      } else {
+        const res = scanLineComment(content, i + 1);
+        if (typeof res !== "number") return res;
+        i = res;
+      }
+    } else if (c === "/" && content[i + 1] === "/") {
+      const res = scanLineComment(content, i + 2);
+      if (typeof res !== "number") return res;
+      i = res;
+    } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
+      const str = skipTripleQuoted(content, i, c);
+      if (str.closed) protectedSpans.push([i, str.next]);
+      i = str.next;
     } else {
       const token = skipJsToken(content, i, protectedSpans);
       if (token) {
         if (token.closed) protectedSpans.push([i, token.next]);
         i = token.next;
-      } else {
-        i++;
-      }
+      } else i++;
     }
   }
   return null;
@@ -392,32 +407,17 @@ function closeInPython(content: string, from: number, protectedSpans: Span[]): C
     if (end >= 0) return { start: i, end };
     const c = content[i] ?? "";
     if (c === "#") {
-      const start = i;
-      while (i < content.length && content[i] !== "\n") i++;
-      protectedSpans.push([start, i]);
+      const res = scanLineComment(content, i + 1);
+      if (typeof res !== "number") return res;
+      protectedSpans.push([i, res]);
+      i = res;
     } else if (c === "'" || c === '"') {
-      const start = i;
-      if (content[i + 1] === c && content[i + 2] === c) {
-        i += 3;
-        let closed = false;
-        while (i < content.length) {
-          if (content[i] === "\\") {
-            i += 2;
-            continue;
-          }
-          if (content.startsWith(c.repeat(3), i)) {
-            i += 3;
-            closed = true;
-            break;
-          }
-          i++;
-        }
-        if (closed) protectedSpans.push([start, i]);
-      } else {
-        const str = skipLineString(content, i, c);
-        if (str.closed) protectedSpans.push([start, str.next]);
-        i = str.next;
-      }
+      const str =
+        content[i + 1] === c && content[i + 2] === c
+          ? skipTripleQuoted(content, i, c)
+          : skipLineString(content, i, c);
+      if (str.closed) protectedSpans.push([i, str.next]);
+      i = str.next;
     } else i++;
   }
   return null;
@@ -429,21 +429,21 @@ function closeInJson(content: string, from: number, protectedSpans: Span[]): Clo
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     if (content[i] === '"') {
-      const start = i;
       const str = skipLineString(content, i, '"');
-      if (str.closed) protectedSpans.push([start, str.next]);
+      if (str.closed) protectedSpans.push([i, str.next]);
       i = str.next;
-    } else {
-      i++;
-    }
+    } else i++;
   }
   return null;
 }
 
 function isScriptOpen(content: string, at: number): boolean {
-  if (content.slice(at, at + 7).toLowerCase() !== "<script") return false;
   const next = content[at + 7];
-  return next !== undefined && " \t\n\r\f>/".includes(next);
+  return (
+    content.slice(at, at + 7).toLowerCase() === "<script" &&
+    next !== undefined &&
+    " \t\n\r\f>/".includes(next)
+  );
 }
 
 function scriptCloseAt(content: string, at: number): number {
@@ -480,9 +480,7 @@ function skipScriptBody(content: string, from: number, protectedSpans: Span[]): 
     if (token) {
       if (token.closed) protectedSpans.push([i, token.next]);
       i = token.next;
-    } else {
-      i++;
-    }
+    } else i++;
   }
   return content.length;
 }
@@ -526,9 +524,8 @@ function closeInHtml(content: string, from: number, protectedSpans: Span[]): Clo
     }
     if (content.startsWith("<!--", i)) {
       const stop = content.indexOf("-->", i + 4);
-      if (stop < 0) {
-        i = content.length;
-      } else {
+      if (stop < 0) i = content.length;
+      else {
         protectedSpans.push([i, stop + 3]);
         i = stop + 3;
       }
@@ -562,7 +559,7 @@ function closeByHeuristic(
       search = start + 1;
       continue;
     }
-    if (inProtected(start, protectedSpans)) {
+    if (protectedSpans.some(([s, e]) => start >= s && start < e)) {
       search = end;
       continue;
     }
@@ -576,20 +573,18 @@ function closeByHeuristic(
 /** The closing tag of the artifact whose opening tag carries `attrs` and whose body starts at `from`. */
 export function findClose(content: string, attrs: string, from: number): Close | null {
   const scan = scanFor(attrs, content, from);
-  const protectedSpans: Span[] = [];
+  const p: Span[] = [];
   const scanned =
-    scan === "js"
-      ? closeInJs(content, from, false, protectedSpans)
-      : scan === "jsx"
-        ? closeInJs(content, from, true, protectedSpans)
-        : scan === "python"
-          ? closeInPython(content, from, protectedSpans)
-          : scan === "json"
-            ? closeInJson(content, from, protectedSpans)
-            : scan === "html"
-              ? closeInHtml(content, from, protectedSpans)
-              : scan === "code"
-                ? closeInCode(content, from, protectedSpans)
-                : null;
-  return scanned ?? closeByHeuristic(content, from, protectedSpans);
+    scan === "js" || scan === "jsx"
+      ? closeInJs(content, from, scan === "jsx", p)
+      : scan === "python"
+        ? closeInPython(content, from, p)
+        : scan === "json"
+          ? closeInJson(content, from, p)
+          : scan === "html"
+            ? closeInHtml(content, from, p)
+            : scan === "code"
+              ? closeInCode(content, from, p)
+              : null;
+  return scanned ?? closeByHeuristic(content, from, p);
 }

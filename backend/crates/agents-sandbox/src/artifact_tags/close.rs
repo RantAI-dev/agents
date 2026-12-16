@@ -1,7 +1,7 @@
 //! Closing-tag recognition inside an artifact body, by the artifact's own language.
 
 use super::{
-    CLOSE, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
+    CLOSE, NAME, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
 };
 
 /// How a closing tag is recognized inside an artifact body. The web parser mirrors this rule:
@@ -84,6 +84,169 @@ fn close_at(content: &str, at: usize) -> Option<usize> {
         k += 1;
     }
     (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
+}
+
+fn open_at(bytes: &[u8], at: usize) -> bool {
+    let end = at.saturating_add(NAME.len());
+    bytes
+        .get(at..end)
+        .is_some_and(|part| part.eq_ignore_ascii_case(NAME.as_bytes()))
+        && matches!(
+            byte_at(bytes, end),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C | b'>')
+        )
+}
+
+/// Returns true when another closing tag appears after `after_pos` before any next opening tag.
+fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
+    let bytes = content.as_bytes();
+    let close_name = str_slice(CLOSE, 0..CLOSE.len() - 1);
+    let mut search = after_pos;
+    let next_close = loop {
+        let Some(rel) =
+            find_ascii_case_insensitive(str_slice(content, search..content.len()), close_name)
+        else {
+            return false;
+        };
+        let pos = search + rel;
+        if close_at(content, pos).is_some() {
+            break pos;
+        }
+        search = pos + 1;
+    };
+    let mut open_search = after_pos;
+    while let Some(rel) =
+        find_ascii_case_insensitive(str_slice(content, open_search..next_close), NAME)
+    {
+        let pos = open_search + rel;
+        if open_at(bytes, pos) {
+            return false;
+        }
+        open_search = pos + 1;
+    }
+    true
+}
+
+/// Scans a line comment body starting at `from` until `\n` or EOF.
+/// Returns `Ok((start, end))` if a genuine closing tag (no later close before the next open)
+/// appears on the same line, or `Err(next_pos)` at the end of the line.
+fn scan_line_comment(content: &str, from: usize) -> Result<(usize, usize), usize> {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut k = from;
+    while k < len && byte_at(bytes, k) != Some(b'\n') {
+        if let Some(end) = close_at(content, k) {
+            if !has_later_close_before_open(content, end) {
+                return Ok((k, end));
+            }
+            k = end;
+            continue;
+        }
+        k += 1;
+    }
+    Err(k)
+}
+
+fn is_js_private_ident(bytes: &[u8], at: usize) -> bool {
+    if at > 0 && byte_at(bytes, at - 1) == Some(b'.') {
+        return true;
+    }
+    if !byte_at(bytes, at.saturating_add(1))
+        .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
+    {
+        return false;
+    }
+    let mut k = at.saturating_add(2);
+    while byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')) {
+        k += 1;
+    }
+    while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
+        k += 1;
+    }
+    matches!(
+        byte_at(bytes, k),
+        Some(b'=' | b';' | b'(' | b'}' | b',' | b')' | b':' | b'?' | b'.' | b'[')
+    ) || (bytes.get(k..k.saturating_add(2)) == Some(b"in")
+        && byte_at(bytes, k.saturating_add(2)).is_some_and(|b| b.is_ascii_whitespace()))
+}
+
+fn skip_triple_quoted(bytes: &[u8], from: usize, quote: u8) -> (usize, bool) {
+    let len = bytes.len();
+    let mut i = from.saturating_add(3);
+    while i < len {
+        let c = bytes.get(i).copied().unwrap_or(0);
+        if c == b'\\' {
+            i = i.saturating_add(2);
+            continue;
+        }
+        if byte_at(bytes, i) == Some(quote)
+            && byte_at(bytes, i + 1) == Some(quote)
+            && byte_at(bytes, i + 2) == Some(quote)
+        {
+            return (i.saturating_add(3), true);
+        }
+        i += 1;
+    }
+    (i.min(len), false)
+}
+
+fn skip_ts_type_args(
+    bytes: &[u8],
+    from: usize,
+    mut protected: Option<&mut Vec<(usize, usize)>>,
+) -> Option<usize> {
+    if byte_at(bytes, from) != Some(b'<') {
+        return None;
+    }
+    let len = bytes.len();
+    let mut k = from;
+    let mut depth: usize = 0;
+    while k < len {
+        let c = bytes.get(k).copied().unwrap_or(0);
+        if c == b'"' || c == b'\'' {
+            let start = k;
+            let quote = c;
+            k += 1;
+            let mut closed = false;
+            while k < len {
+                let ch = bytes.get(k).copied().unwrap_or(0);
+                if ch == b'\\' {
+                    k = k.saturating_add(2);
+                    continue;
+                }
+                k += 1;
+                if ch == quote {
+                    closed = true;
+                    break;
+                }
+                if ch == b'\n' {
+                    break;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            if let Some(spans) = protected.as_deref_mut() {
+                spans.push((start, k));
+            }
+        } else if c == b'<' {
+            depth = depth.saturating_add(1);
+            k += 1;
+        } else if c == b'>' {
+            if k > from && byte_at(bytes, k - 1) == Some(b'=') {
+                k += 1;
+                continue;
+            }
+            depth = depth.saturating_sub(1);
+            k += 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        } else {
+            k += 1;
+        }
+    }
+    None
 }
 
 /// Advances past a JS single/double-quoted string or comment starting at `from`, returning
@@ -262,12 +425,17 @@ fn is_jsx_open_start(bytes: &[u8], at: usize, in_text: bool) -> bool {
     let Some(next) = byte_at(bytes, at.saturating_add(1)) else {
         return false;
     };
-    if !in_text
-        && at > 0
-        && byte_at(bytes, at - 1).is_some_and(is_ident_or_close)
-        && !precedes_jsx_keyword(bytes, at)
-    {
-        return false;
+    if !in_text {
+        let mut prev = at;
+        while prev > 0 && matches!(byte_at(bytes, prev - 1), Some(b' ' | b'\t')) {
+            prev -= 1;
+        }
+        if prev > 0
+            && byte_at(bytes, prev - 1).is_some_and(is_ident_or_close)
+            && !precedes_jsx_keyword(bytes, prev)
+        {
+            return false;
+        }
     }
     if next == b'>' {
         return true;
@@ -280,6 +448,12 @@ fn is_jsx_open_start(bytes: &[u8], at: usize, in_text: bool) -> bool {
         .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.' | b':' | b'-'))
     {
         k += 1;
+    }
+    if byte_at(bytes, k) == Some(b'<') {
+        let Some(after_args) = skip_ts_type_args(bytes, k, None) else {
+            return false;
+        };
+        k = after_args;
     }
     match byte_at(bytes, k) {
         Some(b'>' | b'/') => true,
@@ -325,7 +499,12 @@ fn find_close_js(
         let b = bytes.get(i).copied().unwrap_or(0);
         match stack.last().copied() {
             None | Some(JsxFrame::Expr(_)) => {
-                if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
+                if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+                    match scan_line_comment(content, i.saturating_add(2)) {
+                        Ok(found) => return Some(found),
+                        Err(next) => i = next,
+                    }
+                } else if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
                     if closed {
                         protected.push((i, next));
                     }
@@ -378,14 +557,23 @@ fn find_close_js(
                 } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
                     stack.pop();
                     i = i.saturating_add(2);
+                } else if b == b'<' {
+                    if let Some(next) = skip_ts_type_args(bytes, i, Some(protected)) {
+                        i = next;
+                    } else {
+                        i += 1;
+                    }
                 } else if b == b'>' {
                     if let Some(top) = stack.last_mut() {
                         *top = JsxFrame::Text;
                     }
                     i += 1;
-                } else if b == b'/'
-                    && matches!(byte_at(bytes, i.saturating_add(1)), Some(b'/' | b'*'))
-                {
+                } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+                    match scan_line_comment(content, i.saturating_add(2)) {
+                        Ok(found) => return Some(found),
+                        Err(next) => i = next,
+                    }
+                } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'*') {
                     if let Some((next, closed)) = skip_js_non_template_token(bytes, i) {
                         if closed {
                             protected.push((i, next));
@@ -442,10 +630,30 @@ fn find_close_code(
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        if byte_at(bytes, i) == Some(b'#') {
-            while i < len && byte_at(bytes, i) != Some(b'\n') {
+        let b = bytes.get(i).copied().unwrap_or(0);
+        if b == b'#' {
+            if is_js_private_ident(bytes, i) {
                 i += 1;
+            } else {
+                match scan_line_comment(content, i.saturating_add(1)) {
+                    Ok(found) => return Some(found),
+                    Err(next) => i = next,
+                }
             }
+        } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+            match scan_line_comment(content, i.saturating_add(2)) {
+                Ok(found) => return Some(found),
+                Err(next) => i = next,
+            }
+        } else if (b == b'"' || b == b'\'')
+            && byte_at(bytes, i + 1) == Some(b)
+            && byte_at(bytes, i + 2) == Some(b)
+        {
+            let (next, closed) = skip_triple_quoted(bytes, i, b);
+            if closed {
+                protected.push((i, next));
+            }
+            i = next;
         } else if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
             if closed {
                 protected.push((i, next));
@@ -473,50 +681,41 @@ fn find_close_python(
         let b = bytes.get(i).copied().unwrap_or(0);
         if b == b'#' {
             let start = i;
-            while i < len && byte_at(bytes, i) != Some(b'\n') {
-                i += 1;
+            match scan_line_comment(content, i.saturating_add(1)) {
+                Ok(found) => return Some(found),
+                Err(next) => {
+                    protected.push((start, next));
+                    i = next;
+                }
             }
-            protected.push((start, i));
         } else if b == b'\'' || b == b'"' {
             let start = i;
             let quote = b;
-            let mut closed = false;
-            if byte_at(bytes, i + 1) == Some(quote) && byte_at(bytes, i + 2) == Some(quote) {
-                i = i.saturating_add(3);
-                while i < len {
-                    let c = bytes.get(i).copied().unwrap_or(0);
-                    if c == b'\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    if byte_at(bytes, i) == Some(quote)
-                        && byte_at(bytes, i + 1) == Some(quote)
-                        && byte_at(bytes, i + 2) == Some(quote)
-                    {
-                        i = i.saturating_add(3);
-                        closed = true;
-                        break;
-                    }
-                    i += 1;
-                }
-            } else {
-                i = i.saturating_add(1);
-                while i < len {
-                    let c = bytes.get(i).copied().unwrap_or(0);
-                    if c == b'\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
+            let closed =
+                if byte_at(bytes, i + 1) == Some(quote) && byte_at(bytes, i + 2) == Some(quote) {
+                    let (next, closed) = skip_triple_quoted(bytes, i, quote);
+                    i = next;
+                    closed
+                } else {
+                    let mut closed = false;
                     i = i.saturating_add(1);
-                    if c == quote {
-                        closed = true;
-                        break;
+                    while i < len {
+                        let c = bytes.get(i).copied().unwrap_or(0);
+                        if c == b'\\' {
+                            i = i.saturating_add(2);
+                            continue;
+                        }
+                        i = i.saturating_add(1);
+                        if c == quote {
+                            closed = true;
+                            break;
+                        }
+                        if c == b'\n' {
+                            break;
+                        }
                     }
-                    if c == b'\n' {
-                        break;
-                    }
-                }
-            }
+                    closed
+                };
             if closed {
                 protected.push((start, i));
             }

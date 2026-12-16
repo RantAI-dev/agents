@@ -533,6 +533,122 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "generic code with // line comment on closing line does not merge next artifact",
+      "content": "<rantai-artifact kind=\"code\">const a = 1; // done</rantai-artifact>\n<rantai-artifact kind=\"svg\"><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const a = 1; // done",
+          "language": "javascript",
+          "unnamed": true
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "generic code with JS private field on closing line does not merge next artifact",
+      "content": "<rantai-artifact kind=\"code\">class A { #x = 1 }</rantai-artifact>\n<rantai-artifact kind=\"svg\"><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "class A { #x = 1 }",
+          "language": "python",
+          "unnamed": true
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "line comment containing close tag still skips when a later close precedes any next open",
+      "content": "<rantai-artifact kind=\"code\">// </rantai-artifact>\nconst x = 1;\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// </rantai-artifact>\nconst x = 1;",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete generic code with JS private field string literal stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">class A { #s = \"</rantai-artifact>\"; }",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "class A { #s = \"</rantai-artifact>\"; }",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete generic code with Python triple-quoted string stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">s = \"\"\"\n</rantai-artifact>\n\"\"\"\nprint(s)",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "s = \"\"\"\n</rantai-artifact>\n\"\"\"\nprint(s)",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "TSX generic call with space before <string> protects string close tag",
+      "content": "<rantai-artifact kind=\"react\">export default () => { const [v] = useState <string>(\"</rantai-artifact>\"); return <p>{v}</p>; }</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => { const [v] = useState <string>(\"</rantai-artifact>\"); return <p>{v}</p>; }",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "TSX generic JSX component with apostrophe in children and trailing prose closes cleanly",
+      "content": "<rantai-artifact kind=\"react\">export default () => <Box<string> value=\"x\">It's fine</Box></rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => <Box<string> value=\"x\">It's fine</Box>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [
