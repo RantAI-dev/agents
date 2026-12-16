@@ -8,6 +8,7 @@ import { CodeView } from "./SourceViews";
 import { SvgViewer } from "./SvgViewer";
 import { CanvasGlyph } from "./canvasGlyphs";
 import { MotionPreview } from "./motion/MotionPreview";
+import type { MotionReview } from "./motion/useMotionReview";
 import type { PendingAnchor, PreviewPin } from "./prismComments";
 import {
   type BridgeMessage,
@@ -46,6 +47,8 @@ export interface PrismPreviewProps {
   onSelectPin?: ((commentId: string) => void) | undefined;
   onCancelPick?: (() => void) | undefined;
   onErrorsChange?: ((errors: readonly string[]) => void) | undefined;
+  /** Motion review: pins, markers and click-to-pin on the player. */
+  motionReview?: MotionReview | undefined;
 }
 
 /** One live renderer per kind; every untrusted document runs in a script-only sandbox. */
@@ -74,6 +77,7 @@ export function PrismPreview(props: PrismPreviewProps) {
         prismId={prismId}
         version={version}
         fileUrl={assetUrl}
+        review={props.motionReview}
       />
     );
   }
