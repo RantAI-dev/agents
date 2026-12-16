@@ -299,8 +299,83 @@ pub(crate) async fn invite_motion_poster(
     result.unwrap_or_else(|err| err.into_response(&req_id))
 }
 
+#[utoipa::path(
+    get, path = "/v1/prisms/{id}/motion/proposals/{proposalId}/stills/{assetId}", tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("id" = Uuid, Path), ("proposalId" = Uuid, Path), ("assetId" = String, Path)
+    ),
+    responses(
+        (status = 200, description = "Normalized PNG still for a candidate asset", body = Vec<u8>),
+        (status = 401), (status = 403), (status = 404)
+    )
+)]
+async fn get_motion_proposal_still(
+    State(state): State<AppState>,
+    Path((id, proposal_id, asset_id)): Path<(Uuid, Uuid, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let tenant = principal.tenant_id.as_uuid();
+        let mut tx = tenant_tx(&state, &principal).await?;
+        super::motion_proposals::require_proposal_editor(&mut tx, principal.user_id, id).await?;
+        let candidate: Option<String> = sqlx::query_scalar(
+            "SELECT p.candidate_body FROM prism_motion_proposals p \
+             JOIN prisms pr ON pr.tenant_id = p.tenant_id AND pr.id = p.prism_id \
+               AND pr.deleted_at IS NULL AND pr.kind = 'motion' \
+             WHERE p.tenant_id = $1 AND p.prism_id = $2 AND p.id = $3 \
+               AND p.candidate_body IS NOT NULL",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(proposal_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let Some(candidate) = candidate else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        let scene = validate_scene(candidate.as_bytes(), ValidateOptions { max_schema: 2 })
+            .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
+        if !scene.assets.iter().any(|asset| asset.id == asset_id) {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        let sha: Option<String> = sqlx::query_scalar(
+            "SELECT sha256 FROM prism_motion_proposal_stills \
+             WHERE tenant_id = $1 AND prism_id = $2 AND proposal_id = $3 AND asset_id = $4",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(proposal_id)
+        .bind(&asset_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+        let Some(sha) = sha else {
+            super::prism_motion_post::schedule_proposal_artifacts(
+                state.clone(),
+                tenant,
+                id,
+                proposal_id,
+            );
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        let key = motion_still_object_key(&tenant.to_string(), &sha);
+        let bytes = fetch_object(&state, key).await?;
+        Ok(png_response(bytes))
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
 pub(crate) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(get_motion_still))
         .routes(routes!(get_motion_poster))
+        .routes(routes!(get_motion_proposal_still))
 }

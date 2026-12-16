@@ -476,6 +476,39 @@ impl Fx {
         Ok((status, value))
     }
 
+    pub(crate) async fn create_chat(&self, title: &str) -> TestResult<Uuid> {
+        let (status, value) = self
+            .call(
+                Method::POST,
+                "/v1/chats",
+                Some(&self.tok_owner),
+                Some(json!({ "title": title })),
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{value}");
+        Ok(serde_json::from_value(
+            value.get("id").cloned().ok_or("chat id")?,
+        )?)
+    }
+
+    pub(crate) async fn post_chat_message_text(
+        &self,
+        chat_id: Uuid,
+        body: Value,
+    ) -> TestResult<(StatusCode, String)> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/v1/chats/{chat_id}/messages"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.tok_owner))
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok((status, String::from_utf8(bytes.to_vec())?))
+    }
+
     pub(crate) async fn create_motion_prism(&self, scene: &Value) -> TestResult<Uuid> {
         let (status, value) = self
             .call(

@@ -16,6 +16,7 @@ use super::super::memory_stage::StagedMemory;
 use super::super::run_store::{RunEnd, RunKey, RunStatus, finish, lock};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
+use crate::routes_prisms_billing::motion_storyboard_turn;
 use crate::routes_prisms_billing::prism_occurrence::record_conflict;
 use crate::routes_prisms_billing::prism_save::{
     ArtifactSaveBase, KnownPrism, SaveOutcome, save_answer_artifact,
@@ -305,13 +306,24 @@ pub(super) async fn store_turn(
         // answer's tags stay plain text and only an explicit save after `done`
         // may still persist them through the save endpoint.
         && chat.prism_turn.enabled;
-    let prism_artifacts = if prism_eligible {
+    let (prism_artifacts, storyboard_artifacts) = if prism_eligible {
         let parsed = parse_answer_artifacts(&assistant_content);
         let had_tag = !parsed.is_empty();
-        let mut artifacts = parsed
+        let mut artifacts: Vec<ParsedArtifact> = Vec::new();
+        let mut storyboards: Vec<(i32, String)> = Vec::new();
+        for artifact in parsed
             .into_iter()
             .filter(|a| a.saveable && !turn.prism_draft_ordinals.contains(&a.ordinal))
-            .collect::<Vec<_>>();
+        {
+            if artifact.kind == agents_prism::PrismKind::Motion {
+                let restored = chat.prism_turn.placeholders.restore(&artifact.body);
+                if motion_storyboard_turn::is_storyboard_body(&restored) {
+                    storyboards.push((artifact.ordinal, restored));
+                    continue;
+                }
+            }
+            artifacts.push(artifact);
+        }
         if !had_tag
             && artifacts.is_empty()
             && chat.prism_turn.create_intent
@@ -319,9 +331,9 @@ pub(super) async fn store_turn(
         {
             artifacts.push(fence);
         }
-        artifacts
+        (artifacts, storyboards)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let stop_mark = stopped.then_some(if turn.checked { "checked" } else { "unchecked" });
     insert_chat_message(
@@ -389,6 +401,42 @@ pub(super) async fn store_turn(
         )
         .await
         .map_err(|_| ())?;
+    }
+    for (ordinal, body) in &storyboard_artifacts {
+        if sqlx::query("SAVEPOINT storyboard_save")
+            .execute(tx.conn())
+            .await
+            .is_err()
+        {
+            tracing::warn!(%key.session_id, ordinal, "storyboard savepoint failed");
+            continue;
+        }
+        if let Err(err) = motion_storyboard_turn::save_turn_storyboard(
+            &mut tx,
+            principal,
+            key.session_id,
+            assistant_message_id.as_uuid(),
+            *ordinal,
+            body,
+            chat.design_system_id,
+            chat.design_snapshot.clone(),
+            turn.model,
+        )
+        .await
+        {
+            tracing::warn!(
+                chat_id = %key.session_id,
+                ordinal,
+                code = err.code.as_str(),
+                "storyboard artifact not saved"
+            );
+            let _ = sqlx::query("ROLLBACK TO SAVEPOINT storyboard_save")
+                .execute(tx.conn())
+                .await;
+        }
+        let _ = sqlx::query("RELEASE SAVEPOINT storyboard_save")
+            .execute(tx.conn())
+            .await;
     }
     let artifact_total = prism_artifacts.len();
     let mut pending_prism_checks = Vec::new();
