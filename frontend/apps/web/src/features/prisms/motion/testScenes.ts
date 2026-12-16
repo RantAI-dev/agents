@@ -1,6 +1,10 @@
-// Test-only schema-1 films. The Sola fixture is schema 2, so review tests use this twelve-second
-// stand-in: three 120-frame shots, a rotating can with a label on it, a slice and an end card.
+// Test-only: schema-1 films and a review harness. The Sola fixture is schema 2, so review tests use
+// this twelve-second stand-in: three 120-frame shots, a rotating can with a label, a slice, an end.
 
+import type { PrismCommentDto, PrismVersionDto } from "@rantai/api-client";
+import { errorEnvelope, json, mockApi } from "../../../lib/testing";
+import type { DraftStore } from "./composer";
+import { type ReviewDeps, createReviewStore } from "./reviewStore";
 import type { MotionLayer, MotionScene } from "./scene";
 
 const rect = (
@@ -112,4 +116,119 @@ export function reviewFilm(): MotionScene {
       },
     ],
   };
+}
+
+export const PRISM_ID = "0193b5c2-0000-7000-8000-0000000000f1";
+
+export function versionOf(version: number, scene: MotionScene = reviewFilm()): PrismVersionDto {
+  return {
+    id: `v${version}`,
+    version,
+    bodyContent: JSON.stringify(scene),
+    contentSha256: "",
+    createdAt: "",
+    manifestObjectKey: "",
+  };
+}
+
+/** Local storage in memory, so a "refresh" is a second store over the same map. */
+export function memoryStorage(): DraftStore & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: (k) => data.get(k) ?? null,
+    setItem: (k, v) => {
+      data.set(k, v);
+    },
+    removeItem: (k) => {
+      data.delete(k);
+    },
+  };
+}
+
+/**
+ * A review store over a scripted comments server. The server keeps one comment per
+ * `Idempotency-Key` and replays it, like the backend; `failNext` makes the next post fail.
+ */
+export function reviewHarness(
+  opts: { version?: number; versions?: PrismVersionDto[]; storage?: DraftStore } = {},
+) {
+  const versions = opts.versions ?? [versionOf(1)];
+  const storage = opts.storage ?? memoryStorage();
+  const server = { byKey: new Map<string, PrismCommentDto>(), failNext: 0, status: 503 };
+  let n = 0;
+  const { api, seen } = mockApi((req) => {
+    if (req.method !== "POST") return errorEnvelope(404, "not_found", "x");
+    if (server.failNext > 0) {
+      server.failNext -= 1;
+      return errorEnvelope(server.status, "internal", "Try again");
+    }
+    const key = req.headers.get("Idempotency-Key") ?? "";
+    const known = server.byKey.get(key);
+    if (known) return json(known, 201);
+    const body = req.body as Record<string, unknown>;
+    n += 1;
+    const comment: PrismCommentDto = {
+      id: `c${n}`,
+      prismId: PRISM_ID,
+      parentId: (body.parentId as string | undefined) ?? null,
+      version: body.version as number,
+      anchorKind: (body.anchorKind as string | undefined) ?? "motion",
+      anchor: body.anchor ?? {},
+      body: body.body as string,
+      authorLabel: "Maya Chen",
+      authorUserId: "u1",
+      status: "open",
+      createdAt: `2026-12-16T10:00:0${n}.000Z`,
+      revision: 0,
+      placements: [],
+    };
+    server.byKey.set(key, comment);
+    return json(comment, 201);
+  });
+  const state = {
+    comments: [] as PrismCommentDto[],
+    activeId: null as string | null,
+    version: opts.version ?? 1,
+    notices: [] as string[],
+    revealed: 0,
+  };
+  const deps = (): ReviewDeps => ({
+    api,
+    prismId: PRISM_ID,
+    storage,
+    announce: (m) => state.notices.push(m),
+    reveal: () => {
+      state.revealed += 1;
+    },
+    selectVersion: (v) => {
+      state.version = v;
+    },
+    accept: (c) => {
+      state.comments = state.comments.some((x) => x.id === c.id)
+        ? state.comments.map((x) => (x.id === c.id ? c : x))
+        : [...state.comments, c];
+    },
+    reload: async () => undefined,
+    setActiveId: (id) => {
+      state.activeId = id;
+    },
+    setStatus: async (id, status) => {
+      state.comments = state.comments.map((c) => (c.id === id ? { ...c, status } : c));
+    },
+  });
+  const inputs = () => ({
+    enabled: true,
+    version: state.version,
+    versions,
+    comments: state.comments,
+    activeId: state.activeId,
+    canEdit: true,
+  });
+  const store = createReviewStore(deps, inputs());
+  const snap = () => {
+    store.sync(inputs());
+    return store.getSnapshot();
+  };
+  return { api, store, snap, seen, server, state, storage, versions };
 }

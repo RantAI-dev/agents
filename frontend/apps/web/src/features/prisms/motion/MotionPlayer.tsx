@@ -7,7 +7,7 @@ import { MotionMarkers } from "./MotionMarkers";
 import { MotionPins } from "./MotionPins";
 import { shotAt } from "./evaluate";
 import { pointerCapture } from "./pins";
-import { SPEEDS, clampFrame, formatTime, keyAction, stepFrame } from "./playback";
+import { SPEEDS, clampFrame, formatTime, keyAction, reviewKeyAction, stepFrame } from "./playback";
 import type { MotionScene } from "./scene";
 import type { MotionReview } from "./useMotionReview";
 import { screenStyle, useMotionStage } from "./useMotionStage";
@@ -128,17 +128,12 @@ export function MotionPlayer({
 
   const reviewKey = (e: KeyboardEvent<HTMLElement>): boolean => {
     if (!r) return false;
-    const key = e.key.toLowerCase();
-    if (e.key === "Escape") return r.onEscape();
-    if (key === "c" || (e.key === "Enter" && e.target instanceof HTMLCanvasElement)) {
-      r.compose(freeze());
-      return true;
-    }
-    if ((key === "i" || key === "o") && draft) {
-      r.mark(key === "i" ? "in" : "out", frame);
-      return true;
-    }
-    return false;
+    const onFilm = e.target instanceof HTMLCanvasElement;
+    const action = reviewKeyAction(e.key, { onFilm, draftOpen: draft !== null });
+    if (action === "escape") return r.onEscape();
+    if (action === "compose") r.compose(freeze());
+    else if (action) r.mark(action, frame);
+    return action !== null;
   };
 
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
