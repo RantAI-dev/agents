@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 enum Profile {
     Proof720,
     Delivery1080,
+    Prepare,
 }
 
 impl Profile {
@@ -24,6 +25,7 @@ impl Profile {
         match name {
             "proof720" => Some(Self::Proof720),
             "delivery1080" => Some(Self::Delivery1080),
+            "prepare" => Some(Self::Prepare),
             _ => None,
         }
     }
@@ -51,21 +53,21 @@ impl Profile {
 
     fn preset(self) -> &'static str {
         match self {
-            Self::Proof720 => "veryfast",
+            Self::Proof720 | Self::Prepare => "veryfast",
             Self::Delivery1080 => "medium",
         }
     }
 
     fn crf(self) -> &'static str {
         match self {
-            Self::Proof720 => "23",
+            Self::Proof720 | Self::Prepare => "23",
             Self::Delivery1080 => "18",
         }
     }
 
     fn max_mse(self) -> f64 {
         match self {
-            Self::Proof720 => 25.886_918_765_241_163,
+            Self::Proof720 | Self::Prepare => 25.886_918_765_241_163,
             Self::Delivery1080 => 10.305_767_983_978_393,
         }
     }
@@ -218,7 +220,6 @@ fn ffmpeg_video_args(
     args
 }
 
-#[cfg(test)]
 fn still_normalize_args(input: &str, output: &str) -> Vec<String> {
     vec![
         "-hide_banner",
@@ -566,7 +567,7 @@ fn report(
 ) -> Value {
     json!({
         "engineFingerprint": ENGINE_FINGERPRINT,
-        "profile": match profile { Profile::Proof720 => "proof720", Profile::Delivery1080 => "delivery1080" },
+        "profile": match profile { Profile::Proof720 => "proof720", Profile::Delivery1080 => "delivery1080", Profile::Prepare => "prepare" },
         "width": width,
         "height": height,
         "frameCount": frames,
@@ -581,6 +582,60 @@ fn report(
         "peakRssKiB": peak,
         "verified": true,
     })
+}
+
+fn prepare_child(in_dir: &Path, out_dir: &Path, ffmpeg: &str) -> Result<(), String> {
+    let scene_raw = std::fs::read(in_dir.join("scene.json"))
+        .map_err(|_| "render_input_unavailable".to_owned())?;
+    let scene = validate_scene(&scene_raw, ValidateOptions { max_schema: 2 })
+        .map_err(|_| "verify_failed".to_owned())?;
+    let fonts = Fonts::packaged();
+    let film = Film::prepare(scene, &fonts).map_err(|_| "render_input_unavailable".to_owned())?;
+    let stills_dir = out_dir.join("stills");
+    std::fs::create_dir_all(&stills_dir).map_err(|_| "verify_failed".to_owned())?;
+    let mut stills = Stills::new();
+    for asset in &film.scene().assets {
+        let source = in_dir.join("sources").join(&asset.id);
+        if !source.is_file() {
+            return Err("asset_unavailable".into());
+        }
+        let output = stills_dir.join(format!("{}.png", asset.id));
+        let status = Command::new(ffmpeg)
+            .args(still_normalize_args(
+                &source.to_string_lossy(),
+                &output.to_string_lossy(),
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| "asset_unavailable".to_owned())?;
+        if !status.success() {
+            return Err("asset_unavailable".into());
+        }
+        let png = std::fs::read(&output).map_err(|_| "asset_unavailable".to_owned())?;
+        stills
+            .insert_png(&asset.id, &png, asset.width, asset.height)
+            .map_err(|_| "asset_unavailable".to_owned())?;
+    }
+    let (width, height) = Profile::Proof720
+        .dimensions(
+            film.scene().width.max(1) as u32,
+            film.scene().height.max(1) as u32,
+        )
+        .ok_or_else(|| "render_input_unavailable".to_owned())?;
+    let image = film
+        .render(0, &stills, RenderTarget { width, height })
+        .map_err(|err| err.code().to_owned())?;
+    let size = tiny_skia::IntSize::from_wh(width, height)
+        .ok_or_else(|| "invalid_render_target".to_owned())?;
+    let pixmap =
+        tiny_skia::Pixmap::from_vec(image.data, size).ok_or_else(|| "verify_failed".to_owned())?;
+    let poster = pixmap
+        .encode_png()
+        .map_err(|_| "encode_failed".to_owned())?;
+    std::fs::write(out_dir.join("poster.png"), poster).map_err(|_| "verify_failed".to_owned())?;
+    Ok(())
 }
 
 fn render_child() -> Result<(), String> {
@@ -599,6 +654,9 @@ fn render_child() -> Result<(), String> {
     let job_raw = std::fs::read(in_dir.join("job.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
     let (profile, start, end, audio) = parse_job(&job_raw)?;
+    if profile == Profile::Prepare {
+        return prepare_child(&in_dir, &out_dir, &ffmpeg);
+    }
     let scene_raw = std::fs::read(in_dir.join("scene.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
     let scene = validate_scene(&scene_raw, ValidateOptions { max_schema: 2 })
@@ -1068,5 +1126,6 @@ mod tests {
             Some((1080, 1080))
         );
         assert_eq!(Profile::Delivery1080.dimensions(100, 100), None);
+        assert_eq!(Profile::parse("prepare"), Some(Profile::Prepare));
     }
 }

@@ -314,6 +314,16 @@ pub(super) async fn run(request: RunRequest) {
             Arc::clone(&policy),
         ));
     }
+    for (prism_id, version) in stored.pending_motion_versions.clone() {
+        let state = state.clone();
+        let tenant = principal.tenant_id.as_uuid();
+        tokio::spawn(async move {
+            crate::routes_prisms_billing::prism_motion_post::after_motion_version_saved(
+                &state, tenant, prism_id, version,
+            )
+            .await;
+        });
+    }
     if let Some(job_id) = stored.extraction_job
         && should_spawn_memory_synthesis(&state, &safe_user_text)
     {

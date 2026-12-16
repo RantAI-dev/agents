@@ -24,11 +24,11 @@ use super::dto::{
     PrismCommentsResponse, PutPrismCommentPlacementRequest, UpdatePrismCommentRequest,
 };
 use super::idempotency;
-use super::prism_comment_motion::{load_version_scene, validate_motion_anchor};
+use super::prism_comment_motion::{load_version_film, validate_motion_anchor};
 use super::prism_comment_store::fetch_roots;
 use super::prism_comment_support::{
     assemble_page, clean_body, comment_scope, insert_exact_placement, invalid, load_comment_dto,
-    member_author, page_limit, parse_anchor_kind, placement_dto,
+    member_author, page_limit, parse_anchor_kind, placement_dto, require_live_prism,
 };
 pub(crate) use super::prism_invite_comments::{create_invite_comment, list_invite_comments};
 use super::shared::{authenticate, authorize, tenant_tx};
@@ -83,6 +83,7 @@ async fn list_prism_comments(
         .map(|d| matches!(d, AuthzDecision::Allow))
         .unwrap_or(false);
         let tenant = principal.tenant_id.as_uuid();
+        require_live_prism(tx.conn(), tenant, id).await?;
         let mut roots = fetch_roots(
             tx.conn(),
             tenant,
@@ -314,8 +315,8 @@ async fn create_prism_comment(
             if prism_kind != "motion" {
                 return Err(invalid());
             }
-            let scene = load_version_scene(tx.conn(), tenant, id, version).await?;
-            let canonical = validate_motion_anchor(scene, &raw_anchor)?;
+            let film = load_version_film(&state, tx.conn(), tenant, id, version).await?;
+            let canonical = validate_motion_anchor(&film, &raw_anchor)?;
             let payload = json!({
                 "version": version,
                 "parentId": Value::Null,
@@ -456,6 +457,7 @@ async fn update_prism_comment(
         )
         .await?;
         let tenant = principal.tenant_id.as_uuid();
+        require_live_prism(tx.conn(), tenant, id).await?;
         let target: Option<Option<Uuid>> = sqlx::query_scalar(
             "SELECT parent_id FROM prism_comments \
              WHERE tenant_id = $1 AND prism_id = $2 AND id = $3",
@@ -605,6 +607,7 @@ async fn delete_prism_comment(
         )
         .await?;
         let tenant = principal.tenant_id.as_uuid();
+        require_live_prism(tx.conn(), tenant, id).await?;
         let target: Option<Option<Uuid>> = sqlx::query_scalar(
             "SELECT parent_id FROM prism_comments \
              WHERE tenant_id = $1 AND prism_id = $2 AND id = $3",
@@ -778,6 +781,7 @@ async fn put_prism_comment_placement(
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         }
         let tenant = principal.tenant_id.as_uuid();
+        require_live_prism(tx.conn(), tenant, id).await?;
         let root: Option<(i32, String, Value)> = sqlx::query_as(
             "SELECT version, anchor_kind, anchor_json \
              FROM prism_comments \
@@ -814,8 +818,8 @@ async fn put_prism_comment_placement(
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("The placement changed. Refresh and try again."));
         }
-        let scene = load_version_scene(tx.conn(), tenant, id, version).await?;
-        let anchor = validate_motion_anchor(scene, &raw_anchor)?;
+        let film = load_version_film(&state, tx.conn(), tenant, id, version).await?;
+        let anchor = validate_motion_anchor(&film, &raw_anchor)?;
         let (mapping_state, provenance) = if version == root_version {
             let existing_state = existing.as_ref().map(|(_, state, _)| state.as_str());
             if anchor != root_anchor || existing_state.is_some_and(|state| state != "exact") {

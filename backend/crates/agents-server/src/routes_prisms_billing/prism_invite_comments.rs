@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::dto::{CreatePrismCommentRequest, PrismCommentsQuery, PrismCommentsResponse};
 use super::idempotency;
-use super::prism_comment_motion::{load_version_scene, validate_motion_anchor};
+use super::prism_comment_motion::{load_version_film, validate_motion_anchor};
 use super::prism_comment_store::{
     comment_dto, fetch_comment, fetch_placements, fetch_roots, sanitize_for_invite,
 };
@@ -24,14 +24,14 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
 
-fn valid_invite_token_shape(token: &str) -> bool {
+pub(crate) fn valid_invite_token_shape(token: &str) -> bool {
     (1..=128).contains(&token.len())
         && token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-async fn resolve_invite_tenant(
+pub(crate) async fn resolve_invite_tenant(
     state: &AppState,
     token: &str,
 ) -> Result<Option<(Uuid, String)>, ApiError> {
@@ -48,7 +48,7 @@ async fn resolve_invite_tenant(
     Ok(tenant.map(|tenant| (tenant, digest_hex)))
 }
 
-async fn invite_scope(
+pub(crate) async fn invite_scope(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     token_digest_hex: &str,
@@ -306,8 +306,9 @@ pub(crate) async fn create_invite_comment(
         let motion = parsed_kind == "motion";
         let (anchor_kind, anchor, scope) = if motion {
             let key = idem_key.ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
-            let scene = load_version_scene(tx.conn(), tenant, prism_id, invite_version).await?;
-            let canonical = validate_motion_anchor(scene, &raw_anchor)?;
+            let film =
+                load_version_film(&state, tx.conn(), tenant, prism_id, invite_version).await?;
+            let canonical = validate_motion_anchor(&film, &raw_anchor)?;
             let payload = json!({
                 "version": invite_version,
                 "parentId": Value::Null,

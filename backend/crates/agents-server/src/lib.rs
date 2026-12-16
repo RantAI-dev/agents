@@ -50,6 +50,9 @@ pub struct HealthResponse {
     pub sandbox: HostSandboxCapabilities,
 }
 
+/// Bounded LRU entries of prepared Motion films keyed by version build key.
+pub type MotionFilmCache = Vec<(String, Arc<agents_motion::Film>)>;
+
 #[derive(Clone)]
 pub struct AppState {
     pub edition: Edition,
@@ -107,6 +110,8 @@ pub struct AppState {
     pub sandbox: Arc<agents_sandbox::DockerSandboxExecutor>,
     /// Bounded SHA-256 cache of compiled offline Prism preview HTML bundles (max 64 entries).
     pub prism_bundle_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Bounded LRU cache of prepared Motion films keyed by version build key (max 32 entries).
+    pub motion_film_cache: Arc<std::sync::Mutex<MotionFilmCache>>,
     /// Compiled tenant L0 policies, keyed by `(tenant id, policy version)`; bounded, see
     /// `routes_workspace::chat_guard::AiPolicyCache`.
     pub ai_policy_cache: Arc<std::sync::Mutex<routes_workspace::chat_guard::AiPolicyCache>>,
@@ -151,6 +156,7 @@ impl Default for AppState {
             kb_key_check: Arc::default(),
             sandbox: Arc::new(agents_sandbox::DockerSandboxExecutor::default()),
             prism_bundle_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            motion_film_cache: Arc::new(std::sync::Mutex::new(Vec::new())),
             ai_policy_cache: Arc::new(std::sync::Mutex::new(
                 routes_workspace::chat_guard::AiPolicyCache::default(),
             )),
@@ -304,6 +310,14 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
             "/s/invite/{token}/comments",
             axum::routing::get(routes_prisms_billing::prism_comments::list_invite_comments)
                 .post(routes_prisms_billing::prism_comments::create_invite_comment),
+        )
+        .route(
+            "/s/invite/{token}/motion/stills/{assetId}",
+            axum::routing::get(routes_prisms_billing::prism_motion_media::invite_motion_still),
+        )
+        .route(
+            "/s/invite/{token}/motion/poster",
+            axum::routing::get(routes_prisms_billing::prism_motion_media::invite_motion_poster),
         )
         .with_state(state)
         .split_for_parts();

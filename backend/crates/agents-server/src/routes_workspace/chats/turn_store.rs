@@ -62,6 +62,8 @@ pub(super) struct StoredTurn {
     /// Answer artifacts saved in the turn transaction, to be validated (and repaired once)
     /// after the commit by a background pass that cannot delay the turn's last frame.
     pub pending_prism_checks: Vec<PendingPrismCheck>,
+    /// Motion Prism versions created by this turn, for post-commit mapping and artifact work.
+    pub pending_motion_versions: Vec<(Uuid, i32)>,
 }
 
 /// Saves one artifact of the answer behind a savepoint: an answer is kept even when its Prism is
@@ -79,6 +81,7 @@ async fn save_artifact(
     artifact: &ParsedArtifact,
     model: &str,
     artifact_total: usize,
+    pending_motion_versions: &mut Vec<(Uuid, i32)>,
 ) -> Option<PendingPrismCheck> {
     let ordinal = artifact.ordinal;
     if sqlx::query("SAVEPOINT prism_save")
@@ -165,13 +168,18 @@ async fn save_artifact(
                 .await;
             None
         }
-        Ok(SaveOutcome::Saved(saved)) if saved.created_new => Some(PendingPrismCheck {
-            chat_id,
-            message_id: message_id.as_uuid().to_string(),
-            ordinal,
-            prism_id: saved.prism_id,
-            version: saved.version,
-        }),
+        Ok(SaveOutcome::Saved(saved)) if saved.created_new => {
+            if saved.kind == "motion" {
+                pending_motion_versions.push((saved.prism_id, saved.version));
+            }
+            Some(PendingPrismCheck {
+                chat_id,
+                message_id: message_id.as_uuid().to_string(),
+                ordinal,
+                prism_id: saved.prism_id,
+                version: saved.version,
+            })
+        }
         Ok(SaveOutcome::Saved(_)) => None,
         Ok(SaveOutcome::Conflict {
             binding_key,
@@ -384,6 +392,7 @@ pub(super) async fn store_turn(
     }
     let artifact_total = prism_artifacts.len();
     let mut pending_prism_checks = Vec::new();
+    let mut pending_motion_versions = Vec::new();
     for artifact in &prism_artifacts {
         if let Some(pending) = save_artifact(
             &mut tx,
@@ -394,6 +403,7 @@ pub(super) async fn store_turn(
             artifact,
             turn.model,
             artifact_total,
+            &mut pending_motion_versions,
         )
         .await
         {
@@ -521,6 +531,7 @@ pub(super) async fn store_turn(
         assistant_message_id: has_answer.then_some(assistant_message_id),
         extraction_job,
         pending_prism_checks,
+        pending_motion_versions,
     })
 }
 

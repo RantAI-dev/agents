@@ -311,6 +311,15 @@ async fn duplicate_prism(
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if kind == PrismKind::Motion {
+            super::prism_motion_post::after_motion_version_saved(
+                &state,
+                principal.tenant_id.as_uuid(),
+                new_id,
+                1,
+            )
+            .await;
+        }
         let created_iso = format_iso_utc(created);
         Ok(Json(PrismDto {
             id: new_id,
@@ -809,6 +818,15 @@ async fn save_chat_prism(
                 tx.commit()
                     .await
                     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+                if saved.created_new && saved.kind == "motion" {
+                    super::prism_motion_post::after_motion_version_saved(
+                        &state,
+                        principal.tenant_id.as_uuid(),
+                        saved.prism_id,
+                        saved.version,
+                    )
+                    .await;
+                }
                 // Committed. A new AI version is queued as pending and checked/repair-once by
                 // the same detached pass as a turn; a replay only reports what is stored.
                 let view = if saved.created_new {
