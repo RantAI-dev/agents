@@ -649,6 +649,78 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "line comment lookahead ignores quoted opening tag inside JS string literal",
+      "content": "<rantai-artifact kind=\"js\">// </rantai-artifact>\nconst x = \"<rantai-artifact kind=html>hello</rantai-artifact>\";</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// </rantai-artifact>\nconst x = \"<rantai-artifact kind=html>hello</rantai-artifact>\";",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete generic code with JS private field and block comment before = stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">export class A { #s /* note */ = \"</rantai-artifact>\"; }",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "export class A { #s /* note */ = \"</rantai-artifact>\"; }",
+          "language": "javascript",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete generic code with Python floor division before string stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">x = 10 // 2; s = \"</rantai-artifact>\"",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "x = 10 // 2; s = \"</rantai-artifact>\"",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "TSX generic call with block comment before <string> protects string close tag",
+      "content": "<rantai-artifact kind=\"react\">export default () => { const [v] = useState /* ok */ <string>(\"</rantai-artifact>\"); return <p>{v}</p>; }</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => { const [v] = useState /* ok */ <string>(\"</rantai-artifact>\"); return <p>{v}</p>; }",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "TSX generic JSX component with space before <string> closes cleanly before trailing prose",
+      "content": "<rantai-artifact kind=\"react\">export default () => <Box <string> value=\"x\">It's fine</Box></rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => <Box <string> value=\"x\">It's fine</Box>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [

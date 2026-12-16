@@ -4,10 +4,7 @@
 type Scan = "js" | "jsx" | "python" | "json" | "html" | "code" | "heuristic";
 type Span = readonly [start: number, end: number];
 type Skip = { next: number; closed: boolean };
-export interface Close {
-  start: number;
-  end: number;
-}
+export type Close = { start: number; end: number };
 
 const OPEN_NAME = "<rantai-artifact";
 const CLOSE_NAME = "</rantai-artifact";
@@ -35,7 +32,6 @@ function scanFor(attrs: string, content: string, bodyStart: number): Scan {
   );
 }
 
-/** The end of a closing tag that starts at `at`, or -1. */
 function closeAt(content: string, at: number): number {
   if (content.slice(at, at + CLOSE_NAME.length).toLowerCase() !== CLOSE_NAME) return -1;
   let k = at + CLOSE_NAME.length;
@@ -49,30 +45,27 @@ function openAt(content: string, at: number): boolean {
   return next !== undefined && " \t\n\r\f>".includes(next);
 }
 
-/** True when another closing tag appears after `afterPos` before any next opening tag. */
 function hasLaterCloseBeforeOpen(content: string, afterPos: number): boolean {
-  const lower = content.toLowerCase();
-  let search = afterPos;
-  let nextClose = -1;
-  for (;;) {
-    const pos = lower.indexOf(CLOSE_NAME, search);
-    if (pos < 0) return false;
-    if (closeAt(content, pos) >= 0) {
-      nextClose = pos;
-      break;
+  let i = afterPos;
+  const scratch: Span[] = [];
+  while (i < content.length) {
+    if (closeAt(content, i) >= 0) return true;
+    if (openAt(content, i)) return false;
+    const c = content[i] ?? "";
+    if (c === "/" && content[i + 1] === "/") {
+      i += 2;
+      while (i < content.length && content[i] !== "\n") i++;
+    } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
+      const s = skipTripleQuoted(content, i, c);
+      i = s.closed ? s.next : i + 1;
+    } else {
+      const t = skipJsToken(content, i, scratch);
+      i = t?.closed ? t.next : i + 1;
     }
-    search = pos + 1;
   }
-  let openSearch = afterPos;
-  for (;;) {
-    const pos = lower.indexOf(OPEN_NAME, openSearch);
-    if (pos < 0 || pos >= nextClose) return true;
-    if (openAt(content, pos)) return false;
-    openSearch = pos + 1;
-  }
+  return false;
 }
 
-/** Scans a line comment body from `from` to `\n`/EOF, returning a genuine same-line Close or next index. */
 function scanLineComment(content: string, from: number): Close | number {
   let k = from;
   while (k < content.length && content[k] !== "\n") {
@@ -87,12 +80,43 @@ function scanLineComment(content: string, from: number): Close | number {
   return k;
 }
 
+function skipWsAndCommentsFwd(content: string, from: number): number {
+  let k = from;
+  for (;;) {
+    while (content[k] === " " || content[k] === "\t") k++;
+    if (content[k] !== "/" || content[k + 1] !== "*") return k;
+    const stop = content.indexOf("*/", k + 2);
+    if (stop < 0) return k;
+    k = stop + 2;
+  }
+}
+
+function skipWsAndCommentsBack(content: string, from: number): number {
+  let pos = from;
+  for (;;) {
+    while (pos > 0 && (content[pos - 1] === " " || content[pos - 1] === "\t")) pos--;
+    if (pos < 4 || content[pos - 1] !== "/" || content[pos - 2] !== "*") return pos;
+    const open = content.lastIndexOf("/*", pos - 4);
+    if (open < 0) return pos;
+    pos = open;
+  }
+}
+
+function isPythonFloorDiv(content: string, from: number, at: number): boolean {
+  let prev = at;
+  while (prev > from && (content[prev - 1] === " " || content[prev - 1] === "\t")) prev--;
+  if (prev <= from || !/[A-Za-z0-9_)\]]/.test(content[prev - 1] ?? "")) return false;
+  let next = at + 2;
+  while (content[next] === " " || content[next] === "\t") next++;
+  return /[A-Za-z0-9_(\-+~=]/.test(content[next] ?? "");
+}
+
 function isJsPrivateIdent(content: string, at: number): boolean {
   if (at > 0 && content[at - 1] === ".") return true;
   if (!TAG_START.test(content[at + 1] ?? "")) return false;
   let k = at + 2;
   while (k < content.length && IDENT_CHAR.test(content[k] ?? "")) k++;
-  while (content[k] === " " || content[k] === "\t") k++;
+  k = skipWsAndCommentsFwd(content, k);
   const c = content[k] ?? "";
   return (
     "=;(},):?.[".includes(c) || (content.startsWith("in", k) && ASCII_WS.test(content[k + 2] ?? ""))
@@ -136,18 +160,15 @@ function skipTsTypeArgs(content: string, from: number, protectedSpans?: Span[]):
   return -1;
 }
 
-/** Skips a one-line string from its opening quote; a backslash escapes the next character. */
 function skipLineString(content: string, from: number, quote: string): Skip {
   let i = from + 1;
   while (i < content.length) {
     const c = content[i];
-    if (c === "\\") {
-      i += 2;
-      continue;
+    if (c === "\\") i += 2;
+    else {
+      i++;
+      if (c === quote || c === "\n") return { next: i, closed: c === quote };
     }
-    i++;
-    if (c === quote) return { next: i, closed: true };
-    if (c === "\n") return { next: i, closed: false };
   }
   return { next: i, closed: false };
 }
@@ -170,7 +191,6 @@ function skipJsNonTemplateToken(content: string, from: number): Skip | null {
   return null;
 }
 
-/** Scans a JS template literal starting at backtick `from`, tracking nested `${ ... }`. */
 function skipJsTemplate(content: string, from: number, protectedSpans: Span[]): Skip {
   let i = from + 1;
   let inTemplate = true;
@@ -247,8 +267,7 @@ function isJsxOpenStart(content: string, at: number, inText: boolean): boolean {
   const next = content[at + 1];
   if (next === undefined) return false;
   if (!inText) {
-    let prev = at;
-    while (prev > 0 && (content[prev - 1] === " " || content[prev - 1] === "\t")) prev--;
+    const prev = skipWsAndCommentsBack(content, at);
     if (
       prev > 0 &&
       IDENT_OR_CLOSE.test(content[prev - 1] ?? "") &&
@@ -261,8 +280,9 @@ function isJsxOpenStart(content: string, at: number, inText: boolean): boolean {
   if (!TAG_START.test(next)) return false;
   let k = at + 2;
   while (k < content.length && TAG_NAME_CHAR.test(content[k] ?? "")) k++;
-  if (content[k] === "<") {
-    const afterArgs = skipTsTypeArgs(content, k);
+  const t = skipWsAndCommentsFwd(content, k);
+  if (content[t] === "<") {
+    const afterArgs = skipTsTypeArgs(content, t);
     if (afterArgs < 0) return false;
     k = afterArgs;
   }
@@ -315,17 +335,12 @@ function closeInJs(
       }
     } else if (top.kind === "tag") {
       if (c === '"' || c === "'") {
-        const start = i;
-        const quote = c;
-        i++;
-        let closed = false;
-        while (i < content.length) {
-          if (content[i++] === quote) {
-            closed = true;
-            break;
-          }
+        const stop = content.indexOf(c, i + 1);
+        if (stop < 0) i = content.length;
+        else {
+          protectedSpans.push([i, stop + 1]);
+          i = stop + 1;
         }
-        if (closed) protectedSpans.push([start, i]);
       } else if (c === "{") {
         stack.push({ kind: "expr", depth: 1 });
         i++;
@@ -382,9 +397,13 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
         i = res;
       }
     } else if (c === "/" && content[i + 1] === "/") {
-      const res = scanLineComment(content, i + 2);
-      if (typeof res !== "number") return res;
-      i = res;
+      if (isPythonFloorDiv(content, from, i)) {
+        i += 2;
+      } else {
+        const res = scanLineComment(content, i + 2);
+        if (typeof res !== "number") return res;
+        i = res;
+      }
     } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
       const str = skipTripleQuoted(content, i, c);
       if (str.closed) protectedSpans.push([i, str.next]);
@@ -490,25 +509,15 @@ function closeInHtml(content: string, from: number, protectedSpans: Span[]): Clo
   let inTag = false;
   let openingScript = false;
   let prevTagChar = "";
-  let quote = "";
-  let quoteStart = -1;
   while (i < content.length) {
     const c = content[i] ?? "";
-    if (quote) {
-      if (c === quote) {
-        protectedSpans.push([quoteStart, i + 1]);
-        quote = "";
-      }
-      prevTagChar = c;
-      i++;
-      continue;
-    }
     if (inTag) {
       if (c === '"' || c === "'") {
-        quote = c;
-        quoteStart = i;
+        const stop = content.indexOf(c, i + 1);
+        if (stop < 0) return null;
+        protectedSpans.push([i, stop + 1]);
         prevTagChar = c;
-        i++;
+        i = stop + 1;
       } else if (c === ">") {
         inTag = false;
         const enterScript = openingScript && prevTagChar !== "/";
@@ -570,7 +579,6 @@ function closeByHeuristic(
   }
 }
 
-/** The closing tag of the artifact whose opening tag carries `attrs` and whose body starts at `from`. */
 export function findClose(content: string, attrs: string, from: number): Close | null {
   const scan = scanFor(attrs, content, from);
   const p: Span[] = [];
