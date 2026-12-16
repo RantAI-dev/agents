@@ -21,7 +21,8 @@ import {
   splitDraft,
   withBounds,
 } from "./composer";
-import { type MotionGeometry, evaluatorGeometry } from "./geometry";
+import { type EngineState, geometryCache } from "./engine";
+import type { MotionGeometry } from "./geometry";
 import { type Capture, type FrozenFrame, captureChoices, layerChoices } from "./pins";
 import type { PlayRange } from "./playback";
 import {
@@ -55,7 +56,9 @@ export interface MotionReview {
   latest: number;
   versions: readonly number[];
   scene: MotionScene | null;
+  /** Null while the engine loads or when the version can't play; frame-only without the engine. */
   geometry: MotionGeometry | null;
+  engine: EngineState["status"];
   sceneFor: (version: number) => MotionScene | null;
   views: MotionThreadView[];
   pins: ReviewPin[];
@@ -113,6 +116,8 @@ export interface ReviewInputs {
   comments: readonly PrismCommentDto[];
   activeId: string | null;
   canEdit: boolean;
+  /** The page's engine: it answers geometry for every version. */
+  engine: EngineState;
 }
 
 /** What the store asks the page to do. */
@@ -175,7 +180,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   let inputs = initial;
   let scenes: Map<number, MotionParse> = new Map();
   let scenesOf: readonly PrismVersionDto[] | null = null;
-  const geometries = new Map<number, MotionGeometry>();
+  const geometries = geometryCache();
   let snapshot: MotionReview | null = null;
   let nonce = 0;
   let freezer: (() => FrozenFrame | null) | null = null;
@@ -184,15 +189,8 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
 
   const deps = depsOf;
   const sceneFor = (v: number) => sceneOf(scenes, v);
-  const geometryFor = (v: number) => {
-    const scene = sceneFor(v);
-    if (!scene) return null;
-    const known = geometries.get(v);
-    if (known) return known;
-    const g = evaluatorGeometry(scene);
-    geometries.set(v, g);
-    return g;
-  };
+  const forget = () => geometries.forget();
+  const geometryFor = (v: number) => geometries.get(inputs.engine, v, sceneFor(v));
 
   const set = (patch: Partial<State>) => {
     s = { ...s, ...patch };
@@ -498,7 +496,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     if (scenesOf !== inputs.versions) {
       scenesOf = inputs.versions;
       scenes = scenesByVersion(inputs.enabled ? inputs.versions : []);
-      geometries.clear();
+      forget();
     }
     const { version } = inputs;
     const geometry = geometryFor(version);
@@ -531,6 +529,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
       versions: numbers,
       scene: sceneFor(version),
       geometry,
+      engine: inputs.engine.status,
       views,
       pins,
       pending: s.pending,
@@ -576,7 +575,8 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
         next.versions === inputs.versions &&
         next.comments === inputs.comments &&
         next.activeId === inputs.activeId &&
-        next.canEdit === inputs.canEdit;
+        next.canEdit === inputs.canEdit &&
+        next.engine === inputs.engine;
       if (same) return;
       inputs = next;
       snapshot = null;

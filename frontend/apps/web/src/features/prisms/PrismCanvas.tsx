@@ -62,6 +62,8 @@ export interface PrismCanvasProps {
   fileUrl?: ((contentUrl: string) => string) | undefined;
   /** Extra controls at the end of the toolbar (the studio's Delete). */
   actions?: ReactNode;
+  /** A film's review drawer opened or closed, so the studio can give the film the room. */
+  onReviewOpenChange?: ((open: boolean) => void) | undefined;
 }
 
 /** Ascending versions, so the stepper and Diff can find neighbours. */
@@ -93,6 +95,7 @@ export function PrismCanvas({
   onFix,
   fileUrl,
   actions,
+  onReviewOpenChange,
 }: PrismCanvasProps) {
   const [tab, setTab] = useState<CanvasTab>(initialTab);
   const [previewMounted, setPreviewMounted] = useState(initialTab === "preview");
@@ -143,6 +146,8 @@ export function PrismCanvas({
 
   const cmt = usePrismComments(api, prism.id, version, setNotice);
   const motion = kind === "motion";
+  const reviewOpen = motion && commentsOpen;
+  useEffect(() => onReviewOpenChange?.(reviewOpen), [reviewOpen, onReviewOpenChange]);
   const review = useMotionReview({
     enabled: motion,
     api,

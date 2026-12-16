@@ -11,10 +11,9 @@ import {
   rangeProblem,
   splitAtCut,
 } from "./anchor";
-import { shotAt } from "./evaluate";
 import type { MotionGeometry } from "./geometry";
 import { FRAME_CHOICE, type TargetChoice, targetStage } from "./pins";
-import type { MotionScene } from "./scene";
+import { type MotionScene, shotAt } from "./scene";
 
 export interface MotionDraft {
   /** Sent as `Idempotency-Key`: made once, reused by every retry of this draft. */

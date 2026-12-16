@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MotionPlayer } from "./MotionPlayer";
 import { MotionReviewPanel } from "./MotionReviewPanel";
-import { type AdapterEvent, createInProcessAdapter } from "./adapter";
+import { type AdapterEvent, createMotionAdapter } from "./adapter";
 import { keyAction, reviewKeyAction, stepFrame } from "./playback";
 import { memoryStorage, reviewFilm, reviewHarness } from "./testScenes";
 
@@ -206,7 +206,7 @@ describe("M13 names, states and layout", () => {
 
   test("the film never starts on its own", async () => {
     const events: AdapterEvent[] = [];
-    const adapter = createInProcessAdapter({
+    const adapter = createMotionAdapter({
       paint: () => undefined,
       prepare: () => Promise.resolve(),
       now: () => 0,
