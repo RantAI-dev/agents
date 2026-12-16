@@ -950,11 +950,23 @@ pub(crate) async fn attempt_repair(
         finish_failed(state, principal, check, claimed_at).await;
         return;
     }
-    if !store_repaired(
+    if store_repaired(
         state, principal, check, &ctx, &candidate, &checked, claimed_at,
     )
     .await
     {
+        if ctx.kind == "motion"
+            && let Some(new_version) = check.version.checked_add(1)
+        {
+            super::prism_motion_post::after_motion_version_saved(
+                state,
+                principal.tenant_id.as_uuid(),
+                check.prism_id,
+                new_version,
+            )
+            .await;
+        }
+    } else {
         finish_failed(state, principal, check, claimed_at).await;
     }
 }

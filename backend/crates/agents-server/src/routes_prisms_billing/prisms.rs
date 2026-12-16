@@ -322,6 +322,15 @@ async fn create_prism(
     if tx.commit().await.is_err() {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    if body.kind == PrismKind::Motion {
+        super::prism_motion_post::after_motion_version_saved(
+            &state,
+            principal.tenant_id.as_uuid(),
+            prism_uuid,
+            1,
+        )
+        .await;
+    }
     // The save is committed; a Studio save always becomes current, diagnostics included.
     let view = super::prism_validate::validate_and_store(&state, &principal, prism_uuid, 1, None)
         .await
@@ -762,6 +771,15 @@ async fn create_prism_version(
     }
     if tx.commit().await.is_err() {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+    }
+    if kind == PrismKind::Motion {
+        super::prism_motion_post::after_motion_version_saved(
+            &state,
+            principal.tenant_id.as_uuid(),
+            id,
+            version,
+        )
+        .await;
     }
     // Committed first, then checked with no transaction open. A Studio save always becomes
     // current; its diagnostics still come back on this version.

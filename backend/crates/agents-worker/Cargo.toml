@@ -13,14 +13,17 @@ workspace = true
 agents-db = { path = "../agents-db" }
 agents-kb = { path = "../agents-kb" }
 agents-kernel.workspace = true
+agents-motion.workspace = true
+agents-prism.workspace = true
 agents-storage.workspace = true
 agents-telemetry.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 sqlx.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

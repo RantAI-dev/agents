@@ -161,3 +161,150 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
     assert_eq!(fx.prism(prism.id).await?.versions.len(), 2);
     Ok(())
 }
+
+fn scene_schema(schema: u8) -> String {
+    json!({
+        "schema": schema,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "durationFrames": 90,
+        "background": "#ffd382",
+        "seed": 819,
+        "assets": [],
+        "scenes": [{
+            "id": "reveal",
+            "name": "Reveal",
+            "startFrame": 0,
+            "durationFrames": 90,
+            "layers": [{
+                "id": "dot",
+                "type": "shape",
+                "name": "Dot",
+                "z": 0,
+                "inFrame": 0,
+                "outFrameExclusive": 90,
+                "box": [900, 800, 120, 120],
+                "shape": "ellipse",
+                "fill": "#ff8a00"
+            }]
+        }]
+    })
+    .to_string()
+}
+
+/// Saved schema-2 scenes are gated by `MOTION_MAX_SCHEMA`; re-exec the test binary with both
+/// env states so process-wide settings never race the rest of this suite.
+#[tokio::test]
+async fn motion_max_schema_gates_schema2_saves() -> TestResult {
+    if std::env::var("MOTION_SCHEMA_SAVE_CHILD").is_err() {
+        let exe = std::env::current_exe()?;
+        for (mode, expected) in [("default", "reject"), ("schema2", "accept")] {
+            let mut command = tokio::process::Command::new(&exe);
+            command
+                .args(["motion_max_schema_gates_schema2_saves", "--nocapture"])
+                .env("MOTION_SCHEMA_SAVE_CHILD", mode);
+            if mode == "schema2" {
+                command.env("MOTION_MAX_SCHEMA", "2");
+            } else {
+                command.env_remove("MOTION_MAX_SCHEMA");
+            }
+            let output = command.output().await?;
+            assert!(
+                output.status.success(),
+                "{mode} child expected {expected} failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return Ok(());
+    }
+    let mode = std::env::var("MOTION_SCHEMA_SAVE_CHILD")?;
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    // Owner positive control: schema 1 is always accepted.
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            &fx.tok_owner,
+            Some(json!({
+                "kind": "motion", "title": "Motion One", "entryFile": "motion.json",
+                "bodyContent": scene_schema(1), "files": []
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let prism_id = id(&value)?;
+
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            &fx.tok_owner,
+            Some(json!({
+                "kind": "motion", "title": "Motion Two", "entryFile": "motion.json",
+                "bodyContent": scene_schema(2), "files": []
+            })),
+        )
+        .await?;
+    if mode == "default" {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+        assert_eq!(
+            value.pointer("/error/code").and_then(Value::as_str),
+            Some("motion_invalid"),
+            "{value}"
+        );
+        assert_eq!(
+            value.pointer("/error/details/code").and_then(Value::as_str),
+            Some("schema_unsupported"),
+            "{value}"
+        );
+        // Version endpoint obeys the same gate.
+        let (status, value) = fx
+            .call(
+                Method::POST,
+                &format!("/v1/prisms/{prism_id}/versions"),
+                &fx.tok_owner,
+                Some(json!({ "bodyContent": scene_schema(2) })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+        assert_eq!(
+            value.pointer("/error/details/code").and_then(Value::as_str),
+            Some("schema_unsupported"),
+            "{value}"
+        );
+        // Positive control on the version endpoint too.
+        let (status, value) = fx
+            .call(
+                Method::POST,
+                &format!("/v1/prisms/{prism_id}/versions"),
+                &fx.tok_owner,
+                Some(json!({ "bodyContent": scene_schema(1) })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{value}");
+    } else {
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let prism: agents_server::routes_prisms_billing::dto::PrismDto =
+            serde_json::from_value(value)?;
+        assert_eq!(prism.kind, "motion");
+        let detail = fx.prism(prism.id).await?;
+        assert_eq!(
+            detail.versions.first().map(|v| v.body_content.as_str()),
+            Some(scene_schema(2).as_str())
+        );
+        let (status, value) = fx
+            .call(
+                Method::POST,
+                &format!("/v1/prisms/{prism_id}/versions"),
+                &fx.tok_owner,
+                Some(json!({ "bodyContent": scene_schema(2) })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{value}");
+    }
+    Ok(())
+}

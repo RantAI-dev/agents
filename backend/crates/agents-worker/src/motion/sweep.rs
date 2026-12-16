@@ -1,0 +1,179 @@
+//! Bounded recovery sweep for Motion artifacts and comment placements (§7, §8).
+//!
+//! Safe to run from any number of workers and beside the API fast path: claimant selection and
+//! writes are both fenced on the artifact claim.
+
+use agents_db::DbPool;
+use agents_kernel::TenantId;
+use agents_storage::ObjectStore;
+use uuid::Uuid;
+
+use super::artifacts::{
+    ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
+    render_motion_artifacts,
+};
+use super::mapping::map_motion_placements;
+use crate::WorkerError;
+
+/// Versions considered per tenant and tick for each half of the sweep.
+pub const DEFAULT_BATCH_LIMIT: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MotionSweepReport {
+    pub rendered: u64,
+    pub skipped: u64,
+    pub failed: u64,
+    pub mapped: u64,
+}
+
+/// Sweeps all tenants; one tenant's failure is logged and does not stop the others.
+///
+/// # Errors
+/// Returns a database error when the tenant list cannot be read.
+pub async fn sweep_motion(
+    pool: &DbPool,
+    store: &ObjectStore,
+    batch_limit: usize,
+) -> Result<MotionSweepReport, WorkerError> {
+    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tenants")
+        .fetch_all(pool.raw_pool())
+        .await?;
+    let mut total = MotionSweepReport::default();
+    for tenant in tenants {
+        match sweep_motion_tenant(pool, store, TenantId::from_uuid(tenant), batch_limit).await {
+            Ok(report) => {
+                total.rendered += report.rendered;
+                total.skipped += report.skipped;
+                total.failed += report.failed;
+                total.mapped += report.mapped;
+            }
+            Err(error) => {
+                tracing::error!(tenant_id = %tenant, error = %error, "motion sweep failed for a tenant");
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// One bounded tick for one tenant. Runs under tenant-scoped RLS on whichever role the pool uses.
+///
+/// # Errors
+/// Returns a database error when candidate selection or a write fails.
+pub async fn sweep_motion_tenant(
+    pool: &DbPool,
+    store: &ObjectStore,
+    tenant: TenantId,
+    batch_limit: usize,
+) -> Result<MotionSweepReport, WorkerError> {
+    if batch_limit == 0 {
+        return Ok(MotionSweepReport::default());
+    }
+    let mut report = MotionSweepReport::default();
+    let candidates = artifact_candidates(pool, tenant, batch_limit).await?;
+    for (prism_id, version) in candidates {
+        match render_motion_artifacts(pool, store, tenant, prism_id, version).await {
+            Ok(RenderOutcome::Rendered) => report.rendered += 1,
+            Ok(RenderOutcome::Skipped | RenderOutcome::Superseded) => report.skipped += 1,
+            Err(code) => {
+                report.failed += 1;
+                tracing::warn!(
+                    tenant_id = %tenant,
+                    prism_id = %prism_id,
+                    version,
+                    code,
+                    "motion artifact recovery failed; it will be retried"
+                );
+            }
+        }
+    }
+    for (prism_id, version) in mapping_candidates(pool, tenant, batch_limit).await? {
+        match map_motion_placements(pool, tenant, prism_id, version).await {
+            Ok(mapped) => report.mapped += mapped,
+            Err(error) => {
+                tracing::warn!(
+                    tenant_id = %tenant,
+                    prism_id = %prism_id,
+                    version,
+                    error = %error,
+                    "motion placement recovery failed; it will be retried"
+                );
+            }
+        }
+    }
+    Ok(report)
+}
+
+async fn artifact_candidates(
+    pool: &DbPool,
+    tenant: TenantId,
+    limit: usize,
+) -> Result<Vec<(Uuid, i32)>, WorkerError> {
+    let tenant_uuid = tenant.as_uuid();
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let rows: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT v.prism_id, v.version \
+         FROM prism_versions v \
+         JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
+         LEFT JOIN prism_motion_artifacts a \
+           ON a.tenant_id = v.tenant_id AND a.prism_id = v.prism_id AND a.version = v.version \
+         WHERE v.tenant_id = $1 AND p.kind = 'motion' AND p.deleted_at IS NULL \
+           AND ( \
+             a.version IS NULL \
+             OR a.state = 'pending' \
+             OR (a.state = 'rendering' \
+                 AND (a.claimed_at IS NULL \
+                      OR a.claimed_at < now() - make_interval(secs => $2))) \
+             OR (a.state = 'failed' AND a.attempts < $3 \
+                 AND a.updated_at < now() - make_interval(secs => $4)) \
+             OR (a.state IN ('ready', 'unavailable') \
+                 AND (a.source_sha256 <> v.content_sha256 \
+                      OR a.engine_fingerprint <> $5)) \
+           ) \
+         ORDER BY v.created_at ASC, v.prism_id ASC, v.version ASC \
+         LIMIT $6",
+    )
+    .bind(tenant_uuid)
+    .bind(ARTIFACT_CLAIM_LEASE_SECS)
+    .bind(ARTIFACT_ATTEMPT_CAP)
+    .bind(ARTIFACT_RETRY_BACKOFF_SECS)
+    .bind(agents_motion::ENGINE_FINGERPRINT)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+async fn mapping_candidates(
+    pool: &DbPool,
+    tenant: TenantId,
+    limit: usize,
+) -> Result<Vec<(Uuid, i32)>, WorkerError> {
+    let tenant_uuid = tenant.as_uuid();
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let rows: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT v.prism_id, v.version \
+         FROM prism_versions v \
+         JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
+         WHERE v.tenant_id = $1 AND p.kind = 'motion' AND p.deleted_at IS NULL \
+           AND EXISTS ( \
+             SELECT 1 FROM prism_comments c \
+             WHERE c.tenant_id = v.tenant_id AND c.prism_id = v.prism_id \
+               AND c.parent_id IS NULL AND c.anchor_kind = 'motion' AND c.status = 'open' \
+               AND c.version < v.version \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM prism_comment_placements pl \
+                 WHERE pl.tenant_id = c.tenant_id AND pl.prism_id = c.prism_id \
+                   AND pl.root_id = c.id AND pl.version = v.version \
+               ) \
+           ) \
+         ORDER BY v.created_at ASC, v.prism_id ASC, v.version ASC \
+         LIMIT $2",
+    )
+    .bind(tenant_uuid)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}

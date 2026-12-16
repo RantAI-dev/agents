@@ -32,6 +32,8 @@ pub(crate) mod prism_comments;
 pub mod prism_grants;
 mod prism_invite_comments;
 mod prism_links;
+pub(crate) mod prism_motion_media;
+pub(crate) mod prism_motion_post;
 pub(crate) mod prism_occurrence;
 pub mod prism_repair;
 pub(crate) mod prism_runtime;
@@ -50,6 +52,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(prisms::router())
         .merge(prism_comments::router())
+        .merge(prism_motion_media::router())
         .merge(agents_mcp::router())
         .merge(avatars::router())
         .merge(agent_versions::router())

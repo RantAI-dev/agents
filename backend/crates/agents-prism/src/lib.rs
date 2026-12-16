@@ -4,6 +4,8 @@ pub mod content_origin;
 pub mod design_system;
 pub mod manifest;
 pub mod motion;
+pub mod motion_build;
+pub mod motion_mapping;
 pub mod patching;
 pub mod svg;
 
@@ -15,6 +17,11 @@ pub use content_origin::{
 pub use design_system::{DesignSystemSpec, compile_design_prompt};
 pub use manifest::{ManifestFileEntry, PrismVersionManifest, build_manifest, manifest_object_key};
 pub use motion::{MotionError, Scene, ValidateOptions, validate_scene};
+pub use motion_build::{
+    motion_build_key, motion_design_revision, motion_poster_object_key, motion_still_object_key,
+    scene_build_key,
+};
+pub use motion_mapping::{MappingOutcome, MappingState, map_motion_anchor};
 pub use patching::{
     CommentBridgeHandshake, PatchOptions, RidPatchOp, apply_data_rid_patches,
     apply_data_rid_patches_with_options, verify_bridge_message,
