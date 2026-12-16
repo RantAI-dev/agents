@@ -126,7 +126,11 @@ async fn replay_good_motion() -> Result<String, String> {
         "replay motion must parse as a complete motion artifact",
     )?;
     crate::check(
-        validate_scene(artifact.body.as_bytes()).is_ok(),
+        validate_scene(
+            artifact.body.as_bytes(),
+            agents_prism::ValidateOptions { max_schema: 1 },
+        )
+        .is_ok(),
         "replay motion body must validate",
     )?;
     Ok("recorded motion answer parsed and validated".to_owned())

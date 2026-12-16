@@ -10,6 +10,7 @@ use std::process::ExitCode;
 enum Suite {
     Pr,
     Nightly,
+    MotionRender,
 }
 
 fn parse_suite(args: &[String]) -> Result<Suite, String> {
@@ -26,6 +27,7 @@ fn parse_suite(args: &[String]) -> Result<Suite, String> {
                 suite = match value {
                     "pr" => Suite::Pr,
                     "nightly" => Suite::Nightly,
+                    "motion-render" => Suite::MotionRender,
                     other => return Err(format!("unknown suite: {other}")),
                 };
                 index = index.saturating_add(2);
@@ -36,6 +38,10 @@ fn parse_suite(args: &[String]) -> Result<Suite, String> {
             }
             "--suite=nightly" => {
                 suite = Suite::Nightly;
+                index = index.saturating_add(1);
+            }
+            "--suite=motion-render" => {
+                suite = Suite::MotionRender;
                 index = index.saturating_add(1);
             }
             other => return Err(format!("unknown argument: {other}")),
@@ -71,6 +77,11 @@ async fn main() -> ExitCode {
         }
         Suite::Nightly => {
             let summary = agents_eval::nightly::run_nightly_summary().await;
+            emit(&summary);
+            summary.failed
+        }
+        Suite::MotionRender => {
+            let summary = agents_eval::motion_render::run_motion_render_suite();
             emit(&summary);
             summary.failed
         }

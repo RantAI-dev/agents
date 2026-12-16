@@ -1,11 +1,21 @@
-//! Motion comment anchor validation against a stored schema-1 scene.
+//! Motion comment anchor validation against a stored scene.
+
+use std::sync::OnceLock;
 
 use agents_kernel::{ApiError, ErrorCode};
+use agents_motion::{Film, Fonts};
 use agents_prism::Scene;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+/// Packaged faces parsed once per process; anchor validation must not rebuild them per request.
+static FONTS: OnceLock<Fonts> = OnceLock::new();
+
+fn packaged_fonts() -> &'static Fonts {
+    FONTS.get_or_init(Fonts::packaged)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,15 +82,23 @@ pub(crate) async fn load_version_scene(
     if kind != "motion" {
         return Err(invalid());
     }
-    agents_prism::validate_scene(body.as_bytes()).map_err(|_| invalid())
+    agents_prism::validate_scene(
+        body.as_bytes(),
+        agents_prism::ValidateOptions {
+            max_schema: super::prism_save_helpers::motion_max_schema(),
+        },
+    )
+    .map_err(|_| invalid())
 }
 
 /// Validates a wire anchor against the saved scene and returns the server-authoritative JSON.
-pub(crate) fn validate_motion_anchor(scene: &Scene, raw: &Value) -> Result<Value, ApiError> {
+pub(crate) fn validate_motion_anchor(scene: Scene, raw: &Value) -> Result<Value, ApiError> {
     let input: AnchorInput = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
     if input.schema != 1 {
         return Err(invalid());
     }
+    let film = Film::prepare(scene, packaged_fonts()).map_err(|_| invalid())?;
+    let scene = film.scene();
     let start = input.start_frame;
     let reference = input.reference_frame.unwrap_or(start);
     let end = input.end_frame_exclusive;
@@ -118,13 +136,12 @@ pub(crate) fn validate_motion_anchor(scene: &Scene, raw: &Value) -> Result<Value
             if !shot.layers.iter().any(|layer| layer.id == layer_id) {
                 return Err(invalid());
             }
-            let pose =
-                agents_prism::evaluate_layer(scene, reference, &layer_id).ok_or_else(invalid)?;
+            let frame = u32::try_from(reference).map_err(|_| invalid())?;
+            let pose = film.pose(frame, &layer_id).ok_or_else(invalid)?;
             if !pose.visible || pose.opacity <= 0.0 {
                 return Err(invalid());
             }
-            let computed = agents_prism::local_to_stage(scene, reference, &layer_id, local)
-                .ok_or_else(invalid)?;
+            let computed = film.project(frame, &layer_id, local).ok_or_else(invalid)?;
             if !computed.iter().all(|value| value.is_finite()) {
                 return Err(invalid());
             }

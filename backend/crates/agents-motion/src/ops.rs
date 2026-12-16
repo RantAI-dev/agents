@@ -1,0 +1,672 @@
+//! Edit-operation allowlist and application (§11.14).
+
+use std::collections::BTreeMap;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+use crate::fonts::Fonts;
+use crate::schema::{
+    Animate, Asset, Key, Keys, Mask, MotionError, Paint, Radius, Scene, Shadow, Stroke, Transition,
+    UnitKeys, ValidateOptions, validate_scene,
+};
+
+/// One edit operation as a JSON object (`op` plus allowlisted fields).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Operation {
+    pub fields: BTreeMap<String, Value>,
+}
+
+impl Operation {
+    /// Operation name.
+    #[must_use]
+    pub fn op(&self) -> &str {
+        self.fields.get("op").and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// Whether a field is present in the operation object.
+    #[must_use]
+    pub fn has(&self, key: &str) -> bool {
+        self.fields.contains_key(key)
+    }
+
+    /// Read a raw field.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.fields.get(key)
+    }
+}
+
+impl Serialize for Operation {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.fields.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Operation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = BTreeMap::<String, Value>::deserialize(deserializer)?;
+        Ok(Self { fields })
+    }
+}
+
+/// One operation's declared affected frames and identities.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Affected {
+    pub operation: usize,
+    pub scene_id: Option<String>,
+    pub layer_ids: Vec<String>,
+    pub frames: Vec<[i64; 2]>,
+}
+
+/// Result of applying an operation list to a scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Applied {
+    pub scene: Scene,
+    pub affected: Vec<Affected>,
+}
+
+fn err(index: usize, code: &'static str) -> MotionError {
+    MotionError::new(code, format!("/operations/{index}"))
+}
+
+fn require_str(op: &Operation, key: &str, index: usize) -> Result<String, MotionError> {
+    op.get(key)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| err(index, "unknown_field"))
+}
+
+fn require_value<'a>(op: &'a Operation, key: &str, index: usize) -> Result<&'a Value, MotionError> {
+    op.get(key).ok_or_else(|| err(index, "unknown_field"))
+}
+
+fn parse_value<T: DeserializeOwned>(
+    op: &Operation,
+    key: &str,
+    index: usize,
+    code: &'static str,
+) -> Result<T, MotionError> {
+    let value = require_value(op, key, index)?;
+    serde_json::from_value::<T>(value.clone()).map_err(|_| err(index, code))
+}
+
+fn find_scene_index(scene: &Scene, scene_id: &str, index: usize) -> Result<usize, MotionError> {
+    scene
+        .scenes
+        .iter()
+        .position(|shot| shot.id == scene_id)
+        .ok_or_else(|| err(index, "invalid_id"))
+}
+
+fn find_layer(
+    scene: &Scene,
+    scene_id: &str,
+    layer_id: &str,
+    index: usize,
+) -> Result<(usize, usize), MotionError> {
+    let shot_index = find_scene_index(scene, scene_id, index)?;
+    let layer_index = scene
+        .scenes
+        .get(shot_index)
+        .and_then(|shot| shot.layers.iter().position(|layer| layer.id == layer_id))
+        .ok_or_else(|| err(index, "invalid_id"))?;
+    Ok((shot_index, layer_index))
+}
+
+fn descendant_indices(shot: &crate::schema::Shot, root_index: usize) -> Vec<usize> {
+    let mut out = vec![root_index];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (index, layer) in shot.layers.iter().enumerate() {
+            if out.contains(&index) {
+                continue;
+            }
+            if let Some(parent) = layer.parent.as_deref() {
+                let parent_in = out.iter().any(|candidate| {
+                    shot.layers
+                        .get(*candidate)
+                        .is_some_and(|candidate_layer| candidate_layer.id == parent)
+                });
+                if parent_in {
+                    out.push(index);
+                    changed = true;
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn layer_interval(scene: &Scene, shot_index: usize, layer_indices: &[usize]) -> Vec<[i64; 2]> {
+    let Some(shot) = scene.scenes.get(shot_index) else {
+        return Vec::new();
+    };
+    let mut frames: Vec<[i64; 2]> = Vec::new();
+    for index in layer_indices {
+        if let Some(layer) = shot.layers.get(*index) {
+            let range = [layer.in_frame, layer.out_frame_exclusive];
+            if !frames.contains(&range) {
+                frames.push(range);
+            }
+        }
+    }
+    frames
+}
+
+fn layer_ids(scene: &Scene, shot_index: usize, layer_indices: &[usize]) -> Vec<String> {
+    let Some(shot) = scene.scenes.get(shot_index) else {
+        return Vec::new();
+    };
+    layer_indices
+        .iter()
+        .filter_map(|index| shot.layers.get(*index).map(|layer| layer.id.clone()))
+        .collect()
+}
+
+fn validate_result(scene: &Scene, index: usize) -> Result<(), MotionError> {
+    let bytes = serde_json::to_vec(scene).map_err(|_| err(index, "unknown_field"))?;
+    validate_scene(&bytes, ValidateOptions { max_schema: 2 })
+        .map(|_| ())
+        .map_err(|error| err(index, error.code()))
+}
+
+fn set_style(
+    scene: &mut Scene,
+    op: &Operation,
+    index: usize,
+    scene_id: &str,
+    layer_id: &str,
+) -> Result<(usize, usize), MotionError> {
+    let (shot_index, layer_index) = find_layer(scene, scene_id, layer_id, index)?;
+    let property = require_str(op, "property", index)?;
+    let value = require_value(op, "value", index)?.clone();
+    let Some(shot) = scene.scenes.get_mut(shot_index) else {
+        return Err(err(index, "invalid_id"));
+    };
+    let Some(layer) = shot.layers.get_mut(layer_index) else {
+        return Err(err(index, "invalid_id"));
+    };
+    let layer_type = layer.layer_type.as_str();
+    match (layer_type, property.as_str()) {
+        ("text", "style.font") => {
+            let font: String =
+                serde_json::from_value(value).map_err(|_| err(index, "unknown_field"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.font = font;
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.size") => {
+            let size: f64 =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_text"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.size = size;
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.weight") => {
+            let weight: f64 =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_text"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.weight = weight;
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.fill") => {
+            let fill: Paint =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_color"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.fill = fill;
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.align") => {
+            let align: String =
+                serde_json::from_value(value).map_err(|_| err(index, "unknown_field"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.align = Some(align);
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.lineHeight") => {
+            let v: f64 = serde_json::from_value(value).map_err(|_| err(index, "invalid_text"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.line_height = Some(v);
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.letterSpacing") => {
+            let v: f64 = serde_json::from_value(value).map_err(|_| err(index, "invalid_text"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.letter_spacing = Some(v);
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.wrapWidth") => {
+            let v: f64 = serde_json::from_value(value).map_err(|_| err(index, "invalid_text"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.wrap_width = Some(v);
+            Ok((shot_index, layer_index))
+        }
+        ("text", "style.maxLines") => {
+            let v: u32 = serde_json::from_value(value).map_err(|_| err(index, "invalid_text"))?;
+            let style = layer
+                .style
+                .as_mut()
+                .ok_or_else(|| err(index, "unknown_field"))?;
+            style.max_lines = Some(v);
+            Ok((shot_index, layer_index))
+        }
+        ("shape", "fill") => {
+            let fill: Paint =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_color"))?;
+            layer.fill = Some(fill);
+            Ok((shot_index, layer_index))
+        }
+        ("shape", "stroke") => {
+            let stroke: Option<Stroke> =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_stroke"))?;
+            layer.stroke = stroke;
+            Ok((shot_index, layer_index))
+        }
+        ("shape", "radius") => {
+            let radius: Option<Radius> =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_radius"))?;
+            layer.radius = radius;
+            Ok((shot_index, layer_index))
+        }
+        ("image", "fit") => {
+            let fit: String =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_image"))?;
+            layer.fit = Some(fit);
+            Ok((shot_index, layer_index))
+        }
+        ("image", "crop") => {
+            let crop: Option<Vec<i64>> =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_image"))?;
+            layer.crop = crop;
+            Ok((shot_index, layer_index))
+        }
+        ("image", "radius") => {
+            let radius: Option<Radius> =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_radius"))?;
+            layer.radius = radius;
+            Ok((shot_index, layer_index))
+        }
+        (_, "blend") => {
+            let blend: Option<String> =
+                serde_json::from_value(value).map_err(|_| err(index, "unknown_blend"))?;
+            layer.blend = blend;
+            Ok((shot_index, layer_index))
+        }
+        (_, "shadow") => {
+            let shadow: Option<Shadow> =
+                serde_json::from_value(value).map_err(|_| err(index, "invalid_effect"))?;
+            layer.shadow = shadow;
+            Ok((shot_index, layer_index))
+        }
+        ("group", "clip") => {
+            let clip: Option<bool> =
+                serde_json::from_value(value).map_err(|_| err(index, "unknown_field"))?;
+            layer.clip = clip;
+            Ok((shot_index, layer_index))
+        }
+        _ => Err(err(index, "unknown_property")),
+    }
+}
+
+/// Validate and apply operations in order (§11.14).
+///
+/// # Errors
+/// Returns the first failing operation's code with an `/operations/<index>` pointer.
+pub fn apply_operations(
+    scene: &Scene,
+    ops: &[Operation],
+    fonts: &Fonts,
+) -> Result<Applied, MotionError> {
+    let _ = fonts;
+    let mut current = scene.clone();
+    let mut affected = Vec::with_capacity(ops.len());
+    for (index, op) in ops.iter().enumerate() {
+        let name = op.op();
+        let mut entry = Affected {
+            operation: index,
+            scene_id: None,
+            layer_ids: Vec::new(),
+            frames: Vec::new(),
+        };
+        match name {
+            "replaceText" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let layer_id = require_str(op, "layerId", index)?;
+                let text = require_str(op, "text", index)?;
+                let (shot_index, layer_index) = find_layer(&current, &scene_id, &layer_id, index)?;
+                let layer = current
+                    .scenes
+                    .get_mut(shot_index)
+                    .and_then(|shot| shot.layers.get_mut(layer_index))
+                    .ok_or_else(|| err(index, "invalid_id"))?;
+                if layer.layer_type != "text" {
+                    return Err(err(index, "unknown_field"));
+                }
+                layer.text = Some(text);
+                entry.scene_id = Some(scene_id);
+                entry.layer_ids = vec![layer_id];
+                entry.frames = layer_interval(&current, shot_index, &[layer_index]);
+            }
+            "replaceKeys" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let layer_id = require_str(op, "layerId", index)?;
+                let property = require_str(op, "property", index)?;
+                if !matches!(
+                    property.as_str(),
+                    "translateX"
+                        | "translateY"
+                        | "scaleX"
+                        | "scaleY"
+                        | "rotation"
+                        | "opacity"
+                        | "blur"
+                ) {
+                    return Err(err(index, "unknown_property"));
+                }
+                let keys: Vec<Key> = parse_value(op, "keys", index, "unknown_field")?;
+                let (shot_index, layer_index) = find_layer(&current, &scene_id, &layer_id, index)?;
+                let layer = current
+                    .scenes
+                    .get_mut(shot_index)
+                    .and_then(|shot| shot.layers.get_mut(layer_index))
+                    .ok_or_else(|| err(index, "invalid_id"))?;
+                let target = layer.keys.get_or_insert_with(Keys::default);
+                match property.as_str() {
+                    "translateX" => target.translate_x = Some(keys),
+                    "translateY" => target.translate_y = Some(keys),
+                    "scaleX" => target.scale_x = Some(keys),
+                    "scaleY" => target.scale_y = Some(keys),
+                    "rotation" => target.rotation = Some(keys),
+                    "opacity" => target.opacity = Some(keys),
+                    _ => target.blur = Some(keys),
+                }
+                let indices = current
+                    .scenes
+                    .get(shot_index)
+                    .map(|shot| descendant_indices(shot, layer_index))
+                    .unwrap_or_default();
+                entry.scene_id = Some(scene_id);
+                entry.layer_ids = layer_ids(&current, shot_index, &indices);
+                entry.frames = layer_interval(&current, shot_index, &indices);
+            }
+            "setStyle" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let layer_id = require_str(op, "layerId", index)?;
+                let (shot_index, layer_index) =
+                    set_style(&mut current, op, index, &scene_id, &layer_id)?;
+                let indices = current
+                    .scenes
+                    .get(shot_index)
+                    .map(|shot| {
+                        let layer = shot.layers.get(layer_index);
+                        if layer.is_some_and(|l| l.layer_type == "group") {
+                            descendant_indices(shot, layer_index)
+                        } else {
+                            vec![layer_index]
+                        }
+                    })
+                    .unwrap_or_default();
+                entry.scene_id = Some(scene_id);
+                entry.layer_ids = layer_ids(&current, shot_index, &indices);
+                entry.frames = layer_interval(&current, shot_index, &indices);
+            }
+            "replaceUnitKeys" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let layer_id = require_str(op, "layerId", index)?;
+                let property = require_str(op, "property", index)?;
+                if !matches!(
+                    property.as_str(),
+                    "translateX" | "translateY" | "scale" | "rotation" | "opacity"
+                ) {
+                    return Err(err(index, "unknown_property"));
+                }
+                let keys: Vec<Key> = parse_value(op, "keys", index, "unknown_field")?;
+                let (shot_index, layer_index) = find_layer(&current, &scene_id, &layer_id, index)?;
+                let layer = current
+                    .scenes
+                    .get_mut(shot_index)
+                    .and_then(|shot| shot.layers.get_mut(layer_index))
+                    .ok_or_else(|| err(index, "invalid_id"))?;
+                if layer.layer_type != "text" {
+                    return Err(err(index, "unknown_property"));
+                }
+                let animate = layer.animate.get_or_insert_with(|| Animate {
+                    by: "character".to_owned(),
+                    stagger: 0,
+                    order: None,
+                    keys: UnitKeys::default(),
+                });
+                match property.as_str() {
+                    "translateX" => animate.keys.translate_x = Some(keys),
+                    "translateY" => animate.keys.translate_y = Some(keys),
+                    "scale" => animate.keys.scale = Some(keys),
+                    "rotation" => animate.keys.rotation = Some(keys),
+                    _ => animate.keys.opacity = Some(keys),
+                }
+                entry.scene_id = Some(scene_id);
+                entry.layer_ids = vec![layer_id];
+                entry.frames = layer_interval(&current, shot_index, &[layer_index]);
+            }
+            "setTextAnimation" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let layer_id = require_str(op, "layerId", index)?;
+                if !op.has("animate") {
+                    return Err(err(index, "unknown_field"));
+                }
+                let value = require_value(op, "animate", index)?.clone();
+                let (shot_index, layer_index) = find_layer(&current, &scene_id, &layer_id, index)?;
+                let layer = current
+                    .scenes
+                    .get_mut(shot_index)
+                    .and_then(|shot| shot.layers.get_mut(layer_index))
+                    .ok_or_else(|| err(index, "invalid_id"))?;
+                if layer.layer_type != "text" {
+                    return Err(err(index, "unknown_field"));
+                }
+                layer.animate = if value.is_null() {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_value::<Animate>(value)
+                            .map_err(|_| err(index, "invalid_text_animation"))?,
+                    )
+                };
+                entry.scene_id = Some(scene_id);
+                entry.layer_ids = vec![layer_id];
+                entry.frames = layer_interval(&current, shot_index, &[layer_index]);
+            }
+            "setMask" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let layer_id = require_str(op, "layerId", index)?;
+                if !op.has("mask") {
+                    return Err(err(index, "unknown_field"));
+                }
+                let value = require_value(op, "mask", index)?.clone();
+                let (shot_index, layer_index) = find_layer(&current, &scene_id, &layer_id, index)?;
+                let layer = current
+                    .scenes
+                    .get_mut(shot_index)
+                    .and_then(|shot| shot.layers.get_mut(layer_index))
+                    .ok_or_else(|| err(index, "invalid_id"))?;
+                layer.mask = if value.is_null() {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_value::<Mask>(value)
+                            .map_err(|_| err(index, "invalid_mask"))?,
+                    )
+                };
+                entry.scene_id = Some(scene_id);
+                entry.layer_ids = vec![layer_id];
+                entry.frames = layer_interval(&current, shot_index, &[layer_index]);
+            }
+            "setTransition" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                if !op.has("transition") {
+                    return Err(err(index, "unknown_field"));
+                }
+                let value = require_value(op, "transition", index)?.clone();
+                let shot_index = find_scene_index(&current, &scene_id, index)?;
+                if shot_index == 0 {
+                    return Err(err(index, "invalid_transition"));
+                }
+                let new_transition = if value.is_null() {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_value::<Transition>(value)
+                            .map_err(|_| err(index, "invalid_transition"))?,
+                    )
+                };
+                let Some(shot) = current.scenes.get_mut(shot_index) else {
+                    return Err(err(index, "invalid_id"));
+                };
+                let old_duration = shot
+                    .transition
+                    .as_ref()
+                    .map_or(0, |transition| transition.duration_frames);
+                let new_duration = new_transition
+                    .as_ref()
+                    .map_or(0, |transition| transition.duration_frames);
+                let start = shot.start_frame;
+                shot.transition = new_transition;
+                entry.scene_id = Some(scene_id);
+                entry.frames = vec![[start, start + old_duration.max(new_duration)]];
+            }
+            "setParent" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let layer_id = require_str(op, "layerId", index)?;
+                if !op.has("parent") {
+                    return Err(err(index, "unknown_field"));
+                }
+                let value = require_value(op, "parent", index)?.clone();
+                let (shot_index, layer_index) = find_layer(&current, &scene_id, &layer_id, index)?;
+                let parent = if value.is_null() {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_value::<String>(value)
+                            .map_err(|_| err(index, "invalid_parent"))?,
+                    )
+                };
+                let layer = current
+                    .scenes
+                    .get_mut(shot_index)
+                    .and_then(|shot| shot.layers.get_mut(layer_index))
+                    .ok_or_else(|| err(index, "invalid_id"))?;
+                layer.parent = parent;
+                let indices = current
+                    .scenes
+                    .get(shot_index)
+                    .map(|shot| descendant_indices(shot, layer_index))
+                    .unwrap_or_default();
+                entry.scene_id = Some(scene_id);
+                entry.layer_ids = layer_ids(&current, shot_index, &indices);
+                entry.frames = layer_interval(&current, shot_index, &indices);
+            }
+            "replaceApprovedAsset" => {
+                let asset_id = require_str(op, "assetId", index)?;
+                let file_id = require_str(op, "fileId", index)?;
+                let hash = require_str(op, "hash", index)?;
+                let mime = require_str(op, "mime", index)?;
+                let bytes: u64 = parse_value(op, "bytes", index, "asset_unsupported")?;
+                let width: u32 = parse_value(op, "width", index, "asset_unsupported")?;
+                let height: u32 = parse_value(op, "height", index, "asset_unsupported")?;
+                let Some(asset_index) =
+                    current.assets.iter().position(|asset| asset.id == asset_id)
+                else {
+                    return Err(err(index, "invalid_id"));
+                };
+                if let Some(asset) = current.assets.get_mut(asset_index) {
+                    *asset = Asset {
+                        id: asset_id.clone(),
+                        file_id,
+                        hash,
+                        mime,
+                        bytes,
+                        width,
+                        height,
+                    };
+                }
+                let mut frames = Vec::new();
+                let mut layers = Vec::new();
+                for shot in &current.scenes {
+                    for layer in &shot.layers {
+                        if layer.asset.as_deref() == Some(asset_id.as_str()) {
+                            layers.push(layer.id.clone());
+                            let range = [
+                                shot.start_frame + layer.in_frame,
+                                shot.start_frame + layer.out_frame_exclusive,
+                            ];
+                            if !frames.contains(&range) {
+                                frames.push(range);
+                            }
+                        }
+                    }
+                }
+                entry.layer_ids = layers;
+                entry.frames = frames;
+            }
+            "setShotDuration" => {
+                let scene_id = require_str(op, "sceneId", index)?;
+                let duration: i64 =
+                    parse_value(op, "durationFrames", index, "duration_out_of_range")?;
+                let shot_index = find_scene_index(&current, &scene_id, index)?;
+                let Some(old_duration) = current.scenes.get(shot_index).map(|s| s.duration_frames)
+                else {
+                    return Err(err(index, "invalid_id"));
+                };
+                let delta = duration - old_duration;
+                if let Some(shot) = current.scenes.get_mut(shot_index) {
+                    shot.duration_frames = duration;
+                }
+                for later in current.scenes.iter_mut().skip(shot_index.saturating_add(1)) {
+                    later.start_frame += delta;
+                }
+                current.duration_frames += delta;
+                let start = current
+                    .scenes
+                    .get(shot_index)
+                    .map_or(0, |shot| shot.start_frame);
+                entry.scene_id = Some(scene_id);
+                entry.frames = vec![[start, current.duration_frames]];
+            }
+            _ => return Err(err(index, "unknown_operation")),
+        }
+        validate_result(&current, index)?;
+        affected.push(entry);
+    }
+    Ok(Applied {
+        scene: current,
+        affected,
+    })
+}

@@ -1171,6 +1171,114 @@ async fn motion_revisions_idempotency_and_concurrent_replies() -> Result<(), Box
     Ok(())
 }
 
+fn schema2_scene() -> Value {
+    let mut scene = scene_v1();
+    if let Some(map) = scene.as_object_mut() {
+        map.insert("schema".to_owned(), json!(2));
+    }
+    scene
+}
+
+/// The comment route validates a stored scene under `MOTION_MAX_SCHEMA`; re-exec this test
+/// binary with the setting so a schema-2 version stored while writes are enabled is accepted.
+#[tokio::test]
+async fn motion_schema2_scene_anchor_validation() -> Result<(), Box<dyn Error>> {
+    if std::env::var("MOTION_SCHEMA2_CHILD").is_err() {
+        let exe = std::env::current_exe()?;
+        let output = tokio::process::Command::new(exe)
+            .args(["motion_schema2_scene_anchor_child", "--nocapture"])
+            .env("MOTION_SCHEMA2_CHILD", "1")
+            .env("MOTION_MAX_SCHEMA", "2")
+            .output()
+            .await?;
+        assert!(
+            output.status.success(),
+            "schema-2 anchor child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+    run_schema2_anchor_case().await
+}
+
+#[tokio::test]
+async fn motion_schema2_scene_anchor_child() -> Result<(), Box<dyn Error>> {
+    if std::env::var("MOTION_SCHEMA2_CHILD").is_err() {
+        return Ok(());
+    }
+    run_schema2_anchor_case().await
+}
+
+async fn run_schema2_anchor_case() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_motion_prism(&scene_v1()).await?;
+    // Schema-2 writes are gated by MOTION_MAX_SCHEMA, so seed the stored version body directly
+    // and prove the comment route reads it with the same schema ceiling.
+    let mut tx = fx
+        .migrator
+        .begin_tenant(fx.tenant_a, Some(fx.owner))
+        .await?;
+    let updated = sqlx::query(
+        "UPDATE prism_versions SET body_content = $1 \
+         WHERE tenant_id = $2 AND prism_id = $3 AND version = 1",
+    )
+    .bind(schema2_scene().to_string())
+    .bind(fx.tenant_a.as_uuid())
+    .bind(prism_id)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(updated.rows_affected(), 1);
+
+    let anchor = base_anchor();
+    let root = fx
+        .create_motion_root(prism_id, &anchor, "schema 2 positive")
+        .await?;
+    assert_eq!(root.anchor.get("schema").and_then(Value::as_i64), Some(1));
+    let stage = root
+        .anchor
+        .pointer("/target/stage")
+        .and_then(Value::as_array)
+        .ok_or("missing stage")?;
+    let [sx, sy] = can_stage();
+    assert_eq!(stage.len(), 2);
+    let x = stage.first().and_then(Value::as_f64).ok_or("stage x")?;
+    let y = stage.get(1).and_then(Value::as_f64).ok_or("stage y")?;
+    assert!((x - sx).abs() < 1e-9 && (y - sy).abs() < 1e-9);
+
+    let mut far = anchor.clone();
+    if let Some(target) = far.get_mut("target").and_then(Value::as_object_mut) {
+        target.insert("stage".to_owned(), json!([sx + 3.0 / 1920.0, sy]));
+    }
+    let (status, value) = fx
+        .create_root(
+            prism_id,
+            &far,
+            "schema 2 beyond 2px",
+            Some(&format!("s2-far-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    let mut wrong_schema = anchor.clone();
+    if let Some(map) = wrong_schema.as_object_mut() {
+        map.insert("schema".to_owned(), json!(2));
+    }
+    let (status, value) = fx
+        .create_root(
+            prism_id,
+            &wrong_schema,
+            "anchor schema is not the scene schema",
+            Some(&format!("s2-schema-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Error>> {
     let Some(fx) = Fx::new().await? else {

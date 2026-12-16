@@ -307,7 +307,7 @@ pub(crate) async fn create_invite_comment(
         let (anchor_kind, anchor, scope) = if motion {
             let key = idem_key.ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
             let scene = load_version_scene(tx.conn(), tenant, prism_id, invite_version).await?;
-            let canonical = validate_motion_anchor(&scene, &raw_anchor)?;
+            let canonical = validate_motion_anchor(scene, &raw_anchor)?;
             let payload = json!({
                 "version": invite_version,
                 "parentId": Value::Null,
