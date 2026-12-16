@@ -835,6 +835,71 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "line comment lookahead does not merge adjacent artifact after markdown heading",
+      "content": "<rantai-artifact kind=\"js\">// done</rantai-artifact>\n## Next <rantai-artifact kind=\"svg\"><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// done",
+          "language": "javascript",
+          "unnamed": true
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "semicolon-free JS throw statement with apostrophe comment closes cleanly",
+      "content": "<rantai-artifact kind=\"code\">throw new Error(\"oops\") // don't lose me</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "throw new Error(\"oops\") // don't lose me",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete generic code with Python variable named var before floor division stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">var = 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "var = 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JSX spread expression with apostrophe and trailing prose apostrophe closes cleanly",
+      "content": "<rantai-artifact kind=\"react\">const props = {...<p>It's fine</p>.props}</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "const props = {...<p>It's fine</p>.props}",
+          "language": null,
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [

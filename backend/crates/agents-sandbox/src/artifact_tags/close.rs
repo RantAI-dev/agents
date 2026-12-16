@@ -1,16 +1,13 @@
 //! Closing-tag recognition inside an artifact body, by the artifact's own language.
 
+#[path = "close_html.rs"]
+mod close_html;
+
 use super::{
     CLOSE, NAME, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
 };
 
-/// How a closing tag is recognized inside an artifact body. The web parser mirrors this rule:
-///
-/// - With a known language, skip `</rantai-artifact ...>` inside a string or comment of that
-///   language: JS/TS/React and Python strings with backslash escapes plus their comments, and
-///   HTML/SVG/Markdown `<!-- ... -->` comments and quoted attributes.
-/// - When the language cannot be told, keep the old heuristic: prefer the first candidate whose
-///   next character is not `"`, `'`, `` ` `` or `\`, else the first candidate.
+/// How a closing tag is recognized inside an artifact body (mirrors web `artifactClose.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CloseScan {
     Js,
@@ -120,6 +117,9 @@ fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
                 if close_at(content, i).is_some() {
                     return true;
                 }
+                if open_at(bytes, i) {
+                    return false;
+                }
                 i += 1;
             }
         } else if (b == b'"' || b == b'\'')
@@ -178,32 +178,49 @@ fn starts_js_line(bytes: &[u8], at: usize) -> bool {
     while byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphabetic()) {
         k += 1;
     }
-    if !matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
-        return false;
-    }
     let word = bytes.get(at..k).unwrap_or_default();
-    if matches!(
-        word,
-        b"const" | b"let" | b"var" | b"function" | b"export" | b"interface" | b"switch"
-    ) {
-        return true;
-    }
-    if word != b"type" {
-        return false;
-    }
+    let ws = matches!(byte_at(bytes, k), Some(b' ' | b'\t'));
     while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
         k += 1;
     }
-    if !byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$')) {
-        return false;
+    let next = byte_at(bytes, k);
+    match word {
+        b"switch" => next == Some(b'('),
+        b"const" | b"let" | b"var" | b"function" | b"export" | b"interface" if ws => {
+            next.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$' | b'{' | b'['))
+        }
+        b"throw" if ws => next.is_some_and(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'$'
+                        | b'{'
+                        | b'['
+                        | b'('
+                        | b'"'
+                        | b'\''
+                        | b'`'
+                        | b'!'
+                        | b'~'
+                        | b'+'
+                        | b'-'
+                )
+        }),
+        b"type"
+            if ws && next.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$')) =>
+        {
+            while byte_at(bytes, k)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+            {
+                k += 1;
+            }
+            while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
+                k += 1;
+            }
+            byte_at(bytes, k) == Some(b'=')
+        }
+        _ => false,
     }
-    while byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')) {
-        k += 1;
-    }
-    while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
-        k += 1;
-    }
-    byte_at(bytes, k) == Some(b'=')
 }
 
 fn has_floor_div_rhs(bytes: &[u8], from: usize) -> bool {
@@ -580,6 +597,9 @@ fn find_close_js(
                             .get(start..i)
                             .is_some_and(|w| JSX_PREFIX_KW.contains(&w));
                     set_expr(&mut stack, &mut top_expr, blocks, false);
+                } else if bytes.get(i..i.saturating_add(3)) == Some(b"...") {
+                    set_expr(&mut stack, &mut top_expr, false, false);
+                    i += 3;
                 } else {
                     let was_dot = b == b'.';
                     let blocks = was_dot || b.is_ascii_digit() || matches!(b, b')' | b']');
@@ -807,147 +827,10 @@ fn find_close_json(
     None
 }
 
-fn is_script_open(bytes: &[u8], at: usize) -> bool {
-    let end = at.saturating_add(7);
-    bytes
-        .get(at..end)
-        .is_some_and(|part| part.eq_ignore_ascii_case(b"<script"))
-        && matches!(
-            byte_at(bytes, end),
-            Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C | b'>' | b'/')
-        )
-}
-
-fn script_close_at(bytes: &[u8], at: usize) -> Option<usize> {
-    let end_name = at.checked_add(8)?;
-    if !bytes
-        .get(at..end_name)
-        .is_some_and(|part| part.eq_ignore_ascii_case(b"</script"))
-    {
-        return None;
-    }
-    let mut k = end_name;
-    while matches!(byte_at(bytes, k), Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
-        k += 1;
-    }
-    (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
-}
-
 fn in_protected(pos: usize, protected: &[(usize, usize)]) -> bool {
     protected
         .iter()
         .any(|&(start, end)| pos >= start && pos < end)
-}
-
-fn skip_script_body(bytes: &[u8], from: usize, protected: &mut Vec<(usize, usize)>) -> usize {
-    let len = bytes.len();
-    let mut i = from;
-    while i < len {
-        if let Some(end) = script_close_at(bytes, i) {
-            protected.push((from, end));
-            return end;
-        }
-        if byte_at(bytes, i) == Some(b'/') && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-            // Inside `<script>`, `</script>` ends the element even inside a `//` line comment.
-            let start = i;
-            i = i.saturating_add(2);
-            while i < len && byte_at(bytes, i) != Some(b'\n') {
-                if let Some(end) = script_close_at(bytes, i) {
-                    protected.push((from, end));
-                    return end;
-                }
-                i += 1;
-            }
-            protected.push((start, i));
-            continue;
-        }
-        if let Some((next, closed)) = skip_js_token(bytes, i, protected) {
-            if closed {
-                protected.push((i, next));
-            }
-            i = next;
-        } else {
-            i += 1;
-        }
-    }
-    len
-}
-
-fn find_close_html(
-    content: &str,
-    from: usize,
-    protected: &mut Vec<(usize, usize)>,
-) -> Option<(usize, usize)> {
-    let bytes = content.as_bytes();
-    let len = bytes.len();
-    let mut i = from;
-    let mut in_tag = false;
-    let mut opening_script = false;
-    let mut prev_tag_byte = 0_u8;
-    let mut quote = 0_u8;
-    let mut quote_start = 0_usize;
-    while i < len {
-        let b = bytes.get(i).copied().unwrap_or(0);
-        if quote != 0 {
-            if b == quote {
-                protected.push((quote_start, i + 1));
-                quote = 0;
-            }
-            prev_tag_byte = b;
-            i += 1;
-            continue;
-        }
-        if in_tag {
-            if b == b'"' || b == b'\'' {
-                quote = b;
-                quote_start = i;
-                prev_tag_byte = b;
-                i += 1;
-            } else if b == b'>' {
-                in_tag = false;
-                let enter_script = opening_script && prev_tag_byte != b'/';
-                opening_script = false;
-                prev_tag_byte = 0;
-                i += 1;
-                if enter_script {
-                    i = skip_script_body(bytes, i, protected);
-                }
-            } else {
-                if !b.is_ascii_whitespace() {
-                    prev_tag_byte = b;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'<' && bytes.get(i..i.saturating_add(4)) == Some(b"<!--") {
-            let start = i;
-            i = i.saturating_add(4);
-            while i < len {
-                if bytes.get(i..i.saturating_add(3)) == Some(b"-->") {
-                    i = i.saturating_add(3);
-                    protected.push((start, i));
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(end) = close_at(content, i) {
-            return Some((i, end));
-        }
-        if b == b'<'
-            && bytes.get(i.saturating_add(1)).is_some_and(|next| {
-                next.is_ascii_alphabetic() || matches!(*next, b'/' | b'!' | b'?')
-            })
-        {
-            in_tag = true;
-            opening_script = is_script_open(bytes, i);
-            prev_tag_byte = b'<';
-        }
-        i += 1;
-    }
-    None
 }
 
 fn find_close_heuristic(
@@ -992,7 +875,7 @@ pub(super) fn find_close(content: &str, from: usize, scan: CloseScan) -> Option<
         CloseScan::Jsx => find_close_js(content, from, true, &mut protected),
         CloseScan::Python => find_close_python(content, from, &mut protected),
         CloseScan::Json => find_close_json(content, from, &mut protected),
-        CloseScan::Html => find_close_html(content, from, &mut protected),
+        CloseScan::Html => close_html::find_close_html(content, from, &mut protected),
         CloseScan::Code => find_close_code(content, from, &mut protected),
         CloseScan::Heuristic => None,
     };

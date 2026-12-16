@@ -56,6 +56,7 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number): boolean {
       i += c === "/" ? 2 : 1;
       while (i < content.length && content[i] !== "\n") {
         if (closeAt(content, i) >= 0) return true;
+        if (openAt(content, i)) return false;
         i++;
       }
     } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
@@ -95,7 +96,7 @@ function skipWsAndCommentsFwd(content: string, from: number): number {
 }
 
 const JS_LINE_START_RE =
-  /(?:const|let|var|function|export|interface|switch)[ \t]|type[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=/y;
+  /(?:const|let|var|function|export|interface)[ \t]+[A-Za-z_${[]|switch[ \t]*\(|throw[ \t]+[A-Za-z0-9_${(["'`!~+-]|type[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=/y;
 const JS_OP_RE = /=>|[=!]==/y;
 const FLOOR_DIV_LHS = /[A-Za-z0-9_)\]]/;
 const FLOOR_DIV_RHS = /[ \t]*[A-Za-z0-9_(\-+~=]/y;
@@ -310,6 +311,9 @@ function closeInJs(
           while (i < content.length && IDENT_CHAR.test(content[i] ?? "")) i++;
           expr.blocksJsx = expr.wasDot || !JSX_PREFIX_KEYWORDS.has(content.slice(start, i));
           expr.wasDot = false;
+        } else if (content.startsWith("...", i)) {
+          expr.blocksJsx = expr.wasDot = false;
+          i += 3;
         } else {
           expr.wasDot = c === ".";
           expr.blocksJsx = c === "." || DIGIT_OR_CLOSE.test(c);

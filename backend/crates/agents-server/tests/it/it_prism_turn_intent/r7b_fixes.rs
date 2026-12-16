@@ -360,14 +360,16 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
     let locked_b = Arc::new(Barrier::new(2));
     let release_b = Arc::new(Barrier::new(2));
     let repaired_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>";
+    let repair_pid_slot = Arc::new(std::sync::atomic::AtomicI32::new(0));
     let repair_handle = tokio::spawn({
         let st = fx.state.clone();
         let pr = Principal::background(ActorRef::new(fx.tenant_a, fx.owner));
         let msg_str = msg_id.to_string();
         let lb = Arc::clone(&locked_b);
         let rb = Arc::clone(&release_b);
+        let pid_slot = Arc::clone(&repair_pid_slot);
         async move {
-            prism_repair::store_repaired_with_barriers_for_test(
+            prism_repair::store_repaired_with_pid_barriers_for_test(
                 &st,
                 &pr,
                 chat,
@@ -380,38 +382,18 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
                 repaired_svg,
                 claimed_at,
                 Some((prism_repair::RepairBarrierStage::AfterSessionLock, lb, rb)),
+                Some(pid_slot),
             )
             .await
         }
     });
     locked_b.wait().await;
 
-    // Capture the exact Postgres backend PID of `store_repaired` while it is the only
-    // transaction parked at `AfterSessionLock` (holding `chat_sessions FOR UPDATE` and
-    // `chat_messages FOR SHARE`, before spawning manual save or follow-up turn).
-    let repair_pid: Option<i32> = sqlx::query_scalar(
-        "SELECT l_sess.pid \
-         FROM pg_locks l_sess \
-         JOIN pg_locks l_msg \
-           ON l_msg.pid = l_sess.pid \
-          AND l_msg.relation = 'chat_messages'::regclass \
-          AND l_msg.granted \
-          AND l_msg.mode IN ('RowShareLock', 'RowExclusiveLock') \
-         JOIN pg_stat_activity a \
-           ON a.pid = l_sess.pid \
-         WHERE a.datname = current_database() \
-           AND l_sess.pid <> pg_backend_pid() \
-           AND l_sess.relation = 'chat_sessions'::regclass \
-           AND l_sess.granted \
-           AND l_sess.mode IN ('RowShareLock', 'RowExclusiveLock') \
-           AND a.state = 'idle in transaction' \
-         LIMIT 1",
-    )
-    .fetch_optional(fx.pool.raw_pool())
-    .await?;
-    let repair_pid = repair_pid.ok_or(
-        "repair backend holding chat_sessions FOR UPDATE at AfterSessionLock must be visible in pg_locks",
-    )?;
+    let repair_pid = repair_pid_slot.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        repair_pid > 0,
+        "repair transaction must report its own pg_backend_pid() before parking at AfterSessionLock"
+    );
 
     // Spawn manual save FIRST and wait until its exact backend PID is directly blocked by
     // `repair_pid` before spawning the follow-up turn, so the follow-up turn alone cannot

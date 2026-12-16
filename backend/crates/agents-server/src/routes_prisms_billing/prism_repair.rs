@@ -445,13 +445,11 @@ pub enum RepairBarrierStage {
     AfterPrismLock,
 }
 
-/// Test hook for deterministically coordinating `store_repaired` at a chosen lock boundary:
-/// `(stage, locked_barrier, release_barrier)` notifies the test once `stage`'s locks are held and
-/// waits until the test releases publication.
+/// Test hook for deterministically coordinating `store_repaired` at a chosen lock boundary.
 #[doc(hidden)]
 #[allow(
     clippy::too_many_arguments,
-    reason = "test hook mirroring store_repaired inputs plus lock barriers"
+    reason = "test hook mirroring store_repaired inputs"
 )]
 pub async fn store_repaired_with_barriers_for_test(
     state: &AppState,
@@ -470,6 +468,49 @@ pub async fn store_repaired_with_barriers_for_test(
         std::sync::Arc<tokio::sync::Barrier>,
         std::sync::Arc<tokio::sync::Barrier>,
     )>,
+) -> bool {
+    store_repaired_with_pid_barriers_for_test(
+        state,
+        principal,
+        chat_id,
+        message_id,
+        ordinal,
+        prism_id,
+        version,
+        kind,
+        entry_file,
+        candidate,
+        claimed_at,
+        lock_barriers,
+        None,
+    )
+    .await
+}
+
+/// Variant of `store_repaired_with_barriers_for_test` that writes `pg_backend_pid()` to `pid_out`.
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test hook mirroring store_repaired plus PID"
+)]
+pub async fn store_repaired_with_pid_barriers_for_test(
+    state: &AppState,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: String,
+    ordinal: i32,
+    prism_id: Uuid,
+    version: i32,
+    kind: &str,
+    entry_file: &str,
+    candidate: &str,
+    claimed_at: DateTime<Utc>,
+    lock_barriers: Option<(
+        RepairBarrierStage,
+        std::sync::Arc<tokio::sync::Barrier>,
+        std::sync::Arc<tokio::sync::Barrier>,
+    )>,
+    pid_out: Option<std::sync::Arc<std::sync::atomic::AtomicI32>>,
 ) -> bool {
     let check = PendingPrismCheck {
         chat_id,
@@ -501,6 +542,7 @@ pub async fn store_repaired_with_barriers_for_test(
         &checked,
         claimed_at,
         lock_barriers,
+        pid_out,
     )
     .await
 }
@@ -515,7 +557,7 @@ async fn store_repaired(
     claimed_at: DateTime<Utc>,
 ) -> bool {
     store_repaired_inner(
-        state, principal, check, ctx, candidate, checked, claimed_at, None,
+        state, principal, check, ctx, candidate, checked, claimed_at, None, None,
     )
     .await
 }
@@ -537,6 +579,7 @@ async fn store_repaired_inner(
         std::sync::Arc<tokio::sync::Barrier>,
         std::sync::Arc<tokio::sync::Barrier>,
     )>,
+    pid_out: Option<std::sync::Arc<std::sync::atomic::AtomicI32>>,
 ) -> bool {
     let tenant = principal.tenant_id.as_uuid();
     let Some(kind) = parse_prism_kind(&ctx.kind) else {
@@ -587,6 +630,13 @@ async fn store_repaired_inner(
     if let Some((RepairBarrierStage::AfterSessionLock, ref locked_barrier, ref release_barrier)) =
         lock_barriers
     {
+        if let Some(ref slot) = pid_out
+            && let Ok(pid) = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                .fetch_one(tx.conn())
+                .await
+        {
+            slot.store(pid, std::sync::atomic::Ordering::SeqCst);
+        }
         locked_barrier.wait().await;
         release_barrier.wait().await;
     }
