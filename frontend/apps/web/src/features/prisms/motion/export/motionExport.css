@@ -66,21 +66,6 @@
   font-weight: 600;
   color: var(--rai-text-secondary);
 }
-.mx__select {
-  min-height: 34px;
-  padding: 6px 8px;
-  border: 1px solid var(--rai-hair-strong);
-  border-radius: 8px;
-  background: var(--rai-bg-surface);
-  color: var(--rai-text-primary);
-  font: inherit;
-  font-size: 13px;
-}
-.mx__select:focus-visible {
-  outline: none;
-  border-color: var(--rai-accent);
-  box-shadow: 0 0 0 3px var(--rai-accent-ring);
-}
 .mx__acts {
   display: flex;
   flex-wrap: wrap;

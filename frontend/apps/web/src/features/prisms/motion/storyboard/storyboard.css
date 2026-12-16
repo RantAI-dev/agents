@@ -313,7 +313,8 @@
   border-color: var(--rai-danger);
 }
 .sb-select {
-  appearance: auto;
+  width: 100%;
+  min-width: 0;
 }
 .sb-row {
   display: flex;

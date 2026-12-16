@@ -1,5 +1,5 @@
 import type { MotionExportDto, MotionExportProfile, RantaiApi } from "@rantai/api-client";
-import { Button, Segmented } from "@rantai/ui";
+import { Button, Segmented, SelectMenu } from "@rantai/ui";
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { downloadBlob } from "../../canvasFiles";
 import { CanvasGlyph } from "../../canvasGlyphs";
@@ -153,21 +153,20 @@ function Choose({
         <span className="mx__hint">{hint}</span>
       </div>
       {audioOptions.length > 0 ? (
-        <label className="mx__field">
-          <span className="mx__label">Audio</span>
-          <select
-            className="mx__select"
+        <div className="mx__field">
+          <span className="mx__label" aria-hidden="true">
+            Audio
+          </span>
+          <SelectMenu
+            ariaLabel="Audio bed"
             value={view.audioFileId ?? ""}
-            onChange={(e) => store.setAudio(e.target.value || null)}
-          >
-            <option value="">None</option>
-            {audioOptions.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            options={[
+              { value: "", label: "None" },
+              ...audioOptions.map((a) => ({ value: a.id, label: a.label })),
+            ]}
+            onChange={(value) => store.setAudio(value || null)}
+          />
+        </div>
       ) : null}
       <div className="mx__acts">
         <Button

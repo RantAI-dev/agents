@@ -1,5 +1,5 @@
 import type { ChatAttachmentDto } from "@rantai/api-client";
-import { Icon, Segmented } from "@rantai/ui";
+import { Icon, Segmented, SelectMenu } from "@rantai/ui";
 import { useState } from "react";
 import { CanvasGlyph } from "../../canvasGlyphs";
 import {
@@ -190,23 +190,19 @@ function AssetRefs({
         const name = fileLabel(files, ref);
         const error = errors[`${base}/assetRefs/${r}`];
         return (
-          <label key={ref} className="sb-ref">
-            <span className="sr-only">{`Replace ${name} in shot ${shotNumber}`}</span>
-            <select
-              className="sb-input sb-select"
+          <div key={ref} className="sb-ref">
+            <SelectMenu
+              ariaLabel={`Replace ${name} in shot ${shotNumber}`}
+              className="sb-select"
               value={ref}
-              aria-invalid={Boolean(error)}
-              onChange={(e) => onReplace(ref, e.target.value)}
-            >
-              {files.some((f) => f.id === ref) ? null : <option value={ref}>{name}</option>}
-              {files.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.filename}
-                </option>
-              ))}
-            </select>
+              options={[
+                ...(files.some((f) => f.id === ref) ? [] : [{ value: ref, label: name }]),
+                ...files.map((f) => ({ value: f.id, label: f.filename })),
+              ]}
+              onChange={(value) => onReplace(ref, value)}
+            />
             {error ? <span className="sb-field__err">{error}</span> : null}
-          </label>
+          </div>
         );
       })}
     </div>
@@ -241,23 +237,22 @@ function AudioFields({
       />
       {audio.choice === "licensed" ? (
         <div className="sb-row sb-row--wrap">
-          <label className="sb-field">
-            <span className="sb-field__label">File</span>
-            <select
-              className="sb-input sb-select"
+          <div className="sb-field">
+            <span className="sb-field__label" aria-hidden="true">
+              File
+            </span>
+            <SelectMenu
+              ariaLabel="Audio file"
+              className="sb-select"
               value={audio.fileId ?? ""}
-              aria-invalid={Boolean(errors["/audio/fileId"])}
-              onChange={(e) => set({ fileId: e.target.value || null })}
-            >
-              <option value="">Choose a file of this chat</option>
-              {files.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.filename}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "Choose a file of this chat" },
+                ...files.map((f) => ({ value: f.id, label: f.filename })),
+              ]}
+              onChange={(value) => set({ fileId: value || null })}
+            />
             <FieldError id="sb-err-audio-file" text={errors["/audio/fileId"]} />
-          </label>
+          </div>
           <label className="sb-field">
             <span className="sb-field__label">Track</span>
             <input
