@@ -6,6 +6,8 @@ mod artifacts;
 mod mapping;
 mod proposal_assets;
 mod proposal_generate;
+mod proposal_model;
+mod proposal_reply;
 mod proposal_scope;
 mod proposal_sweep;
 mod proposal_validate;

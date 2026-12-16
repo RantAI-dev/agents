@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use agents_kernel::{ApiError, ErrorCode};
 use agents_motion::schema::{Scene, Shot};
-use agents_motion::{Operation, apply_operations};
+use agents_motion::{Operation, apply_operations, operation_fields};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -41,47 +41,57 @@ fn fail(error_code: &'static str, message: impl Into<String>) -> CandidateError 
     }
 }
 
-fn allowed_fields(name: &str) -> Option<&'static [&'static str]> {
-    match name {
-        "replaceText" => Some(&["op", "sceneId", "layerId", "text"]),
-        "replaceKeys" => Some(&["op", "sceneId", "layerId", "property", "keys"]),
-        "setStyle" => Some(&["op", "sceneId", "layerId", "property", "value"]),
-        "replaceUnitKeys" => Some(&["op", "sceneId", "layerId", "property", "keys"]),
-        "setTextAnimation" => Some(&["op", "sceneId", "layerId", "animate"]),
-        "setMask" => Some(&["op", "sceneId", "layerId", "mask"]),
-        "setTransition" => Some(&["op", "sceneId", "transition"]),
-        "setParent" => Some(&["op", "sceneId", "layerId", "parent"]),
-        "replaceApprovedAsset" => Some(&[
-            "op", "assetId", "fileId", "hash", "mime", "bytes", "width", "height",
-        ]),
-        "setShotDuration" => Some(&["op", "sceneId", "durationFrames"]),
-        _ => None,
-    }
+fn safe_identifier(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        .take(64)
+        .collect()
+}
+
+fn quoted_list(values: &[&str]) -> String {
+    values
+        .iter()
+        .take(8)
+        .map(|value| format!("\"{}\"", safe_identifier(value)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn parse_operation(value: &Value, index: usize) -> Result<Operation, CandidateError> {
     let Some(object) = value.as_object() else {
         return Err(fail(
             "motion_invalid",
-            format!("unknown_operation at /operations/{index}"),
+            format!("unknown_operation \"expected_object\" at /operations/{index}"),
         ));
     };
     let Some(name) = object.get("op").and_then(Value::as_str) else {
         return Err(fail(
             "motion_invalid",
-            format!("unknown_operation at /operations/{index}"),
+            format!("unknown_operation \"missing_op\" at /operations/{index}"),
         ));
     };
-    let Some(fields) = allowed_fields(name) else {
+    let Some(fields) = operation_fields(name) else {
         return Err(fail(
             "motion_invalid",
-            format!("unknown_operation at /operations/{index}"),
+            format!(
+                "unknown_operation \"{}\" at /operations/{index}",
+                safe_identifier(name)
+            ),
         ));
     };
-    if object.keys().any(|key| !fields.contains(&key.as_str())) {
+    let unknown: Vec<&str> = object
+        .keys()
+        .filter(|key| !fields.contains(&key.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
         return Err(fail(
             "motion_invalid",
-            format!("unknown_field at /operations/{index}"),
+            format!(
+                "unknown_field {} at /operations/{index}",
+                quoted_list(&unknown)
+            ),
         ));
     }
     let map: BTreeMap<String, Value> = object
@@ -89,6 +99,15 @@ fn parse_operation(value: &Value, index: usize) -> Result<Operation, CandidateEr
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     Ok(Operation { fields: map })
+}
+
+fn motion_error_diagnostic(err: &agents_motion::MotionError) -> String {
+    match err.detail() {
+        Some(detail) if !detail.is_empty() => {
+            format!("{} \"{}\" at {}", err.code(), detail, err.path())
+        }
+        _ => format!("{} at {}", err.code(), err.path()),
+    }
 }
 
 fn find_shot<'a>(scene: &'a Scene, scene_id: &str) -> Option<&'a Shot> {
@@ -469,12 +488,8 @@ pub fn prepare_candidate(
         require_approval(op.op(), flags)?;
         ops.push(op);
     }
-    let applied = apply_operations(base_scene, &ops, packaged_fonts()).map_err(|err| {
-        fail(
-            "motion_invalid",
-            format!("{} at {}", err.code(), err.path()),
-        )
-    })?;
+    let applied = apply_operations(base_scene, &ops, packaged_fonts())
+        .map_err(|err| fail("motion_invalid", motion_error_diagnostic(&err)))?;
     let mut operations_json = Vec::with_capacity(ops.len());
     let mut affected_scenes = BTreeSet::new();
     let mut affected_layers = BTreeSet::new();
@@ -511,7 +526,10 @@ pub fn prepare_candidate(
         let Some(map) = value.as_object() else {
             return Err(fail(
                 "motion_invalid",
-                format!("unknown_operation at /operations/{}", affected.operation),
+                format!(
+                    "unknown_operation \"expected_object\" at /operations/{}",
+                    affected.operation
+                ),
             ));
         };
         let mut out: Map<String, Value> = map.clone();

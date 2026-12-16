@@ -13,14 +13,14 @@ pub async fn check_in_conn(
     tenant_id: Uuid,
     op_values: &[Value],
 ) -> Result<(), CandidateError> {
-    for op in op_values {
+    for (index, op) in op_values.iter().enumerate() {
         if op.get("op").and_then(Value::as_str) != Some("replaceApprovedAsset") {
             continue;
         }
         let Some(file_id) = op.get("fileId").and_then(Value::as_str) else {
             return Err(CandidateError {
                 error_code: "motion_invalid",
-                diagnostics: vec!["unknown_field at /operations".to_owned()],
+                diagnostics: vec![format!("unknown_field \"fileId\" at /operations/{index}")],
             });
         };
         let available = match Uuid::parse_str(file_id) {

@@ -27,6 +27,7 @@ mod idempotency;
 mod motion_direct;
 mod motion_proposal_dto;
 mod motion_proposal_generate;
+mod motion_proposal_store;
 mod motion_proposals;
 pub mod prism_checks;
 mod prism_comment_motion;

@@ -24,6 +24,7 @@ use super::motion_proposal_dto::{
     MotionProposalDto, MotionProposalOutcomeDto, MotionProposalThreadRef,
 };
 use super::motion_proposal_generate::{RETRY_AFTER_MS, spawn_generation};
+use super::motion_proposal_store::{expire_if_needed, load_proposal, proposal_dto};
 use super::prism_save::content_type_for;
 use super::prism_save_helpers::motion_max_schema;
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
@@ -101,128 +102,6 @@ fn version_model_or_default(state: &AppState, version_model: Option<&str>) -> Op
         let fallback = state.llm_default_model.trim();
         (!fallback.is_empty() && fallback != "local-echo").then(|| fallback.to_owned())
     })
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct ProposalRow {
-    id: Uuid,
-    base_version: i32,
-    state: String,
-    scope: String,
-    allow_duration_change: bool,
-    allow_asset_replacement: bool,
-    allow_reparenting: bool,
-    selected_threads_json: Value,
-    affected_scope_json: Value,
-    operations_json: Value,
-    outcomes_json: Value,
-    candidate_digest: Option<String>,
-    candidate_body: Option<String>,
-    duration_delta_frames: i32,
-    error_code: Option<String>,
-    diagnostics_json: Value,
-    accepted_version: Option<i32>,
-    expires_at: DateTime<Utc>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-}
-
-const PROPOSAL_SELECT: &str = "SELECT id, base_version, state, scope, allow_duration_change, \
-    allow_asset_replacement, allow_reparenting, selected_threads_json, affected_scope_json, \
-    operations_json, outcomes_json, candidate_digest, candidate_body, duration_delta_frames, \
-    error_code, diagnostics_json, accepted_version, expires_at, created_at, updated_at \
-    FROM prism_motion_proposals";
-
-fn proposal_dto(row: ProposalRow) -> Result<MotionProposalDto, ApiError> {
-    let selected: Vec<StoredSelectedThread> =
-        serde_json::from_value(row.selected_threads_json).map_err(|_| internal())?;
-    let threads = selected
-        .into_iter()
-        .map(|thread| MotionProposalThreadRef {
-            root_id: thread.root_id,
-            thread_revision: thread.thread_revision,
-            placement_revision: thread.placement_revision,
-        })
-        .collect();
-    let operations: Vec<Value> =
-        serde_json::from_value(row.operations_json).map_err(|_| internal())?;
-    let outcomes: Vec<MotionProposalOutcomeDto> =
-        serde_json::from_value(row.outcomes_json).map_err(|_| internal())?;
-    let diagnostics: Vec<String> =
-        serde_json::from_value(row.diagnostics_json).map_err(|_| internal())?;
-    let retry_after_ms = matches!(row.state.as_str(), "queued" | "generating" | "validating")
-        .then_some(RETRY_AFTER_MS);
-    Ok(MotionProposalDto {
-        id: row.id,
-        base_version: row.base_version,
-        state: row.state,
-        scope: row.scope,
-        allow_duration_change: row.allow_duration_change,
-        allow_asset_replacement: row.allow_asset_replacement,
-        allow_reparenting: row.allow_reparenting,
-        duration_delta_frames: row.duration_delta_frames,
-        threads,
-        operations,
-        outcomes,
-        affected_scope: row.affected_scope_json,
-        candidate_digest: row.candidate_digest,
-        candidate_body: row.candidate_body,
-        error_code: row.error_code,
-        diagnostics,
-        accepted_version: row.accepted_version,
-        expires_at: format_iso_utc(row.expires_at),
-        created_at: format_iso_utc(row.created_at),
-        updated_at: format_iso_utc(row.updated_at),
-        retry_after_ms,
-    })
-}
-
-async fn load_proposal(
-    conn: &mut sqlx::PgConnection,
-    tenant_id: Uuid,
-    prism_id: Uuid,
-    proposal_id: Uuid,
-) -> Result<Option<ProposalRow>, ApiError> {
-    let sql = format!("{PROPOSAL_SELECT} WHERE tenant_id = $1 AND prism_id = $2 AND id = $3");
-    sqlx::query_as::<_, ProposalRow>(&sql)
-        .bind(tenant_id)
-        .bind(prism_id)
-        .bind(proposal_id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|_| internal())
-}
-
-async fn expire_if_needed(
-    conn: &mut sqlx::PgConnection,
-    tenant_id: Uuid,
-    row: &mut ProposalRow,
-) -> Result<(), ApiError> {
-    if row.expires_at > Utc::now() || row.state == "accepted" || row.state == "discarded" {
-        return Ok(());
-    }
-    if row.state == "expired" {
-        return Ok(());
-    }
-    sqlx::query(
-        "UPDATE prism_motion_proposals \
-         SET state = 'expired', operations_json = '[]'::jsonb, candidate_digest = NULL, \
-             candidate_body = NULL, duration_delta_frames = 0, \
-             diagnostics_json = '[\"Proposal expired.\"]'::jsonb, updated_at = now() \
-         WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant_id)
-    .bind(row.id)
-    .execute(conn)
-    .await
-    .map_err(|_| internal())?;
-    row.state = "expired".to_owned();
-    row.operations_json = json!([]);
-    row.candidate_digest = None;
-    row.candidate_body = None;
-    row.duration_delta_frames = 0;
-    row.diagnostics_json = json!(["Proposal expired."]);
-    Ok(())
 }
 
 #[utoipa::path(

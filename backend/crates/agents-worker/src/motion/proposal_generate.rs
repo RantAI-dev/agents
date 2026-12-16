@@ -4,35 +4,28 @@
 //! `(attempts, claimed_at)` and every terminal write is fenced on that claim, so a stale runner
 //! can never overwrite a newer claim's result (§6, §8).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agents_db::DbPool;
 use agents_db::ai_policy::AiPolicyStore;
 use agents_guard::{CompiledPolicy, Placeholders, pseudonymize_with};
 use agents_kernel::{TenantId, UserId};
-use agents_llm::TokenUsage;
-use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
 use agents_llm::deadlines::StreamDeadlines;
-use agents_llm::provider::{detect_provider_family, is_loopback_base_url};
 use agents_prompts::{PromptId, prompt};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::motion_max_schema;
-use super::proposal_assets::check_approved_assets;
-use super::proposal_scope::{StoredSelectedThread, build_scope_plan};
-use super::proposal_validate::{
-    CandidateError, PreparedCandidate, ProposalFlags, check_operation_shapes, prepare_candidate,
+use super::proposal_model::ModelSession;
+use super::proposal_reply::{
+    ModelOutcome, ReplyValidation, ReplyValidationContext, validate_reply,
 };
-use crate::usage::{SideUsage, UsagePurpose, record_side_usage};
+use super::proposal_scope::{StoredSelectedThread, build_scope_plan};
+use super::proposal_validate::{PreparedCandidate, ProposalFlags};
 
 const GENERATION_SYSTEM_PROMPT: &str = prompt(PromptId::PrismMotionProposal).text;
-const GENERATION_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_MODEL_REPLY_BYTES: usize = 1_048_576;
+const MAX_REPAIR_PASSES: u8 = 1;
 
 /// A running generator's claim is abandoned after this many seconds and may be recovered.
 pub const PROPOSAL_CLAIM_LEASE_SECS: i64 = 180;
@@ -141,22 +134,6 @@ struct WorkRow {
     context_json: Value,
     selected_threads_json: Value,
     model: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ModelReply {
-    #[serde(default)]
-    operations: Vec<Value>,
-    outcomes: Vec<ModelOutcome>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ModelOutcome {
-    root_id: Uuid,
-    result: String,
-    summary: String,
 }
 
 type GenResult<T> = Result<T, &'static str>;
@@ -325,7 +302,6 @@ async fn run_generation(
                 claim,
                 "internal",
                 vec!["The proposal could not be generated.".to_owned()],
-                None,
             )
             .await;
             Ok(ProposalRunOutcome::Failed)
@@ -346,136 +322,46 @@ async fn mark_failed(
     claim: ProposalClaim,
     error_code: &str,
     diagnostics: Vec<String>,
-    outcomes: Option<&[Value]>,
 ) {
     let Ok(mut tx) = pool.begin_tenant(tenant, Some(user)).await else {
         return;
     };
-    let outcomes_json = outcomes.map_or_else(Vec::new, ToOwned::to_owned);
-    let _ = sqlx::query(
+    let updated = sqlx::query(
         "UPDATE prism_motion_proposals \
          SET state = 'failed', error_code = $4, diagnostics_json = $5, \
-             operations_json = '[]'::jsonb, candidate_digest = NULL, candidate_body = NULL, \
-             duration_delta_frames = 0, \
-             outcomes_json = CASE WHEN $6 THEN $7 ELSE outcomes_json END, \
+             operations_json = '[]'::jsonb, outcomes_json = '[]'::jsonb, \
+             candidate_digest = NULL, candidate_body = NULL, duration_delta_frames = 0, \
              updated_at = now() \
          WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
            AND state IN ('generating', 'validating') \
-           AND attempts = $8 AND claimed_at = $9",
+           AND attempts = $6 AND claimed_at = $7",
     )
     .bind(tenant.as_uuid())
     .bind(prism_id)
     .bind(proposal_id)
     .bind(error_code)
     .bind(json!(&diagnostics))
-    .bind(outcomes.is_some())
-    .bind(json!(&outcomes_json))
     .bind(claim.attempts)
     .bind(claim.claimed_at)
     .execute(tx.conn())
     .await;
-    let _ = tx.commit().await;
-}
-
-async fn record_usage(
-    pool: &DbPool,
-    tenant: TenantId,
-    user: UserId,
-    provider_family: &str,
-    model: &str,
-    usage: TokenUsage,
-) {
-    let Ok(mut tx) = pool.begin_tenant(tenant, Some(user)).await else {
+    let Ok(updated) = updated else {
         return;
     };
-    let side = SideUsage {
-        agent_id: None,
-        is_incognito: false,
-        provider_family,
-        catalog_model: model,
-        purpose: UsagePurpose::PrismMotionProposal,
-        cost_micro_usd: 0,
-    };
-    if record_side_usage(&mut tx, side, usage).await.is_err() || tx.commit().await.is_err() {
-        tracing::warn!("motion proposal usage not recorded");
+    if updated.rows_affected() == 0 {
+        let _ = tx.rollback().await;
+        return;
     }
-}
-
-fn extract_json_object(reply: &str) -> Option<String> {
-    let unwrapped = agents_sandbox::artifact_tags::unwrap_fence(reply.trim());
-    let trimmed = unwrapped.trim();
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    trimmed.get(start..=end).map(ToOwned::to_owned)
-}
-
-fn restore_value(value: &mut Value, placeholders: &Placeholders) {
-    match value {
-        Value::String(text) => {
-            *text = placeholders.restore(text);
-        }
-        Value::Array(items) => {
-            for item in items {
-                restore_value(item, placeholders);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values_mut() {
-                restore_value(item, placeholders);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn validate_outcomes(
-    outcomes: Vec<ModelOutcome>,
-    selected: &[StoredSelectedThread],
-) -> Result<Vec<ModelOutcome>, CandidateError> {
-    let selected_ids: BTreeMap<Uuid, ()> =
-        selected.iter().map(|thread| (thread.root_id, ())).collect();
-    let mut by_root: BTreeMap<Uuid, ModelOutcome> = BTreeMap::new();
-    for mut outcome in outcomes {
-        if !selected_ids.contains_key(&outcome.root_id) {
-            return Err(CandidateError {
-                error_code: "motion_invalid",
-                diagnostics: vec![
-                    "The model returned an outcome for an unselected thread.".to_owned(),
-                ],
-            });
-        }
-        if !matches!(
-            outcome.result.as_str(),
-            "addressed" | "clarify" | "conflict" | "unsupported"
-        ) {
-            return Err(CandidateError {
-                error_code: "motion_invalid",
-                diagnostics: vec!["The model returned an unknown thread disposition.".to_owned()],
-            });
-        }
-        outcome.summary = outcome.summary.trim().chars().take(1000).collect();
-        if by_root.insert(outcome.root_id, outcome).is_some() {
-            return Err(CandidateError {
-                error_code: "motion_invalid",
-                diagnostics: vec!["The model returned duplicate outcomes for a thread.".to_owned()],
-            });
-        }
-    }
-    if by_root.len() != selected.len() {
-        return Err(CandidateError {
-            error_code: "motion_invalid",
-            diagnostics: vec![
-                "The model did not return an outcome for every selected thread.".to_owned(),
-            ],
-        });
-    }
-    Ok(selected
-        .iter()
-        .filter_map(|thread| by_root.remove(&thread.root_id))
-        .collect())
+    let _ = sqlx::query(
+        "UPDATE prism_motion_proposal_roots SET outcome = NULL, updated_at = now() \
+         WHERE tenant_id = $1 AND prism_id = $2 AND proposal_id = $3",
+    )
+    .bind(tenant.as_uuid())
+    .bind(prism_id)
+    .bind(proposal_id)
+    .execute(tx.conn())
+    .await;
+    let _ = tx.commit().await;
 }
 
 #[allow(
@@ -615,19 +501,6 @@ async fn finish_needs_input(
     Ok(true)
 }
 
-fn outcome_values(outcomes: &[ModelOutcome]) -> Vec<Value> {
-    outcomes
-        .iter()
-        .map(|outcome| {
-            json!({
-                "rootId": outcome.root_id,
-                "result": outcome.result,
-                "summary": outcome.summary,
-            })
-        })
-        .collect()
-}
-
 #[allow(
     clippy::too_many_arguments,
     reason = "fenced write needs the proposal identity, claim fence and outcome payload"
@@ -641,7 +514,6 @@ async fn fail_generation(
     claim: ProposalClaim,
     code: &str,
     diagnostic: &str,
-    outcomes: Option<&[Value]>,
 ) -> ProposalRunOutcome {
     mark_failed(
         pool,
@@ -652,7 +524,6 @@ async fn fail_generation(
         claim,
         code,
         vec![diagnostic.to_owned()],
-        outcomes,
     )
     .await;
     ProposalRunOutcome::Failed
@@ -702,7 +573,6 @@ async fn generate_claimed(
             claim,
             "not_found",
             "The base version is no longer available.",
-            None,
         )
         .await);
     };
@@ -716,7 +586,6 @@ async fn generate_claimed(
             claim,
             "internal",
             "The workspace privacy policy could not be loaded.",
-            None,
         )
         .await);
     };
@@ -731,7 +600,15 @@ async fn generate_claimed(
     )
     .map_err(|_| "internal")?;
     let plan = build_scope_plan(&base_scene, &selected, &work.scope).map_err(|_| "internal")?;
-    let context_text = serde_json::to_string(&work.context_json).map_err(|_| "internal")?;
+    let mut context_value = work.context_json.clone();
+    if let Some(map) = context_value.as_object_mut() {
+        map.insert(
+            "operationSchema".to_owned(),
+            agents_motion::operation_schema().clone(),
+        );
+        map.insert("workedExample".to_owned(), agents_motion::worked_example());
+    }
+    let context_text = serde_json::to_string(&context_value).map_err(|_| "internal")?;
     let user_prompt = format!(
         "Plan scoped Motion edits from the selected review threads.\n\n<proposal_context>\n{context_text}\n</proposal_context>"
     );
@@ -748,224 +625,115 @@ async fn generate_claimed(
             claim,
             "unavailable",
             "No model is configured for this workspace.",
-            None,
         )
         .await);
     };
-    let provider_family = detect_provider_family(base_url);
-    let mut builder = LlmClient::builder().deadlines(llm.deadlines);
-    if is_loopback_base_url(base_url) {
-        builder = builder.allow_loopback_for_tests();
-    }
-    let client = builder.build();
-    let mut request = LlmRequest::new(
-        provider_family,
-        &model,
-        base_url,
-        llm.api_key.as_deref().unwrap_or(""),
-    );
-    request
-        .messages
-        .push(json!({"role": "system", "content": GENERATION_SYSTEM_PROMPT}));
-    request
-        .messages
-        .push(json!({"role": "user", "content": masked_prompt}));
-    let mut stream = client.stream(request, Cancel::never());
-    let mut text = String::new();
-    let mut usage: Option<TokenUsage> = None;
-    let whole = tokio::time::timeout(GENERATION_TIMEOUT, async {
-        while let Some(delta) = stream.next_delta().await {
-            match delta {
-                Ok(LlmDelta::Text(part)) => {
-                    if text.len().saturating_add(part.len()) > MAX_MODEL_REPLY_BYTES {
-                        return false;
-                    }
-                    text.push_str(&part);
-                }
-                Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
-                Ok(LlmDelta::Done) => return true,
-                Ok(LlmDelta::ToolCallDelta(_)) => {}
-                Err(_) => return false,
-            }
-        }
-        false
-    })
-    .await
-    .unwrap_or(false);
-    drop(stream);
-    if let Some(usage) = usage {
-        record_usage(pool, tenant, user, provider_family, &model, usage).await;
-    }
-    if !whole {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "unavailable",
-            "The model reply was interrupted.",
-            None,
-        )
-        .await);
-    }
-    let Some(raw_json) = extract_json_object(&text) else {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "motion_invalid",
-            "The model did not return a JSON proposal.",
-            None,
-        )
-        .await);
-    };
-    let mut reply_value: Value = match serde_json::from_str(&raw_json) {
-        Ok(value) => value,
-        Err(_) => {
-            return Ok(fail_generation(
-                pool,
-                tenant,
-                user,
-                prism_id,
-                proposal_id,
-                claim,
-                "motion_invalid",
-                "The model did not return a valid JSON proposal.",
-                None,
-            )
-            .await);
-        }
-    };
-    restore_value(&mut reply_value, &placeholders);
-    let reply: ModelReply = match serde_json::from_value(reply_value) {
-        Ok(reply) => reply,
-        Err(_) => {
-            return Ok(fail_generation(
-                pool,
-                tenant,
-                user,
-                prism_id,
-                proposal_id,
-                claim,
-                "motion_invalid",
-                "The model reply did not match the proposal schema.",
-                None,
-            )
-            .await);
-        }
-    };
-    let outcomes = match validate_outcomes(reply.outcomes, &selected) {
-        Ok(outcomes) => outcomes,
-        Err(error) => {
-            return Ok(fail_generation(
-                pool,
-                tenant,
-                user,
-                prism_id,
-                proposal_id,
-                claim,
-                error.error_code,
-                error
-                    .diagnostics
-                    .first()
-                    .map_or("The model reply could not be validated.", String::as_str),
-                None,
-            )
-            .await);
-        }
-    };
-    if outcomes.iter().any(|outcome| outcome.result == "conflict") {
-        let finished =
-            finish_needs_input(pool, tenant, user, prism_id, proposal_id, claim, &outcomes).await?;
-        return Ok(if finished {
-            ProposalRunOutcome::NeedsInput
-        } else {
-            ProposalRunOutcome::Superseded
-        });
-    }
+    let session = ModelSession::new(llm, base_url, &model);
+    let mut messages = vec![
+        json!({"role": "system", "content": GENERATION_SYSTEM_PROMPT}),
+        json!({"role": "user", "content": masked_prompt}),
+    ];
     let flags = ProposalFlags {
         allow_duration_change: work.allow_duration_change,
         allow_asset_replacement: work.allow_asset_replacement,
         allow_reparenting: work.allow_reparenting,
     };
-    if let Err(error) = check_operation_shapes(&reply.operations, flags) {
-        mark_failed(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            error.error_code,
-            error.diagnostics,
-            Some(&outcome_values(&outcomes)),
-        )
-        .await;
-        return Ok(ProposalRunOutcome::Failed);
-    }
-    if let Err(error) = check_approved_assets(pool, tenant, user, &reply.operations).await {
-        mark_failed(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            error.error_code,
-            error.diagnostics,
-            Some(&outcome_values(&outcomes)),
-        )
-        .await;
-        return Ok(ProposalRunOutcome::Failed);
-    }
-    let outcome_json = outcome_values(&outcomes);
-    match prepare_candidate(
-        &base_scene,
-        &reply.operations,
-        &plan,
-        flags,
-        prism_id,
-        work.base_version,
-        &source_sha256,
-        &selected,
-    ) {
-        Ok(candidate) => {
-            let finished = finish_ready(
+    let mut repair_passes: u8 = 0;
+    loop {
+        let Some(text) = session.reply(pool, tenant, user, messages.clone()).await else {
+            return Ok(fail_generation(
                 pool,
                 tenant,
                 user,
                 prism_id,
                 proposal_id,
                 claim,
-                &candidate,
-                &outcomes,
+                "unavailable",
+                "The model reply was interrupted.",
             )
-            .await?;
-            Ok(if finished {
-                ProposalRunOutcome::Ready
-            } else {
-                ProposalRunOutcome::Superseded
-            })
-        }
-        Err(error) => {
-            mark_failed(
-                pool,
-                tenant,
-                user,
-                prism_id,
-                proposal_id,
-                claim,
-                error.error_code,
-                error.diagnostics,
-                Some(&outcome_json),
-            )
-            .await;
-            Ok(ProposalRunOutcome::Failed)
+            .await);
+        };
+        let context = ReplyValidationContext {
+            placeholders: &placeholders,
+            selected: &selected,
+            base_scene: &base_scene,
+            plan: &plan,
+            flags,
+            pool,
+            tenant,
+            user,
+            prism_id,
+            base_version: work.base_version,
+            source_sha256: &source_sha256,
+        };
+        match validate_reply(&text, &context).await {
+            Ok(ReplyValidation::Ready {
+                candidate,
+                outcomes,
+            }) => {
+                let finished = finish_ready(
+                    pool,
+                    tenant,
+                    user,
+                    prism_id,
+                    proposal_id,
+                    claim,
+                    &candidate,
+                    &outcomes,
+                )
+                .await?;
+                return Ok(if finished {
+                    ProposalRunOutcome::Ready
+                } else {
+                    ProposalRunOutcome::Superseded
+                });
+            }
+            Ok(ReplyValidation::NeedsInput { outcomes }) => {
+                let finished =
+                    finish_needs_input(pool, tenant, user, prism_id, proposal_id, claim, &outcomes)
+                        .await?;
+                return Ok(if finished {
+                    ProposalRunOutcome::NeedsInput
+                } else {
+                    ProposalRunOutcome::Superseded
+                });
+            }
+            Err(error) if error.error_code != "internal" && repair_passes < MAX_REPAIR_PASSES => {
+                repair_passes += 1;
+                messages.push(json!({"role": "assistant", "content": text}));
+                messages.push(json!({
+                    "role": "user",
+                    "content": repair_prompt(&error.diagnostics)
+                }));
+            }
+            Err(error) => {
+                mark_failed(
+                    pool,
+                    tenant,
+                    user,
+                    prism_id,
+                    proposal_id,
+                    claim,
+                    error.error_code,
+                    error.diagnostics,
+                )
+                .await;
+                return Ok(ProposalRunOutcome::Failed);
+            }
         }
     }
+}
+
+fn repair_prompt(diagnostics: &[String]) -> String {
+    let mut out = String::from("Your previous reply failed validation with these diagnostics:\n");
+    for diagnostic in diagnostics.iter().take(8) {
+        let clipped: String = diagnostic.chars().take(500).collect();
+        out.push_str("- ");
+        out.push_str(&clipped);
+        out.push('\n');
+    }
+    out.push_str(
+        "Return only one corrected JSON object with the exact reply shape. Fix every named field, type or value using the operationSchema and workedExample in the proposal context. Keep the valid parts unchanged and return exactly one outcome for every selected rootId.",
+    );
+    out
 }

@@ -348,3 +348,128 @@ fn invalid_operations_report_their_codes() {
         expect_error(&base, &fonts, op, code);
     }
 }
+
+#[test]
+fn operation_schema_and_worked_example_are_exact_and_apply() {
+    let schema = agents_motion::operation_schema();
+    let operations = schema
+        .get("operations")
+        .and_then(Value::as_object)
+        .expect("schema has operations");
+    let expected = [
+        "replaceText",
+        "replaceKeys",
+        "setStyle",
+        "replaceUnitKeys",
+        "setTextAnimation",
+        "setMask",
+        "setTransition",
+        "setParent",
+        "replaceApprovedAsset",
+        "setShotDuration",
+    ];
+    assert_eq!(operations.len(), expected.len());
+    for name in expected {
+        let fields = operations
+            .get(name)
+            .and_then(|op| op.get("fields"))
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("schema missing fields for {name}"));
+        let mut documented: Vec<&str> = fields.keys().map(String::as_str).collect();
+        documented.sort_unstable();
+        let mut allowed = agents_motion::operation_fields(name).expect("operation fields");
+        allowed.sort_unstable();
+        assert_eq!(
+            documented, allowed,
+            "schema/validator fields drifted for {name}"
+        );
+        assert_eq!(
+            fields
+                .get("op")
+                .and_then(|field| field.get("const"))
+                .and_then(Value::as_str),
+            Some(name),
+            "op const for {name}"
+        );
+        assert_eq!(
+            fields
+                .get("op")
+                .and_then(|field| field.get("required"))
+                .and_then(Value::as_bool),
+            Some(true),
+            "op required for {name}"
+        );
+    }
+    let fonts = Fonts::packaged();
+    let base_value = json!({
+        "schema": 1, "width": 1920, "height": 1080, "fps": 30,
+        "durationFrames": 90, "background": "#ffd382", "seed": 819, "assets": [],
+        "scenes": [{
+            "id": "reveal", "name": "Reveal", "startFrame": 0, "durationFrames": 90,
+            "layers": [{
+                "id": "hr_card", "type": "shape", "name": "HR card", "z": 1,
+                "inFrame": 0, "outFrameExclusive": 90, "box": [100, 100, 400, 200],
+                "shape": "rect", "fill": "#ff8a00",
+                "keys": {"translateY": [
+                    {"frame": 0, "value": 40, "ease": "outCubic"},
+                    {"frame": 18, "value": 0, "ease": "hold"}
+                ]}
+            }]
+        }]
+    });
+    let base = validate_scene(
+        base_value.to_string().as_bytes(),
+        ValidateOptions { max_schema: 2 },
+    )
+    .expect("base scene valid");
+    let example = agents_motion::worked_example();
+    let reply = example.get("reply").expect("worked example reply");
+    let ops = reply
+        .get("operations")
+        .cloned()
+        .expect("worked example operations");
+    let applied = apply(&fonts, &base, ops).expect("worked example applies through engine");
+    validate_ok(&applied.scene);
+    let keys = applied.scene.scenes[0]
+        .layers
+        .iter()
+        .find(|layer| layer.id == "hr_card")
+        .and_then(|layer| layer.keys.as_ref())
+        .and_then(|keys| keys.translate_y.as_ref())
+        .expect("worked example replaced translateY keys");
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].frame, 0);
+    assert_eq!(keys[1].frame, 36);
+    assert_eq!(keys[1].value, 0.0);
+    let outcomes = reply
+        .get("outcomes")
+        .and_then(Value::as_array)
+        .expect("worked example outcomes");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].get("result").and_then(Value::as_str),
+        Some("addressed")
+    );
+}
+
+#[test]
+fn invalid_operation_errors_name_the_field_or_property() {
+    let fonts = Fonts::packaged();
+    let base = kitchen_sink();
+    let err = apply(
+        &fonts,
+        &base,
+        json!({"op": "replaceKeys", "sceneId": "intro", "layerId": "card", "keys": []}),
+    )
+    .expect_err("missing property must fail");
+    assert_eq!(err.code(), "unknown_field");
+    assert_eq!(err.detail(), Some("property"));
+    let err = apply(
+        &fonts,
+        &base,
+        json!({"op": "replaceKeys", "sceneId": "intro", "layerId": "card", "property": "skewX", "keys": []}),
+    )
+    .expect_err("unknown property must fail");
+    assert_eq!(err.code(), "unknown_property");
+    assert_eq!(err.detail(), Some("skewX"));
+}
