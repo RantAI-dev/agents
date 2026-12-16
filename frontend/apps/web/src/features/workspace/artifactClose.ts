@@ -1,10 +1,16 @@
 // Closing-tag recognition inside an artifact body, by language. Mirrors `artifact_tags/close.rs`
 // on the server; both run `tests/fixtures/artifact-tags.json`.
 
+import { type Close, type Skip, type Span, closeInHtml } from "./artifactCloseHtml";
+export type { Close };
+import {
+  type CommentLang,
+  isWordApostrophe,
+  skipWsAndCommentsFwd,
+  startsJsLine,
+} from "./artifactCloseLex";
+
 type Scan = "js" | "jsx" | "python" | "json" | "html" | "code" | "heuristic";
-type Span = readonly [start: number, end: number];
-type Skip = { next: number; closed: boolean };
-export type Close = { start: number; end: number };
 
 const OPEN_NAME = "<rantai-artifact";
 const CLOSE_NAME = "</rantai-artifact";
@@ -45,37 +51,94 @@ function openAt(content: string, at: number): boolean {
   return next !== undefined && " \t\n\r\f>".includes(next);
 }
 
-function hasLaterCloseBeforeOpen(content: string, afterPos: number): boolean {
+function hasLaterCloseBeforeOpen(content: string, afterPos: number, lang: CommentLang): boolean {
   let i = afterPos;
   const scratch: Span[] = [];
+  let lineIsJs = false;
+  let atLineStart = false;
+  let prevFloorLhs = false;
   while (i < content.length) {
     if (closeAt(content, i) >= 0) return true;
     if (openAt(content, i)) return false;
     const c = content[i] ?? "";
-    if ((c === "/" && content[i + 1] === "/") || (c === "#" && !isJsPrivateIdent(content, i))) {
-      i += c === "/" ? 2 : 1;
+    if (c === "\n") {
+      lineIsJs = prevFloorLhs = false;
+      atLineStart = true;
+      i++;
+      continue;
+    }
+    if (c === " " || c === "\t") {
+      i++;
+      continue;
+    }
+    const wasLineStart = atLineStart;
+    const wasFloorLhs = prevFloorLhs;
+    atLineStart = prevFloorLhs = false;
+
+    let isSlashComment = false;
+    let isCodeFloorDiv = false;
+    if (c === "/" && content[i + 1] === "/") {
+      if (lang === "js") isSlashComment = true;
+      else if (lang === "code") {
+        FLOOR_DIV_RHS.lastIndex = i + 2;
+        if (!lineIsJs && wasFloorLhs && FLOOR_DIV_RHS.test(content)) isCodeFloorDiv = true;
+        else isSlashComment = true;
+      }
+    }
+    const isHashComment =
+      c === "#" && (lang === "python" || (lang === "code" && !isJsPrivateIdent(content, i)));
+
+    if (isSlashComment || isHashComment) {
+      i += isSlashComment ? 2 : 1;
       while (i < content.length && content[i] !== "\n") {
         if (closeAt(content, i) >= 0) return true;
         if (openAt(content, i)) return false;
         i++;
       }
-    } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
+    } else if (isCodeFloorDiv) {
+      i += 2;
+    } else if (c === "'" && isWordApostrophe(content, i, lang)) {
+      i++;
+    } else if (
+      lang !== "js" &&
+      (c === '"' || c === "'") &&
+      content[i + 1] === c &&
+      content[i + 2] === c
+    ) {
       const s = skipTripleQuoted(content, i, c);
       i = s.closed ? s.next : i + 1;
+    } else if (lang === "python" && (c === '"' || c === "'")) {
+      const s = skipLineString(content, i, c);
+      i = s.closed ? s.next : i + 1;
     } else {
-      const t = skipJsToken(content, i, scratch);
-      i = t?.closed ? t.next : i + 1;
+      const t = lang !== "python" ? skipJsToken(content, i, scratch) : null;
+      if (t) {
+        i = t.closed ? t.next : i + 1;
+      } else {
+        if (lang === "code") {
+          if (wasLineStart && startsJsLine(content, i)) lineIsJs = true;
+          JS_OP_RE.lastIndex = i;
+          const op = JS_OP_RE.exec(content);
+          if (op) {
+            lineIsJs = true;
+            i += op[0].length;
+            continue;
+          }
+          prevFloorLhs = FLOOR_DIV_LHS.test(c);
+        }
+        i++;
+      }
     }
   }
   return false;
 }
 
-function scanLineComment(content: string, from: number): Close | number {
+function scanLineComment(content: string, from: number, lang: CommentLang): Close | number {
   let k = from;
   while (k < content.length && content[k] !== "\n") {
     const end = closeAt(content, k);
     if (end >= 0) {
-      if (!hasLaterCloseBeforeOpen(content, end)) return { start: k, end };
+      if (!hasLaterCloseBeforeOpen(content, end, lang)) return { start: k, end };
       k = end;
       continue;
     }
@@ -84,19 +147,6 @@ function scanLineComment(content: string, from: number): Close | number {
   return k;
 }
 
-function skipWsAndCommentsFwd(content: string, from: number): number {
-  let k = from;
-  for (;;) {
-    while (content[k] === " " || content[k] === "\t") k++;
-    if (content[k] !== "/" || content[k + 1] !== "*") return k;
-    const stop = content.indexOf("*/", k + 2);
-    if (stop < 0) return k;
-    k = stop + 2;
-  }
-}
-
-const JS_LINE_START_RE =
-  /(?:const|let|var|function|export|interface)[ \t]+[A-Za-z_${[]|switch[ \t]*\(|throw[ \t]+[A-Za-z0-9_${(["'`!~+-]|type[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=/y;
 const JS_OP_RE = /=>|[=!]==/y;
 const FLOOR_DIV_LHS = /[A-Za-z0-9_)\]]/;
 const FLOOR_DIV_RHS = /[ \t]*[A-Za-z0-9_(\-+~=]/y;
@@ -284,7 +334,7 @@ function closeInJs(
     if (!top || top.kind === "expr") {
       const expr = top?.kind === "expr" ? top : rootExpr;
       if (c === "/" && content[i + 1] === "/") {
-        const res = scanLineComment(content, i + 2);
+        const res = scanLineComment(content, i + 2, "js");
         if (typeof res !== "number") return res;
         i = res;
       } else {
@@ -338,7 +388,7 @@ function closeInJs(
         stack[stack.length - 1] = { kind: "text" };
         i++;
       } else if (c === "/" && content[i + 1] === "/") {
-        const res = scanLineComment(content, i + 2);
+        const res = scanLineComment(content, i + 2, "js");
         if (typeof res !== "number") return res;
         i = res;
       } else if (c === "/" && content[i + 1] === "*") {
@@ -387,7 +437,7 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
     if (c === "#") {
       if (isJsPrivateIdent(content, i)) i++;
       else {
-        const res = scanLineComment(content, i + 1);
+        const res = scanLineComment(content, i + 1, "code");
         if (typeof res !== "number") return res;
         i = res;
       }
@@ -395,7 +445,7 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
       FLOOR_DIV_RHS.lastIndex = i + 2;
       if (!lineIsJs && wasFloorLhs && FLOOR_DIV_RHS.test(content)) i += 2;
       else {
-        const res = scanLineComment(content, i + 2);
+        const res = scanLineComment(content, i + 2, "code");
         if (typeof res !== "number") return res;
         i = res;
       }
@@ -409,10 +459,7 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
         if (token.closed) protectedSpans.push([i, token.next]);
         i = token.next;
       } else {
-        if (wasLineStart) {
-          JS_LINE_START_RE.lastIndex = i;
-          if (JS_LINE_START_RE.test(content)) lineIsJs = true;
-        }
+        if (wasLineStart && startsJsLine(content, i)) lineIsJs = true;
         JS_OP_RE.lastIndex = i;
         const op = JS_OP_RE.exec(content);
         if (op) {
@@ -435,7 +482,7 @@ function closeInPython(content: string, from: number, protectedSpans: Span[]): C
     if (end >= 0) return { start: i, end };
     const c = content[i] ?? "";
     if (c === "#") {
-      const res = scanLineComment(content, i + 1);
+      const res = scanLineComment(content, i + 1, "python");
       if (typeof res !== "number") return res;
       protectedSpans.push([i, res]);
       i = res;
@@ -461,99 +508,6 @@ function closeInJson(content: string, from: number, protectedSpans: Span[]): Clo
       if (str.closed) protectedSpans.push([i, str.next]);
       i = str.next;
     } else i++;
-  }
-  return null;
-}
-
-function isScriptOpen(content: string, at: number): boolean {
-  const next = content[at + 7];
-  return (
-    content.slice(at, at + 7).toLowerCase() === "<script" &&
-    next !== undefined &&
-    " \t\n\r\f>/".includes(next)
-  );
-}
-
-function scriptCloseAt(content: string, at: number): number {
-  if (content.slice(at, at + 8).toLowerCase() !== "</script") return -1;
-  let k = at + 8;
-  while (" \t\n\r\f".includes(content[k] ?? "x")) k++;
-  return content[k] === ">" ? k + 1 : -1;
-}
-
-function skipScriptBody(content: string, from: number, protectedSpans: Span[]): number {
-  let i = from;
-  while (i < content.length) {
-    const end = scriptCloseAt(content, i);
-    if (end >= 0) {
-      protectedSpans.push([from, end]);
-      return end;
-    }
-    if (content[i] === "/" && content[i + 1] === "/") {
-      // Inside `<script>`, `</script>` ends the element even inside a `//` line comment.
-      const start = i;
-      i += 2;
-      while (i < content.length && content[i] !== "\n") {
-        const scriptEnd = scriptCloseAt(content, i);
-        if (scriptEnd >= 0) {
-          protectedSpans.push([from, scriptEnd]);
-          return scriptEnd;
-        }
-        i++;
-      }
-      protectedSpans.push([start, i]);
-      continue;
-    }
-    const token = skipJsToken(content, i, protectedSpans);
-    if (token) {
-      if (token.closed) protectedSpans.push([i, token.next]);
-      i = token.next;
-    } else i++;
-  }
-  return content.length;
-}
-
-function closeInHtml(content: string, from: number, protectedSpans: Span[]): Close | null {
-  let i = from;
-  let inTag = false;
-  let openingScript = false;
-  let prevTagChar = "";
-  while (i < content.length) {
-    const c = content[i] ?? "";
-    if (inTag) {
-      if (c === '"' || c === "'") {
-        const stop = content.indexOf(c, i + 1);
-        if (stop < 0) return null;
-        protectedSpans.push([i, stop + 1]);
-        prevTagChar = c;
-        i = stop + 1;
-      } else if (c === ">") {
-        inTag = false;
-        const enterScript = openingScript && prevTagChar !== "/";
-        openingScript = false;
-        prevTagChar = "";
-        i++;
-        if (enterScript) i = skipScriptBody(content, i, protectedSpans);
-      } else {
-        if (!" \t\n\r\f".includes(c)) prevTagChar = c;
-        i++;
-      }
-      continue;
-    }
-    if (content.startsWith("<!--", i)) {
-      const stop = content.indexOf("-->", i + 4);
-      if (stop >= 0) protectedSpans.push([i, stop + 3]);
-      i = stop < 0 ? content.length : stop + 3;
-      continue;
-    }
-    const end = closeAt(content, i);
-    if (end >= 0) return { start: i, end };
-    if (c === "<" && /[A-Za-z/!?]/.test(content[i + 1] ?? "")) {
-      inTag = true;
-      openingScript = isScriptOpen(content, i);
-      prevTagChar = "<";
-    }
-    i++;
   }
   return null;
 }
@@ -592,7 +546,7 @@ export function findClose(content: string, attrs: string, from: number): Close |
         : scan === "json"
           ? closeInJson(content, from, p)
           : scan === "html"
-            ? closeInHtml(content, from, p)
+            ? closeInHtml(content, from, p, closeAt, skipJsToken)
             : scan === "code"
               ? closeInCode(content, from, p)
               : null;

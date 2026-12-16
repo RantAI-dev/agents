@@ -867,7 +867,7 @@
           "kind": "code",
           "title": "Code",
           "body": "throw new Error(\"oops\") // don't lose me",
-          "language": "python",
+          "language": "javascript",
           "unnamed": true
         }
       ]
@@ -897,6 +897,156 @@
           "title": "React App",
           "body": "const props = {...<p>It's fine</p>.props}",
           "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "python floor division in lookahead keeps a quoted artifact opener inside the string",
+      "content": "<rantai-artifact kind=\"python\"># literal: </rantai-artifact>\nx = 10 // 2; s = \"<rantai-artifact kind=svg><svg/></rantai-artifact>\"\nprint(s)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# literal: </rantai-artifact>\nx = 10 // 2; s = \"<rantai-artifact kind=svg><svg/></rantai-artifact>\"\nprint(s)",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "apostrophe in prose between same-line artifacts does not merge them",
+      "content": "<rantai-artifact kind=\"js\">// done</rantai-artifact> Here's <rantai-artifact kind='svg'><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// done",
+          "language": "javascript",
+          "unnamed": true
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "python augmented assignment to throw stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">throw = 0\nthrow += 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "throw = 0\nthrow += 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "python subtract-assignment to throw stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">throw = 0\nthrow -= 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "throw = 0\nthrow -= 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JS unary throw closes before prose",
+      "content": "<rantai-artifact kind=\"code\">throw -1 // don't</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "throw -1 // don't",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JS declaration with a block comment before the name closes cleanly",
+      "content": "<rantai-artifact kind=\"code\">const /* note */ a = 1 // don't</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const /* note */ a = 1 // don't",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JS declaration with a non-ASCII name closes cleanly",
+      "content": "<rantai-artifact kind=\"code\">const π = 1 // don't</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const π = 1 // don't",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JS throw with a block comment closes cleanly",
+      "content": "<rantai-artifact kind=\"code\">throw /* note */ err // don't</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "throw /* note */ err // don't",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "python variable named var without print is inferred as python",
+      "content": "<rantai-artifact kind=\"code\">var = 10 // 2</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "var = 10 // 2",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "python variable named type without print is inferred as python",
+      "content": "<rantai-artifact kind=\"code\">type = 10 // 2</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "type = 10 // 2",
+          "language": "python",
           "unnamed": true
         }
       ]

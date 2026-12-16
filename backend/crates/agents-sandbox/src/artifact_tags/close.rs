@@ -2,6 +2,11 @@
 
 #[path = "close_html.rs"]
 mod close_html;
+#[path = "close_lex.rs"]
+mod close_lex;
+
+use close_lex::{CommentLang, is_word_apostrophe};
+pub(super) use close_lex::{starts_js_line, starts_ts_decl};
 
 use super::{
     CLOSE, NAME, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
@@ -95,12 +100,15 @@ fn open_at(bytes: &[u8], at: usize) -> bool {
 }
 
 /// Returns true when another closing tag appears after `after_pos` before any next opening tag,
-/// ignoring quoted strings, block comments, and apostrophes inside line comments.
-fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
+/// respecting language-specific comments, quoted strings, and word-internal apostrophes.
+fn has_later_close_before_open(content: &str, after_pos: usize, lang: CommentLang) -> bool {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = after_pos;
     let mut scratch = Vec::new();
+    let mut line_is_js = false;
+    let mut at_line_start = false;
+    let mut prev_is_floor_lhs = false;
     while i < len {
         if close_at(content, i).is_some() {
             return true;
@@ -109,10 +117,40 @@ fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
             return false;
         }
         let b = bytes.get(i).copied().unwrap_or(0);
-        if (b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/'))
-            || (b == b'#' && !is_js_private_ident(bytes, i))
-        {
-            i = i.saturating_add(if b == b'/' { 2 } else { 1 });
+        if b == b'\n' {
+            line_is_js = false;
+            at_line_start = true;
+            prev_is_floor_lhs = false;
+            i += 1;
+            continue;
+        }
+        if matches!(b, b' ' | b'\t') {
+            i += 1;
+            continue;
+        }
+        let was_line_start = at_line_start;
+        let was_floor_lhs = prev_is_floor_lhs;
+        at_line_start = false;
+        prev_is_floor_lhs = false;
+
+        let is_slash_comment = b == b'/'
+            && byte_at(bytes, i.saturating_add(1)) == Some(b'/')
+            && match lang {
+                CommentLang::Js => true,
+                CommentLang::Python => false,
+                CommentLang::Code => {
+                    !(!line_is_js && was_floor_lhs && has_floor_div_rhs(bytes, i.saturating_add(2)))
+                }
+            };
+        let is_hash_comment = b == b'#'
+            && match lang {
+                CommentLang::Js => false,
+                CommentLang::Python => true,
+                CommentLang::Code => !is_js_private_ident(bytes, i),
+            };
+
+        if is_slash_comment || is_hash_comment {
+            i = i.saturating_add(if is_slash_comment { 2 } else { 1 });
             while i < len && byte_at(bytes, i) != Some(b'\n') {
                 if close_at(content, i).is_some() {
                     return true;
@@ -122,15 +160,47 @@ fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
                 }
                 i += 1;
             }
-        } else if (b == b'"' || b == b'\'')
+        } else if b == b'/'
+            && byte_at(bytes, i.saturating_add(1)) == Some(b'/')
+            && lang == CommentLang::Code
+        {
+            i = i.saturating_add(2);
+        } else if b == b'\'' && is_word_apostrophe(content, i, lang) {
+            i += 1;
+        } else if lang != CommentLang::Js
+            && (b == b'"' || b == b'\'')
             && byte_at(bytes, i.saturating_add(1)) == Some(b)
             && byte_at(bytes, i.saturating_add(2)) == Some(b)
         {
             let (next, closed) = skip_triple_quoted(bytes, i, b);
             i = if closed { next } else { i + 1 };
-        } else if let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch) {
+        } else if lang == CommentLang::Python && (b == b'"' || b == b'\'') {
+            let (next, closed) = skip_line_string(bytes, i, b);
+            i = if closed { next } else { i + 1 };
+        } else if lang != CommentLang::Python
+            && let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch)
+        {
             i = if closed { next } else { i + 1 };
         } else {
+            if lang == CommentLang::Code {
+                if was_line_start && starts_js_line(content, i) {
+                    line_is_js = true;
+                }
+                if b == b'=' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
+                    line_is_js = true;
+                    i = i.saturating_add(2);
+                    continue;
+                }
+                if matches!(b, b'=' | b'!')
+                    && byte_at(bytes, i.saturating_add(1)) == Some(b'=')
+                    && byte_at(bytes, i.saturating_add(2)) == Some(b'=')
+                {
+                    line_is_js = true;
+                    i = i.saturating_add(3);
+                    continue;
+                }
+                prev_is_floor_lhs = b.is_ascii_alphanumeric() || matches!(b, b'_' | b')' | b']');
+            }
             i += 1;
         }
     }
@@ -140,13 +210,17 @@ fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
 /// Scans a line comment body starting at `from` until `\n` or EOF.
 /// Returns `Ok((start, end))` if a genuine closing tag (no later close before the next open)
 /// appears on the same line, or `Err(next_pos)` at the end of the line.
-fn scan_line_comment(content: &str, from: usize) -> Result<(usize, usize), usize> {
+fn scan_line_comment(
+    content: &str,
+    from: usize,
+    lang: CommentLang,
+) -> Result<(usize, usize), usize> {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut k = from;
     while k < len && byte_at(bytes, k) != Some(b'\n') {
         if let Some(end) = close_at(content, k) {
-            if !has_later_close_before_open(content, end) {
+            if !has_later_close_before_open(content, end, lang) {
                 return Ok((k, end));
             }
             k = end;
@@ -170,56 +244,6 @@ fn skip_ws_and_comments_fwd(bytes: &[u8], mut k: usize) -> usize {
             continue;
         }
         return k;
-    }
-}
-
-fn starts_js_line(bytes: &[u8], at: usize) -> bool {
-    let mut k = at;
-    while byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphabetic()) {
-        k += 1;
-    }
-    let word = bytes.get(at..k).unwrap_or_default();
-    let ws = matches!(byte_at(bytes, k), Some(b' ' | b'\t'));
-    while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
-        k += 1;
-    }
-    let next = byte_at(bytes, k);
-    match word {
-        b"switch" => next == Some(b'('),
-        b"const" | b"let" | b"var" | b"function" | b"export" | b"interface" if ws => {
-            next.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$' | b'{' | b'['))
-        }
-        b"throw" if ws => next.is_some_and(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'_' | b'$'
-                        | b'{'
-                        | b'['
-                        | b'('
-                        | b'"'
-                        | b'\''
-                        | b'`'
-                        | b'!'
-                        | b'~'
-                        | b'+'
-                        | b'-'
-                )
-        }),
-        b"type"
-            if ws && next.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$')) =>
-        {
-            while byte_at(bytes, k)
-                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
-            {
-                k += 1;
-            }
-            while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
-                k += 1;
-            }
-            byte_at(bytes, k) == Some(b'=')
-        }
-        _ => false,
     }
 }
 
@@ -315,33 +339,31 @@ fn skip_ts_type_args(
     None
 }
 
+/// Skips a one-line quoted string starting at the quote in `from`; a newline ends it unclosed.
+fn skip_line_string(bytes: &[u8], from: usize, quote: u8) -> (usize, bool) {
+    let len = bytes.len();
+    let mut i = from.saturating_add(1);
+    while i < len {
+        let c = bytes.get(i).copied().unwrap_or(0);
+        if c == b'\\' {
+            i = i.saturating_add(2);
+            continue;
+        }
+        i = i.saturating_add(1);
+        if c == quote || c == b'\n' {
+            return (i.min(len), c == quote);
+        }
+    }
+    (i.min(len), false)
+}
+
 /// Advances past a JS single/double-quoted string or comment starting at `from`, returning
 /// `(next_pos, closed)` or `None` if `from` does not begin one.
 fn skip_js_non_template_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
     let len = bytes.len();
     let b = bytes.get(from).copied()?;
     match b {
-        b'"' | b'\'' => {
-            let quote = b;
-            let mut i = from.saturating_add(1);
-            let mut closed = false;
-            while i < len {
-                let c = bytes.get(i).copied().unwrap_or(0);
-                if c == b'\\' {
-                    i = i.saturating_add(2);
-                    continue;
-                }
-                i = i.saturating_add(1);
-                if c == quote {
-                    closed = true;
-                    break;
-                }
-                if c == b'\n' {
-                    break;
-                }
-            }
-            Some((i.min(len), closed))
-        }
+        b'"' | b'\'' => Some(skip_line_string(bytes, from, b)),
         b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'/') => {
             let mut i = from.saturating_add(2);
             while i < len && byte_at(bytes, i) != Some(b'\n') {
@@ -551,7 +573,7 @@ fn find_close_js(
                     _ => top_expr,
                 };
                 if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-                    match scan_line_comment(content, i.saturating_add(2)) {
+                    match scan_line_comment(content, i.saturating_add(2), CommentLang::Js) {
                         Ok(found) => return Some(found),
                         Err(next) => i = next,
                     }
@@ -632,7 +654,7 @@ fn find_close_js(
                     }
                     i += 1;
                 } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-                    match scan_line_comment(content, i.saturating_add(2)) {
+                    match scan_line_comment(content, i.saturating_add(2), CommentLang::Js) {
                         Ok(found) => return Some(found),
                         Err(next) => i = next,
                     }
@@ -711,7 +733,7 @@ fn find_close_code(
             if is_js_private_ident(bytes, i) {
                 i += 1;
             } else {
-                match scan_line_comment(content, i.saturating_add(1)) {
+                match scan_line_comment(content, i.saturating_add(1), CommentLang::Code) {
                     Ok(found) => return Some(found),
                     Err(next) => i = next,
                 }
@@ -720,7 +742,7 @@ fn find_close_code(
             if !line_is_js && was_floor_lhs && has_floor_div_rhs(bytes, i.saturating_add(2)) {
                 i = i.saturating_add(2);
             } else {
-                match scan_line_comment(content, i.saturating_add(2)) {
+                match scan_line_comment(content, i.saturating_add(2), CommentLang::Code) {
                     Ok(found) => return Some(found),
                     Err(next) => i = next,
                 }
@@ -740,7 +762,7 @@ fn find_close_code(
             }
             i = next;
         } else {
-            if was_line_start && starts_js_line(bytes, i) {
+            if was_line_start && starts_js_line(content, i) {
                 line_is_js = true;
             }
             if b == b'=' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
@@ -776,7 +798,7 @@ fn find_close_python(
         let b = bytes.get(i).copied().unwrap_or(0);
         if b == b'#' {
             let start = i;
-            match scan_line_comment(content, i.saturating_add(1)) {
+            match scan_line_comment(content, i.saturating_add(1), CommentLang::Python) {
                 Ok(found) => return Some(found),
                 Err(next) => {
                     protected.push((start, next));

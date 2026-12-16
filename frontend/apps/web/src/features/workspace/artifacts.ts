@@ -3,6 +3,7 @@
 // split into Markdown runs and artifact parts so each artifact renders as one inline card.
 
 import type { CodeLanguage, PrismKind } from "@rantai/api-client";
+import { startsJsLine, startsTsDecl } from "./artifactCloseLex";
 import { nextTag, unfinishedTag } from "./artifactTags";
 
 export interface ParsedArtifact {
@@ -115,14 +116,22 @@ export function normalizeLanguage(value: string | undefined): CodeLanguage | nul
 const JS_MODULE = /^\s*(?:import\s+(?:["'{*]|type\s|[\w$]+\s*(?:,|from\s))|export\s)|\brequire\(/m;
 const PYTHON =
   /^\s*(?:import\s+[\w.]+|from\s+[\w.]+\s+import\b|(?:async\s+)?def\s+\w+\()|\bprint\(/m;
-const TYPES = /:\s*(?:string|number|boolean)\b|^\s*(?:export\s+)?(?:interface|type)\s+\w+/m;
+const TYPES_ANNOT = /:\s*(?:string|number|boolean)\b/;
+
+function hasTypes(body: string): boolean {
+  if (TYPES_ANNOT.test(body)) return true;
+  return body.split(/\r?\n/).some((line) => startsTsDecl(line.trimStart(), 0));
+}
 
 /** The runtime of a script that names none. Only for old sources: new ones carry their language. */
 export function inferLanguage(body: string): CodeLanguage {
   const module = JS_MODULE.test(body);
   if (!module && PYTHON.test(body)) return "python";
-  if (TYPES.test(body)) return "typescript";
-  if (module || /console\.\w+\(|^\s*(const|let|var|function)\s/m.test(body)) return "javascript";
+  if (hasTypes(body)) return "typescript";
+  const jsy =
+    body.includes("console.") ||
+    body.split(/\r?\n/).some((line) => startsJsLine(line.trimStart(), 0));
+  if (module || jsy) return "javascript";
   return "python";
 }
 

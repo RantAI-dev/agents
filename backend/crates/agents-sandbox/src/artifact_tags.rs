@@ -561,8 +561,7 @@ fn has_types(body: &str) -> bool {
     }
     for line in body.lines() {
         let t = line.trim_start();
-        let t = t.strip_prefix("export ").unwrap_or(t).trim_start();
-        if t.starts_with("interface ") || t.starts_with("type ") {
+        if close::starts_ts_decl(t, 0) {
             return true;
         }
     }
@@ -578,13 +577,10 @@ pub fn infer_language(body: &str) -> CodeLanguage {
     if has_types(body) {
         return CodeLanguage::Typescript;
     }
-    let jsy = body.lines().any(|line| {
-        let t = line.trim_start();
-        t.starts_with("const ")
-            || t.starts_with("let ")
-            || t.starts_with("var ")
-            || t.starts_with("function ")
-    }) || body.contains("console.");
+    let jsy = body
+        .lines()
+        .any(|line| close::starts_js_line(line.trim_start(), 0))
+        || body.contains("console.");
     if module || jsy {
         return CodeLanguage::Javascript;
     }
