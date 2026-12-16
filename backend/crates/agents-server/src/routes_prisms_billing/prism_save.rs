@@ -300,7 +300,6 @@ pub async fn save_answer_artifact(
             kind,
         });
     }
-    super::prism_save_helpers::validate_motion_body(artifact.kind, &artifact.body)?;
 
     let tenant = principal.tenant_id.as_uuid();
     let occ_key = format!("{tenant}:{chat}:{message_id}:{ordinal}");

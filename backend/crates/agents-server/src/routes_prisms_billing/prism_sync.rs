@@ -791,6 +791,9 @@ async fn save_chat_prism(
                 base.known_prisms = Some(known);
             }
         }
+        if !artifact.incomplete && !artifact.body.trim().is_empty() {
+            super::prism_save_helpers::validate_motion_body(artifact.kind, &artifact.body)?;
+        }
         let outcome = save_answer_artifact(
             &mut tx,
             &principal,
