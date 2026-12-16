@@ -14,9 +14,11 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CloseScan {
     Js,
+    Jsx,
     Python,
     Json,
     Html,
+    Code,
     Heuristic,
 }
 
@@ -40,6 +42,7 @@ impl CloseScan {
             .find(|lang| !lang.is_empty());
         role_from_name(&named)
             .or_else(|| language.and_then(role_from_language))
+            .or_else(|| (named == "code").then_some(Self::Code))
             .unwrap_or(Self::Heuristic)
     }
 }
@@ -47,7 +50,8 @@ impl CloseScan {
 fn role_from_language(language: &str) -> Option<CloseScan> {
     match language {
         "python" | "py" => Some(CloseScan::Python),
-        "javascript" | "js" | "mjs" | "typescript" | "ts" | "tsx" | "jsx" => Some(CloseScan::Js),
+        "javascript" | "js" | "mjs" | "typescript" | "ts" => Some(CloseScan::Js),
+        "tsx" | "jsx" => Some(CloseScan::Jsx),
         "json" => Some(CloseScan::Json),
         "html" | "svg" | "markdown" | "md" => Some(CloseScan::Html),
         _ => None,
@@ -56,7 +60,8 @@ fn role_from_language(language: &str) -> Option<CloseScan> {
 
 fn role_from_name(named: &str) -> Option<CloseScan> {
     match named {
-        "react" | "tsx" | "jsx" | "javascript" | "js" | "typescript" | "ts" => Some(CloseScan::Js),
+        "react" | "tsx" | "jsx" => Some(CloseScan::Jsx),
+        "javascript" | "js" | "typescript" | "ts" => Some(CloseScan::Js),
         "python" | "py" => Some(CloseScan::Python),
         "deck" | "slides" | "presentation" | "json" => Some(CloseScan::Json),
         "html" | "svg" | "markdown" | "md" | "document" => Some(CloseScan::Html),
@@ -81,9 +86,9 @@ fn close_at(content: &str, at: usize) -> Option<usize> {
     (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
 }
 
-/// Advances past a JS string, template literal, or comment starting at `from`, returning
+/// Advances past a JS single/double-quoted string or comment starting at `from`, returning
 /// `(next_pos, closed)` or `None` if `from` does not begin one.
-fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
+fn skip_js_non_template_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
     let len = bytes.len();
     let b = bytes.get(from).copied()?;
     match b {
@@ -106,24 +111,7 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
                     break;
                 }
             }
-            Some((i, closed))
-        }
-        b'`' => {
-            let mut i = from.saturating_add(1);
-            let mut closed = false;
-            while i < len {
-                let c = bytes.get(i).copied().unwrap_or(0);
-                if c == b'\\' {
-                    i = i.saturating_add(2);
-                    continue;
-                }
-                i = i.saturating_add(1);
-                if c == b'`' {
-                    closed = true;
-                    break;
-                }
-            }
-            Some((i, closed))
+            Some((i.min(len), closed))
         }
         b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'/') => {
             let mut i = from.saturating_add(2);
@@ -151,7 +139,246 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
     }
 }
 
+/// Scans a JS template literal starting at `` ` `` (`from`), tracking nested `${ ... }`
+/// interpolations, braces, strings, comments, and nested template literals.
+fn skip_js_template(bytes: &[u8], from: usize) -> (usize, bool) {
+    let len = bytes.len();
+    let mut i = from.saturating_add(1);
+    let mut in_template = true;
+    let mut brace_depths: Vec<usize> = Vec::new();
+    while i < len {
+        let c = bytes.get(i).copied().unwrap_or(0);
+        if in_template {
+            if c == b'\\' {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if c == b'`' {
+                i = i.saturating_add(1);
+                if brace_depths.is_empty() {
+                    return (i, true);
+                }
+                in_template = false;
+                continue;
+            }
+            if c == b'$' && byte_at(bytes, i.saturating_add(1)) == Some(b'{') {
+                brace_depths.push(1);
+                in_template = false;
+                i = i.saturating_add(2);
+                continue;
+            }
+            i = i.saturating_add(1);
+        } else if c == b'{' {
+            if let Some(top) = brace_depths.last_mut() {
+                *top = top.saturating_add(1);
+            }
+            i = i.saturating_add(1);
+        } else if c == b'}' {
+            i = i.saturating_add(1);
+            if let Some(top) = brace_depths.last_mut() {
+                *top = top.saturating_sub(1);
+                if *top == 0 {
+                    brace_depths.pop();
+                    in_template = true;
+                }
+            }
+        } else if c == b'`' {
+            in_template = true;
+            i = i.saturating_add(1);
+        } else if let Some((next, _)) = skip_js_non_template_token(bytes, i) {
+            i = next;
+        } else {
+            i = i.saturating_add(1);
+        }
+    }
+    (len, false)
+}
+
+/// Advances past a JS string, template literal, or comment starting at `from`, returning
+/// `(next_pos, closed)` or `None` if `from` does not begin one.
+fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
+    if byte_at(bytes, from) == Some(b'`') {
+        Some(skip_js_template(bytes, from))
+    } else {
+        skip_js_non_template_token(bytes, from)
+    }
+}
+
+fn is_ident_or_close(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b')' | b']')
+}
+
+/// Returns true when `<` at `at` begins a JSX opening tag (or fragment `<>`) rather than a
+/// comparison operator or TypeScript generic parameter list.
+fn is_jsx_open_start(bytes: &[u8], at: usize, in_text: bool) -> bool {
+    let Some(next) = byte_at(bytes, at.saturating_add(1)) else {
+        return false;
+    };
+    if !in_text && at > 0 && byte_at(bytes, at - 1).is_some_and(is_ident_or_close) {
+        return false;
+    }
+    if next == b'>' {
+        return true;
+    }
+    if !(next.is_ascii_alphabetic() || matches!(next, b'_' | b'$')) {
+        return false;
+    }
+    let mut k = at.saturating_add(2);
+    while byte_at(bytes, k)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.' | b':' | b'-'))
+    {
+        k += 1;
+    }
+    match byte_at(bytes, k) {
+        Some(b'>' | b'/') => true,
+        Some(b) if b.is_ascii_whitespace() => {
+            let mut m = k;
+            while byte_at(bytes, m).is_some_and(|c| c.is_ascii_whitespace()) {
+                m += 1;
+            }
+            if bytes.get(m..m.saturating_add(7)) == Some(b"extends")
+                && byte_at(bytes, m.saturating_add(7)).is_some_and(|c| c.is_ascii_whitespace())
+            {
+                return false;
+            }
+            byte_at(bytes, m).is_some_and(|c| {
+                c.is_ascii_alphabetic() || matches!(c, b'>' | b'/' | b'_' | b'$' | b'{')
+            })
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum JsxFrame {
+    Tag,
+    Text,
+    Expr(usize),
+}
+
 fn find_close_js(
+    content: &str,
+    from: usize,
+    jsx: bool,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut i = from;
+    let mut stack: Vec<JsxFrame> = Vec::new();
+    while i < len {
+        if let Some(end) = close_at(content, i) {
+            return Some((i, end));
+        }
+        let b = bytes.get(i).copied().unwrap_or(0);
+        match stack.last().copied() {
+            None | Some(JsxFrame::Expr(_)) => {
+                if let Some((next, closed)) = skip_js_token(bytes, i) {
+                    if closed {
+                        protected.push((i, next));
+                    }
+                    i = next;
+                } else if b == b'{' {
+                    if let Some(JsxFrame::Expr(depth)) = stack.last_mut() {
+                        *depth = depth.saturating_add(1);
+                    }
+                    i += 1;
+                } else if b == b'}' {
+                    if let Some(JsxFrame::Expr(depth)) = stack.last_mut() {
+                        *depth = depth.saturating_sub(1);
+                        if *depth == 0 {
+                            stack.pop();
+                        }
+                    }
+                    i += 1;
+                } else if jsx && b == b'<' && is_jsx_open_start(bytes, i, false) {
+                    if byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
+                        stack.push(JsxFrame::Text);
+                        i = i.saturating_add(2);
+                    } else {
+                        stack.push(JsxFrame::Tag);
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            Some(JsxFrame::Tag) => {
+                if b == b'"' || b == b'\'' {
+                    let start = i;
+                    let quote = b;
+                    i += 1;
+                    let mut closed = false;
+                    while i < len {
+                        let c = bytes.get(i).copied().unwrap_or(0);
+                        i += 1;
+                        if c == quote {
+                            closed = true;
+                            break;
+                        }
+                    }
+                    if closed {
+                        protected.push((start, i));
+                    }
+                } else if b == b'{' {
+                    stack.push(JsxFrame::Expr(1));
+                    i += 1;
+                } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
+                    stack.pop();
+                    i = i.saturating_add(2);
+                } else if b == b'>' {
+                    if let Some(top) = stack.last_mut() {
+                        *top = JsxFrame::Text;
+                    }
+                    i += 1;
+                } else if b == b'/'
+                    && matches!(byte_at(bytes, i.saturating_add(1)), Some(b'/' | b'*'))
+                {
+                    if let Some((next, closed)) = skip_js_non_template_token(bytes, i) {
+                        if closed {
+                            protected.push((i, next));
+                        }
+                        i = next;
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            Some(JsxFrame::Text) => {
+                if b == b'{' {
+                    stack.push(JsxFrame::Expr(1));
+                    i += 1;
+                } else if b == b'<' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+                    let mut k = i.saturating_add(2);
+                    while k < len && !matches!(byte_at(bytes, k), Some(b'>' | b'<')) {
+                        k += 1;
+                    }
+                    if byte_at(bytes, k) == Some(b'>') {
+                        stack.pop();
+                        i = k.saturating_add(1);
+                    } else {
+                        i += 1;
+                    }
+                } else if b == b'<' && is_jsx_open_start(bytes, i, true) {
+                    if byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
+                        stack.push(JsxFrame::Text);
+                        i = i.saturating_add(2);
+                    } else {
+                        stack.push(JsxFrame::Tag);
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_close_code(
     content: &str,
     from: usize,
     protected: &mut Vec<(usize, usize)>,
@@ -163,7 +390,13 @@ fn find_close_js(
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        if let Some((next, closed)) = skip_js_token(bytes, i) {
+        if byte_at(bytes, i) == Some(b'#') {
+            let start = i;
+            while i < len && byte_at(bytes, i) != Some(b'\n') {
+                i += 1;
+            }
+            protected.push((start, i));
+        } else if let Some((next, closed)) = skip_js_token(bytes, i) {
             if closed {
                 protected.push((i, next));
             }
@@ -466,10 +699,12 @@ fn find_close_heuristic(
 pub(super) fn find_close(content: &str, from: usize, scan: CloseScan) -> Option<(usize, usize)> {
     let mut protected = Vec::new();
     let scanned = match scan {
-        CloseScan::Js => find_close_js(content, from, &mut protected),
+        CloseScan::Js => find_close_js(content, from, false, &mut protected),
+        CloseScan::Jsx => find_close_js(content, from, true, &mut protected),
         CloseScan::Python => find_close_python(content, from, &mut protected),
         CloseScan::Json => find_close_json(content, from, &mut protected),
         CloseScan::Html => find_close_html(content, from, &mut protected),
+        CloseScan::Code => find_close_code(content, from, &mut protected),
         CloseScan::Heuristic => None,
     };
     scanned.or_else(|| find_close_heuristic(content, from, &protected))

@@ -418,6 +418,78 @@
           "language": null
         }
       ]
+    },
+    {
+      "name": "incomplete generic code artifact with close tag inside string literal stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">const s=\"</rantai-artifact>\";",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s=\"</rantai-artifact>\";",
+          "language": "javascript",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete JavaScript artifact with nested template interpolation stays incomplete",
+      "content": "<rantai-artifact kind=\"code\" language=\"javascript\">const x = `outer ${`</rantai-artifact>`}`;",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const x = `outer ${`</rantai-artifact>`}`;",
+          "language": "javascript",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JSX apostrophe before same-line prose apostrophe closes at genuine tag",
+      "content": "<rantai-artifact kind=\"react\">export default () => <p>It's fine</p></rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => <p>It's fine</p>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "React artifact still protects close tag inside JS string before JSX return",
+      "content": "<rantai-artifact kind=\"react\">export default () => { const s = \"</rantai-artifact>\"; return <p>{s}</p>; }</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => { const s = \"</rantai-artifact>\"; return <p>{s}</p>; }",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JSX apostrophe with newline before closing tag and prose apostrophe closes cleanly",
+      "content": "<rantai-artifact kind=\"react\">export default () => <p>It's fine</p>\n</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => <p>It's fine</p>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [
@@ -512,6 +584,23 @@
         },
         {
           "kind": "react",
+          "language": null,
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "name": "markdown fence with U+2028 line separator before heading keeps identical ordinals",
+      "content": "```markdown\npreamble\u2028# Heading\n- row 1\n- row 2\n- row 3\n- row 4\n- row 5\n- row 6\n- row 7\n- row 8\n- row 9\n- row 10\n- row 11\n- row 12\n- row 13\n- row 14\n```\n\n```svg\n<svg viewBox=\"0 0 10 10\"></svg>\n```",
+      "artifacts": [
+        {
+          "kind": "markdown",
+          "language": null,
+          "ordinal": 0,
+          "title": "Heading"
+        },
+        {
+          "kind": "svg",
           "language": null,
           "ordinal": 1
         }

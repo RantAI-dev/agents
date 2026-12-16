@@ -131,8 +131,13 @@ fn contains_console_call(text: &str) -> bool {
     false
 }
 
+/// ECMAScript RegExp `LineTerminator` characters matched by `^`/`$` in multiline mode (`/m`).
+fn is_js_line_terminator(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 fn has_markdown_heading(text: &str) -> bool {
-    text.split('\n').any(|line| {
+    text.split(is_js_line_terminator).any(|line| {
         let rest = line
             .strip_prefix("### ")
             .or_else(|| line.strip_prefix("## "))
@@ -327,8 +332,7 @@ fn html_title(body: &str) -> Option<String> {
 }
 
 fn markdown_heading_title(body: &str) -> Option<String> {
-    for line in body.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    for line in body.split(is_js_line_terminator) {
         let Some(rest) = line
             .strip_prefix("### ")
             .or_else(|| line.strip_prefix("## "))
