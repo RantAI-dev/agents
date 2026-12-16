@@ -59,6 +59,7 @@ struct ExportRow {
     output_bytes: Option<i64>,
     output_duration_ms: Option<i64>,
     expires_at: Option<DateTime<Utc>>,
+    output_expired_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     started_at: Option<DateTime<Utc>>,
@@ -69,8 +70,8 @@ const EXPORT_SELECT: &str = "SELECT e.id, e.prism_id, e.version, e.requester_use
     e.request_id, e.format, e.profile, e.audio_config, e.build_key, e.engine_fingerprint, \
     e.status, e.stage, e.attempts, e.completed_frames, e.total_frames, e.error_code, \
     e.error_reason, e.output_object_key, e.output_sha256, e.output_bytes, \
-    e.output_duration_ms, e.expires_at, e.created_at, e.updated_at, e.started_at, \
-    e.completed_at \
+    e.output_duration_ms, e.expires_at, e.output_expired_at, e.created_at, e.updated_at, \
+    e.started_at, e.completed_at \
     FROM prism_motion_exports e \
     JOIN prisms p ON p.tenant_id = e.tenant_id AND p.id = e.prism_id AND p.deleted_at IS NULL \
     JOIN prism_versions v ON v.tenant_id = e.tenant_id AND v.prism_id = e.prism_id \
@@ -794,7 +795,7 @@ async fn download_motion_export(
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("This export has no verified download yet."));
         };
-        if row.expires_at.is_some_and(|at| at <= Utc::now()) {
+        if row.output_expired_at.is_some() || row.expires_at.is_some_and(|at| at <= Utc::now()) {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
         let download_decision = RbacStore::authorize(

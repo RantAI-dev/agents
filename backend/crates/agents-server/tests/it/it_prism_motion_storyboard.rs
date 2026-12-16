@@ -1,0 +1,763 @@
+//! M04 creation checkpoint: storyboard create from a chat turn, edit/OCC, access, PII masking,
+//! Create draft into Motion v1 and concurrent draft idempotence (§3).
+use crate::motion_proposal_support::*;
+
+use std::error::Error;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::Poll;
+
+use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+use tokio::sync::Barrier;
+use uuid::Uuid;
+
+type TestFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+async fn join_all<'a, T>(mut futures: Vec<TestFut<'a, T>>) -> Vec<T> {
+    let mut outputs: Vec<Option<T>> = (0..futures.len()).map(|_| None).collect();
+    poll_fn(|cx| {
+        let mut pending = false;
+        for (index, future) in futures.iter_mut().enumerate() {
+            if outputs.get(index).is_some_and(Option::is_some) {
+                continue;
+            }
+            match future.as_mut().poll(cx) {
+                Poll::Ready(value) => {
+                    if let Some(slot) = outputs.get_mut(index) {
+                        *slot = Some(value);
+                    }
+                }
+                Poll::Pending => pending = true,
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(outputs.iter_mut().filter_map(Option::take).collect())
+        }
+    })
+    .await
+}
+
+fn storyboard_json(copy: &str) -> Value {
+    json!({
+        "title": "Sola launch",
+        "shots": [
+            {
+                "id": "reveal",
+                "copy": copy,
+                "durationFrames": 90,
+                "assetRefs": [],
+                "notes": "bright opening"
+            },
+            {
+                "id": "second",
+                "copy": "Finish on the pack.",
+                "durationFrames": 90,
+                "assetRefs": [],
+                "notes": "end card"
+            }
+        ],
+        "audio": {"choice": "none", "fileId": null, "title": null, "license": null},
+        "assumptions": ["prop shot is approved"]
+    })
+}
+
+fn storyboard_artifact(copy: &str) -> String {
+    format!(
+        "<rantai-artifact id=\"sola-film\" kind=\"motion\" title=\"Sola launch\">{}</rantai-artifact>",
+        storyboard_json(copy)
+    )
+}
+
+async fn create_storyboard(fx: &Fx, copy: &str) -> Result<(Uuid, Value), Box<dyn Error>> {
+    let chat = fx.create_chat("Storyboard chat").await?;
+    fx.stub.enqueue(&storyboard_artifact(copy))?;
+    let (status, body) = fx
+        .post_chat_message_text(
+            chat,
+            json!({
+                "content": "Make a short product launch film.",
+                "prismIntent": {"create": {"kind": "motion"}}
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("event: done"), "turn must finish: {body}");
+    let (status, page) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/chats/{chat}/motion/storyboards"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let first = page
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .cloned()
+        .ok_or("no storyboard saved from the chat turn")?;
+    Ok((chat, first))
+}
+
+async fn wait_storyboard(
+    fx: &Fx,
+    chat: Uuid,
+    storyboard_id: Uuid,
+) -> Result<Value, Box<dyn Error>> {
+    let mut last = Value::Null;
+    for _ in 0..300 {
+        let (status, value) = fx
+            .call(
+                Method::GET,
+                &format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}"),
+                Some(&fx.tok_owner),
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let state = value
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if state != "building" {
+            return Ok(value);
+        }
+        last = value;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Err(format!("storyboard never settled: {last}").into())
+}
+
+async fn motion_prism_count(fx: &Fx) -> Result<i64, Box<dyn Error>> {
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM prisms WHERE tenant_id = $1 AND kind = 'motion'")
+            .bind(fx.tenant_a.as_uuid())
+            .fetch_one(tx.conn())
+            .await?;
+    tx.commit().await?;
+    Ok(count)
+}
+
+#[tokio::test]
+async fn storyboard_create_edit_occ_access_and_create_draft_v1() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (chat, created) = create_storyboard(&fx, "Bright by nature.").await?;
+    let storyboard_id: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("storyboard id")?)?;
+    assert_eq!(
+        created.get("title").and_then(Value::as_str),
+        Some("Sola launch")
+    );
+    assert_eq!(created.get("revision").and_then(Value::as_i64), Some(1));
+    assert_eq!(created.get("state").and_then(Value::as_str), Some("draft"));
+    assert_eq!(
+        created.get("shots").and_then(Value::as_array).map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        created
+            .get("assumptions")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        motion_prism_count(&fx).await?,
+        0,
+        "no Prism before Create draft"
+    );
+
+    // Access: owner reads; a workspace member (invitee), another tenant and an invite token are denied.
+    let path = format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}");
+    for token in [&fx.tok_viewer, &fx.tok_other, &fx.tok_outsider] {
+        let (status, denied) = fx.call(Method::GET, &path, Some(token), None, None).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+    }
+    let invite = fx
+        .invite_token(
+            fx.create_motion_prism(&scene_multi()).await?,
+            "guest@example.com",
+        )
+        .await?;
+    let (status, guest) = fx
+        .call(Method::GET, &path, Some(&invite), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{guest}");
+    assert_eq!(error_code(&guest), "unauthenticated");
+    let baseline_prisms = motion_prism_count(&fx).await?;
+
+    // Edit changes copy/assets/durations and bumps the revision.
+    let mut edited = storyboard_json("Contact ops@example.com for launch.");
+    for (shot_index, duration) in [(0usize, 120i64), (1, 90)] {
+        if let Some(shot) = edited.pointer_mut(&format!("/shots/{shot_index}"))
+            && let Some(map) = shot.as_object_mut()
+        {
+            map.insert("durationFrames".to_owned(), json!(duration));
+        }
+    }
+    let edit_body = json!({
+        "expectedRevision": 1,
+        "title": edited.get("title").cloned().unwrap_or(Value::Null),
+        "shots": edited.get("shots").cloned().unwrap_or(Value::Null),
+        "audio": edited.get("audio").cloned().unwrap_or(Value::Null),
+        "assumptions": edited.get("assumptions").cloned().unwrap_or(Value::Null)
+    });
+    let (status, updated) = fx
+        .call(
+            Method::PUT,
+            &path,
+            Some(&fx.tok_owner),
+            Some(edit_body.clone()),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated.get("revision").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        updated.pointer("/shots/0/copy").and_then(Value::as_str),
+        Some("Contact ops@example.com for launch.")
+    );
+    // Stale OCC is rejected with the current revision; the positive edit above already saved.
+    let (status, stale) = fx
+        .call(
+            Method::PUT,
+            &path,
+            Some(&fx.tok_owner),
+            Some(edit_body),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(error_code(&stale), "prism_conflict");
+    assert_eq!(
+        stale
+            .pointer("/error/details/latestRevision")
+            .and_then(Value::as_i64),
+        Some(2)
+    );
+    let (status, after_stale) = fx
+        .call(Method::GET, &path, Some(&fx.tok_owner), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{after_stale}");
+    assert_eq!(after_stale.get("revision").and_then(Value::as_i64), Some(2));
+
+    // Create draft builds Motion v1 through the model with masked PII.
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let (status, accepted) = fx
+        .call(
+            Method::POST,
+            &format!("{path}/draft"),
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 2})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    assert_eq!(
+        accepted.get("state").and_then(Value::as_str),
+        Some("building")
+    );
+    assert!(
+        accepted
+            .get("retryAfterMs")
+            .and_then(Value::as_i64)
+            .is_some()
+    );
+    let ready = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(ready.get("version").and_then(Value::as_i64), Some(1));
+    let prism_id: Uuid = serde_json::from_value(ready.get("prismId").cloned().ok_or("prismId")?)?;
+    assert_eq!(motion_prism_count(&fx).await?, baseline_prisms + 1);
+    let (status, prism) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_id}"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{prism}");
+    let versions = prism
+        .get("versions")
+        .and_then(Value::as_array)
+        .ok_or("versions")?;
+    assert_eq!(versions.len(), 1);
+    let version = versions.first().ok_or("missing v1")?;
+    assert_eq!(
+        version.get("bodyContent").and_then(Value::as_str),
+        Some(scene_multi().to_string().as_str())
+    );
+    assert_eq!(
+        version.get("model").and_then(Value::as_str),
+        Some("stub-model")
+    );
+
+    // The captured draft model request carried the storyboard but masked the email.
+    fx.stub.wait_captured(2).await?;
+    let request = fx.stub.body(1);
+    let value: Value = serde_json::from_str(&request)?;
+    assert!(value.get("tools").is_none(), "no tools sent: {value}");
+    let user = fx.stub.user_content(1);
+    assert!(
+        user.contains("Sola launch"),
+        "storyboard title sent: {user}"
+    );
+    assert!(
+        !user.contains("ops@example.com"),
+        "raw email must be masked: {user}"
+    );
+    assert!(
+        user.contains("EMAIL"),
+        "PII placeholder expected in model input: {user}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (chat, created) = create_storyboard(&fx, "Bright by nature.").await?;
+    let storyboard_id: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("storyboard id")?)?;
+    fx.stub.enqueue_delayed(&scene_multi().to_string(), 180)?;
+    let path = format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}/draft");
+    let barrier = Arc::new(Barrier::new(6));
+    let mut futures: Vec<TestFut<'_, TestResult<(StatusCode, Value)>>> = Vec::new();
+    for _ in 0..6 {
+        let barrier = Arc::clone(&barrier);
+        let fx_ref = &fx;
+        let path = path.clone();
+        futures.push(Box::pin(async move {
+            barrier.wait().await;
+            fx_ref
+                .call(
+                    Method::POST,
+                    &path,
+                    Some(&fx_ref.tok_owner),
+                    Some(json!({"expectedRevision": 1})),
+                    None,
+                )
+                .await
+        }));
+    }
+    let results = join_all(futures).await;
+    for result in results {
+        let (status, value) = result?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    }
+    let ready = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(ready.get("version").and_then(Value::as_i64), Some(1));
+    assert!(ready.get("prismId").and_then(Value::as_str).is_some());
+    // One chat answer call plus one draft call; no competing claim called the model again.
+    fx.stub.wait_captured(2).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    assert_eq!(fx.stub.bodies().len(), 2, "one draft model call");
+    assert_eq!(
+        motion_prism_count(&fx).await?,
+        1,
+        "exactly one Motion Prism"
+    );
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let versions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM prism_versions v \
+         JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
+         WHERE v.tenant_id = $1 AND p.kind = 'motion'",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(versions, 1, "exactly one v1");
+
+    // A repeat after ready returns the same Prism without another model call.
+    let (status, replay) = fx
+        .call(
+            Method::POST,
+            &path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 1})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{replay}");
+    assert_eq!(replay.get("state").and_then(Value::as_str), Some("ready"));
+    assert_eq!(
+        replay.get("prismId").and_then(Value::as_str),
+        ready.get("prismId").and_then(Value::as_str)
+    );
+    assert_eq!(fx.stub.bodies().len(), 2);
+    Ok(())
+}
+
+fn scene_with_asset() -> Value {
+    json!({
+        "schema": 1, "width": 1920, "height": 1080, "fps": 30,
+        "durationFrames": 90, "background": "#ffd382", "seed": 819,
+        "assets": [{
+            "id": "pack",
+            "fileId": "00000000-0000-4000-8000-000000000001",
+            "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "mime": "image/png", "bytes": 20480, "width": 800, "height": 1200
+        }],
+        "scenes": [{
+            "id": "reveal", "name": "Reveal", "startFrame": 0, "durationFrames": 90,
+            "layers": [{
+                "id": "photo", "type": "image", "name": "Photo", "z": 1,
+                "inFrame": 0, "outFrameExclusive": 90, "box": [200, 100, 400, 400],
+                "asset": "pack"
+            }]
+        }]
+    })
+}
+
+fn rotation_op() -> Value {
+    json!({
+        "op": "replaceKeys", "sceneId": "reveal", "layerId": "photo",
+        "property": "rotation", "keys": [{"frame": 0, "value": 0, "ease": "hold"}]
+    })
+}
+
+async fn fetch_media(
+    fx: &Fx,
+    uri: &str,
+    token: &str,
+) -> Result<(StatusCode, axum::http::HeaderMap, Vec<u8>), Box<dyn Error>> {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())?;
+    let response = fx.app.clone().oneshot(request).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await?.to_bytes().to_vec();
+    Ok((status, headers, bytes))
+}
+
+#[tokio::test]
+async fn proposal_candidate_stills_enforce_auth_cache_and_membership() -> Result<(), Box<dyn Error>>
+{
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_motion_prism(&scene_with_asset()).await?;
+    let anchor = layer_anchor(
+        "reveal",
+        "photo",
+        10,
+        11,
+        10,
+        [400.0 / 1920.0, 300.0 / 1080.0],
+        0,
+    );
+    let root = fx.add_root(prism_id, &anchor, "Keep it still.").await?;
+    fx.stub.enqueue(&motion_reply(
+        vec![rotation_op()],
+        vec![(root.id, "addressed", "Kept it still.")],
+    ))?;
+    let ready = fx
+        .create_ready_proposal(prism_id, vec![thread_ref(&root)], json!({}))
+        .await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    let proposal_id: Uuid = serde_json::from_value(ready.get("id").cloned().ok_or("proposal id")?)?;
+    let digest = ready
+        .get("candidateDigest")
+        .and_then(Value::as_str)
+        .ok_or("digest")?
+        .to_owned();
+    let still_sha = format!("{:064x}", 0x55u64);
+    let still_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let tenant_text = fx.tenant_a.as_uuid().to_string();
+    let storage_root = std::env::temp_dir().join("rantai-agents-blobs");
+    let key = agents_prism::motion_still_object_key(&tenant_text, &still_sha);
+    let path = storage_root.join(&key);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &still_bytes)?;
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query(
+        "INSERT INTO prism_motion_proposal_artifacts \
+           (tenant_id, prism_id, proposal_id, state, source_sha256, engine_fingerprint) \
+         VALUES ($1, $2, $3, 'ready', $4, $5) \
+         ON CONFLICT (tenant_id, prism_id, proposal_id) DO UPDATE SET \
+           state = 'ready', source_sha256 = EXCLUDED.source_sha256, \
+           engine_fingerprint = EXCLUDED.engine_fingerprint, error_code = NULL, \
+           claimed_at = NULL, updated_at = now()",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(prism_id)
+    .bind(proposal_id)
+    .bind(&digest)
+    .bind(agents_motion::ENGINE_FINGERPRINT)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO prism_motion_proposal_stills \
+           (tenant_id, prism_id, proposal_id, asset_id, source_sha256, sha256, width, height, \
+            byte_size) \
+         VALUES ($1, $2, $3, 'pack', 'sha256:source', $4, 2, 2, $5) \
+         ON CONFLICT (tenant_id, prism_id, proposal_id, asset_id) DO UPDATE SET \
+           sha256 = EXCLUDED.sha256, byte_size = EXCLUDED.byte_size, updated_at = now()",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(prism_id)
+    .bind(proposal_id)
+    .bind(&still_sha)
+    .bind(i64::try_from(still_bytes.len()).unwrap_or(0))
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    fx.grant_access(prism_id, fx.viewer.as_uuid(), "view")
+        .await?;
+
+    let route = format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}/stills/pack");
+    let (status, headers, bytes) = fetch_media(&fx, &route, &fx.tok_owner).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, still_bytes);
+    assert_eq!(
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        headers
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("private, max-age=604800")
+    );
+
+    // Same auth as proposal read: view-only is forbidden, another tenant hidden, not an asset 404.
+    for (uri, token, expected) in [
+        (
+            format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}/stills/pack"),
+            fx.tok_viewer.as_str(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            route.clone(),
+            fx.tok_outsider.as_str(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}/stills/unknown"),
+            fx.tok_owner.as_str(),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, _, _) = fetch_media(&fx, &uri, token).await?;
+        assert_eq!(status, expected, "{uri}");
+    }
+    let (status, value) = fx
+        .call(Method::GET, &route, Some(&fx.tok_viewer), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "permission_denied");
+
+    // Discarding clears the candidate, so the still is no longer in it.
+    let (status, _) = fx
+        .call(
+            Method::DELETE,
+            &format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = fetch_media(&fx, &route, &fx.tok_owner).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_prism_conflicts_include_latest_version_details() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_motion_prism(&scene_multi()).await?;
+    let root = fx
+        .add_root(prism_id, &can_anchor(), "Keep the can upright.")
+        .await?;
+
+    // Proposal create with a stale expected base.
+    let (status, stale_create) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/motion/proposals"),
+            Some(&fx.tok_owner),
+            Some(json!({"expectedBaseVersion": 2, "threads": [thread_ref(&root)]})),
+            Some(&format!("stale-create-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale_create}");
+    assert_eq!(error_code(&stale_create), "prism_conflict");
+    assert_eq!(
+        stale_create
+            .pointer("/error/details/latestVersion")
+            .and_then(Value::as_i64),
+        Some(1)
+    );
+
+    // Proposal accept with a stale expected base, then the positive accept control.
+    fx.stub.enqueue(&motion_reply(
+        vec![json!({
+            "op": "replaceKeys", "sceneId": "reveal", "layerId": "can",
+            "property": "rotation", "keys": [{"frame": 0, "value": 0, "ease": "hold"}]
+        })],
+        vec![(root.id, "addressed", "Kept the can upright.")],
+    ))?;
+    let ready = fx
+        .create_ready_proposal(prism_id, vec![thread_ref(&root)], json!({}))
+        .await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    let proposal_id: Uuid = serde_json::from_value(ready.get("id").cloned().ok_or("proposal id")?)?;
+    let digest = ready
+        .get("candidateDigest")
+        .and_then(Value::as_str)
+        .ok_or("digest")?
+        .to_owned();
+    let accept_path = format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}/accept");
+    let (status, stale_accept) = fx
+        .call(
+            Method::POST,
+            &accept_path,
+            Some(&fx.tok_owner),
+            Some(json!({
+                "expectedBaseVersion": 2,
+                "candidateDigest": digest,
+                "resolveRootIds": []
+            })),
+            Some(&format!("stale-accept-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale_accept}");
+    assert_eq!(error_code(&stale_accept), "prism_conflict");
+    assert_eq!(
+        stale_accept
+            .pointer("/error/details/latestVersion")
+            .and_then(Value::as_i64),
+        Some(1)
+    );
+    let (status, accepted) = fx
+        .call(
+            Method::POST,
+            &accept_path,
+            Some(&fx.tok_owner),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "candidateDigest": digest,
+                "resolveRootIds": [root.id]
+            })),
+            Some(&format!("accept-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{accepted}");
+    assert_eq!(accepted.get("version").and_then(Value::as_i64), Some(2));
+
+    // Direct override stale version guard names the current head.
+    let operation = json!({
+        "op": "replaceKeys", "sceneId": "reveal", "layerId": "can",
+        "property": "rotation", "keys": [{"frame": 0, "value": 0, "ease": "hold"}]
+    });
+    let (status, stale_override) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/versions"),
+            Some(&fx.tok_owner),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "operations": [operation]
+            })),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale_override}");
+    assert_eq!(error_code(&stale_override), "prism_conflict");
+    assert_eq!(
+        stale_override
+            .pointer("/error/details/latestVersion")
+            .and_then(Value::as_i64),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_storyboard_build_claim_is_recovered_by_the_worker_sweep()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (chat, created) = create_storyboard(&fx, "Bright by nature.").await?;
+    let storyboard_id: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("storyboard id")?)?;
+    let old = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query(
+        "UPDATE prism_motion_storyboards \
+         SET state = 'building', attempts = 1, claimed_at = $3, updated_at = $3, \
+             created_prism_id = NULL, created_version = NULL, error_code = NULL, \
+             diagnostics_json = '[]'::jsonb \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(storyboard_id)
+    .bind(old)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let maint_url = std::env::var("MAINTENANCE_DATABASE_URL")?;
+    let maint = agents_db::DbPool::connect(&maint_url, 2).await?;
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let config = fx.stub.llm_config();
+    let report =
+        agents_worker::motion::sweep_motion_storyboards_tenant(&maint, &config, fx.tenant_a, 50)
+            .await?;
+    assert_eq!(report.recovered, 1, "{report:?}");
+    let ready = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(ready.get("version").and_then(Value::as_i64), Some(1));
+    assert_eq!(motion_prism_count(&fx).await?, 1);
+    Ok(())
+}

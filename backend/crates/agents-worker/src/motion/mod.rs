@@ -4,14 +4,18 @@
 
 mod artifacts;
 mod export;
+mod export_cleanup;
 mod export_verify;
 mod mapping;
+mod model_call;
 mod proposal_assets;
 mod proposal_generate;
 mod proposal_scope;
 mod proposal_sweep;
 mod proposal_validate;
 mod render;
+mod storyboard_generate;
+mod storyboard_sweep;
 mod sweep;
 
 use std::sync::OnceLock;
@@ -20,7 +24,7 @@ use agents_motion::Fonts;
 
 pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
-    render_motion_artifacts,
+    render_motion_artifacts, render_motion_proposal_artifacts,
 };
 pub use export::{
     EXPORT_ATTEMPT_CAP, EXPORT_CLAIM_LEASE_SECS, EXPORT_HEARTBEAT_INTERVAL_MS,
@@ -29,12 +33,17 @@ pub use export::{
     process_claimed_motion_export, process_next_motion_export, sweep_motion_exports,
     sweep_motion_exports_tenant,
 };
+pub use export_cleanup::{
+    EXPORT_CLEANUP_BATCH_LIMIT, ExportCleanupReport, sweep_motion_export_cleanup,
+    sweep_motion_export_cleanup_tenant,
+};
 pub use export_verify::VerifiedReport;
 pub use mapping::map_motion_placements;
+pub use model_call::ProposalLlmConfig;
 pub use proposal_assets::check_in_conn;
 pub use proposal_generate::{
-    LlmEnv, PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS, ProposalClaim, ProposalLlmConfig,
-    ProposalRunOutcome, RETRY_AFTER_MS, generate_motion_proposal,
+    LlmEnv, PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS, ProposalClaim, ProposalRunOutcome,
+    RETRY_AFTER_MS, generate_motion_proposal,
 };
 pub use proposal_scope::{
     MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, PROPOSAL_TTL_HOURS, StoredSelectedThread,
@@ -45,6 +54,12 @@ pub use proposal_sweep::{
 };
 pub use proposal_validate::{
     CandidateError, PreparedCandidate, ProposalFlags, check_operation_shapes, prepare_candidate,
+};
+pub use storyboard_generate::{
+    StoryboardClaim, StoryboardRunOutcome, generate_motion_storyboard_claimed,
+};
+pub use storyboard_sweep::{
+    StoryboardSweepReport, sweep_motion_storyboards, sweep_motion_storyboards_tenant,
 };
 pub use sweep::{DEFAULT_BATCH_LIMIT, MotionSweepReport, sweep_motion, sweep_motion_tenant};
 

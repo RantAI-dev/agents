@@ -12,6 +12,7 @@ use agents_kernel::{TenantId, UserId};
 use agents_motion::ENGINE_FINGERPRINT;
 use agents_prism::{ValidateOptions, motion_export_object_key, validate_scene};
 use agents_server::{AppState, build_router_and_openapi};
+use agents_worker::motion::sweep_motion_export_cleanup_tenant;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
@@ -1055,7 +1056,22 @@ async fn motion_export_download_is_private_and_permission_checked() -> Result<()
             Some(-60),
         )
         .await?;
-    let (status, _, _) = fx
+    let cleanup = sweep_motion_export_cleanup_tenant(&fx.pool, fx.tenant, 50).await?;
+    assert!(cleanup.expired >= 1, "expired export output was not marked");
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        let marked: bool = sqlx::query_scalar(
+            "SELECT output_expired_at IS NOT NULL FROM prism_motion_exports \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(expired)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        assert!(marked, "expired export output must be marked expired");
+    }
+    let (status, value, _) = fx
         .call(
             Method::GET,
             &format!("/v1/prisms/{prism_id}/exports/{expired}/download"),
@@ -1064,7 +1080,22 @@ async fn motion_export_download_is_private_and_permission_checked() -> Result<()
             None,
         )
         .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    assert_eq!(error_code(&value), "not_found");
+    let (status, value, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_id}/exports/{expired}"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        value.get("status").and_then(Value::as_str),
+        Some("succeeded")
+    );
 
     // Personal invite review never gains export IDs or a download/export path.
     let (status, invite, _) = fx

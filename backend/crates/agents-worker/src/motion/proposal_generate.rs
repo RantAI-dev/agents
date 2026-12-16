@@ -6,33 +6,26 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agents_db::DbPool;
-use agents_db::ai_policy::AiPolicyStore;
-use agents_guard::{CompiledPolicy, Placeholders, pseudonymize_with};
 use agents_kernel::{TenantId, UserId};
-use agents_llm::TokenUsage;
-use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
 use agents_llm::deadlines::StreamDeadlines;
-use agents_llm::provider::{detect_provider_family, is_loopback_base_url};
 use agents_prompts::{PromptId, prompt};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::model_call::ProposalLlmConfig;
 use super::motion_max_schema;
 use super::proposal_assets::check_approved_assets;
 use super::proposal_scope::{StoredSelectedThread, build_scope_plan};
 use super::proposal_validate::{
     CandidateError, PreparedCandidate, ProposalFlags, check_operation_shapes, prepare_candidate,
 };
-use crate::usage::{SideUsage, UsagePurpose, record_side_usage};
+use crate::usage::UsagePurpose;
 
 const GENERATION_SYSTEM_PROMPT: &str = prompt(PromptId::PrismMotionProposal).text;
-const GENERATION_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_MODEL_REPLY_BYTES: usize = 1_048_576;
 
 /// A running generator's claim is abandoned after this many seconds and may be recovered.
 pub const PROPOSAL_CLAIM_LEASE_SECS: i64 = 180;
@@ -45,14 +38,6 @@ pub const RETRY_AFTER_MS: i64 = 1_000;
 pub(crate) const RECOVERY_ERROR_CODE: &str = "unavailable";
 pub(crate) const RECOVERY_DIAGNOSTIC: &str =
     "Proposal generation was interrupted. Request a new proposal.";
-
-/// Model endpoint settings passed by the API server or assembled from the worker environment.
-#[derive(Debug, Clone, Default)]
-pub struct ProposalLlmConfig {
-    pub base_url: Option<Arc<str>>,
-    pub api_key: Option<Arc<str>>,
-    pub deadlines: StreamDeadlines,
-}
 
 /// LLM environment resolved once by the server composition root and the worker sweep.
 #[derive(Debug, Clone)]
@@ -377,60 +362,6 @@ async fn mark_failed(
     let _ = tx.commit().await;
 }
 
-async fn record_usage(
-    pool: &DbPool,
-    tenant: TenantId,
-    user: UserId,
-    provider_family: &str,
-    model: &str,
-    usage: TokenUsage,
-) {
-    let Ok(mut tx) = pool.begin_tenant(tenant, Some(user)).await else {
-        return;
-    };
-    let side = SideUsage {
-        agent_id: None,
-        is_incognito: false,
-        provider_family,
-        catalog_model: model,
-        purpose: UsagePurpose::PrismMotionProposal,
-        cost_micro_usd: 0,
-    };
-    if record_side_usage(&mut tx, side, usage).await.is_err() || tx.commit().await.is_err() {
-        tracing::warn!("motion proposal usage not recorded");
-    }
-}
-
-fn extract_json_object(reply: &str) -> Option<String> {
-    let unwrapped = agents_sandbox::artifact_tags::unwrap_fence(reply.trim());
-    let trimmed = unwrapped.trim();
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    trimmed.get(start..=end).map(ToOwned::to_owned)
-}
-
-fn restore_value(value: &mut Value, placeholders: &Placeholders) {
-    match value {
-        Value::String(text) => {
-            *text = placeholders.restore(text);
-        }
-        Value::Array(items) => {
-            for item in items {
-                restore_value(item, placeholders);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values_mut() {
-                restore_value(item, placeholders);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn validate_outcomes(
     outcomes: Vec<ModelOutcome>,
     selected: &[StoredSelectedThread],
@@ -673,7 +604,7 @@ async fn generate_claimed(
     work: &WorkRow,
 ) -> GenResult<ProposalRunOutcome> {
     let tenant_uuid = tenant.as_uuid();
-    let (version, ai_policy) = {
+    let version: Option<(String, String)> = {
         let mut tx = pool
             .begin_tenant(tenant, Some(user))
             .await
@@ -688,9 +619,8 @@ async fn generate_claimed(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| "internal")?;
-        let ai_policy = AiPolicyStore::get(&mut tx).await.ok();
         tx.commit().await.map_err(|_| "internal")?;
-        (version, ai_policy)
+        version
     };
     let Some((base_body, source_sha256)) = version else {
         return Ok(fail_generation(
@@ -706,21 +636,6 @@ async fn generate_claimed(
         )
         .await);
     };
-    let Some(ai_policy) = ai_policy else {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "internal",
-            "The workspace privacy policy could not be loaded.",
-            None,
-        )
-        .await);
-    };
-    let policy = CompiledPolicy::compile(&ai_policy.policy.pii).map_err(|_| "internal")?;
     let selected: Vec<StoredSelectedThread> =
         serde_json::from_value(work.selected_threads_json.clone()).map_err(|_| "internal")?;
     let base_scene = agents_prism::validate_scene(
@@ -735,98 +650,21 @@ async fn generate_claimed(
     let user_prompt = format!(
         "Plan scoped Motion edits from the selected review threads.\n\n<proposal_context>\n{context_text}\n</proposal_context>"
     );
-    let mut placeholders = Placeholders::default();
-    let masked_prompt = pseudonymize_with(&policy, &mut placeholders, &user_prompt);
     let model = work.model.clone().unwrap_or_default();
-    let Some(base_url) = llm.base_url.as_deref() else {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "unavailable",
-            "No model is configured for this workspace.",
-            None,
-        )
-        .await);
-    };
-    let provider_family = detect_provider_family(base_url);
-    let mut builder = LlmClient::builder().deadlines(llm.deadlines);
-    if is_loopback_base_url(base_url) {
-        builder = builder.allow_loopback_for_tests();
-    }
-    let client = builder.build();
-    let mut request = LlmRequest::new(
-        provider_family,
+    let reply_value = match super::model_call::call_json_model(
+        pool,
+        llm,
+        tenant,
+        user,
+        UsagePurpose::PrismMotionProposal,
+        GENERATION_SYSTEM_PROMPT,
+        &user_prompt,
         &model,
-        base_url,
-        llm.api_key.as_deref().unwrap_or(""),
-    );
-    request
-        .messages
-        .push(json!({"role": "system", "content": GENERATION_SYSTEM_PROMPT}));
-    request
-        .messages
-        .push(json!({"role": "user", "content": masked_prompt}));
-    let mut stream = client.stream(request, Cancel::never());
-    let mut text = String::new();
-    let mut usage: Option<TokenUsage> = None;
-    let whole = tokio::time::timeout(GENERATION_TIMEOUT, async {
-        while let Some(delta) = stream.next_delta().await {
-            match delta {
-                Ok(LlmDelta::Text(part)) => {
-                    if text.len().saturating_add(part.len()) > MAX_MODEL_REPLY_BYTES {
-                        return false;
-                    }
-                    text.push_str(&part);
-                }
-                Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
-                Ok(LlmDelta::Done) => return true,
-                Ok(LlmDelta::ToolCallDelta(_)) => {}
-                Err(_) => return false,
-            }
-        }
-        false
-    })
+    )
     .await
-    .unwrap_or(false);
-    drop(stream);
-    if let Some(usage) = usage {
-        record_usage(pool, tenant, user, provider_family, &model, usage).await;
-    }
-    if !whole {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "unavailable",
-            "The model reply was interrupted.",
-            None,
-        )
-        .await);
-    }
-    let Some(raw_json) = extract_json_object(&text) else {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "motion_invalid",
-            "The model did not return a JSON proposal.",
-            None,
-        )
-        .await);
-    };
-    let mut reply_value: Value = match serde_json::from_str(&raw_json) {
+    {
         Ok(value) => value,
-        Err(_) => {
+        Err(error) => {
             return Ok(fail_generation(
                 pool,
                 tenant,
@@ -834,14 +672,13 @@ async fn generate_claimed(
                 prism_id,
                 proposal_id,
                 claim,
-                "motion_invalid",
-                "The model did not return a valid JSON proposal.",
+                error.code,
+                error.diagnostic,
                 None,
             )
             .await);
         }
     };
-    restore_value(&mut reply_value, &placeholders);
     let reply: ModelReply = match serde_json::from_value(reply_value) {
         Ok(reply) => reply,
         Err(_) => {

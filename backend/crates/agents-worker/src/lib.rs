@@ -163,6 +163,8 @@ async fn sweep_motion(pool: &agents_db::DbPool) {
                     skipped = report.skipped,
                     failed = report.failed,
                     mapped = report.mapped,
+                    proposal_rendered = report.proposal_rendered,
+                    proposal_failed = report.proposal_failed,
                     "swept motion recovery work"
                 ),
                 Err(error) => tracing::error!(error = %error, "motion recovery sweep failed"),
@@ -180,6 +182,16 @@ async fn sweep_motion(pool: &agents_db::DbPool) {
                 "swept motion proposal recovery work"
             ),
             Err(error) => tracing::error!(error = %error, "motion proposal sweep failed"),
+        }
+        match motion::sweep_motion_storyboards(pool, &llm, motion::DEFAULT_BATCH_LIMIT).await {
+            Ok(report) if report.recovered + report.failed + report.skipped == 0 => {}
+            Ok(report) => tracing::info!(
+                recovered = report.recovered,
+                failed = report.failed,
+                skipped = report.skipped,
+                "swept motion storyboard recovery work"
+            ),
+            Err(error) => tracing::error!(error = %error, "motion storyboard sweep failed"),
         }
     }
 }
