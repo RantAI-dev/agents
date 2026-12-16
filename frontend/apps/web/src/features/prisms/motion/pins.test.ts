@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { createInProcessAdapter } from "./adapter";
+import { MotionFilm } from "@rantai/motion-engine";
+import { diskEngine } from "@rantai/motion-engine/testing";
+import { createMotionAdapter } from "./adapter";
 import { buildMotionAnchor } from "./anchor";
-import { bounds } from "./evaluate";
-import { evaluatorGeometry } from "./geometry";
 import {
   type Rect,
   captureChoices,
@@ -15,10 +15,10 @@ import {
   pointerCapture,
   stageToBox,
 } from "./pins";
-import { reviewFilm } from "./testScenes";
+import { reviewFilm, testGeometry } from "./testScenes";
 
 const film = reviewFilm();
-const geometry = evaluatorGeometry(film);
+const geometry = testGeometry(film);
 const at72 = { version: 1, buildKey: "p:1", frame: 72 };
 
 /** The client point over a layer's local point at a frame, for an element box. */
@@ -101,7 +101,7 @@ describe("M03 pointer to stage", () => {
 
   test("a click is resolved on the frozen frame even after the playhead moves", () => {
     let painted = -1;
-    const adapter = createInProcessAdapter({
+    const adapter = createMotionAdapter({
       paint: (_s, f) => {
         painted = f;
       },
@@ -171,20 +171,22 @@ describe("M03 targets", () => {
       choice.target,
     );
     if (!anchor) throw new Error("no anchor");
+    const engineFilm = MotionFilm.load(JSON.stringify(film), 2, diskEngine().fonts);
     for (let frame = 0; frame < 120; frame++) {
-      const b = bounds(film, frame, "reveal_label");
+      const b = engineFilm.bounds(frame, "reveal_label");
       const spot = pinSpot(geometry, anchor, frame);
       if (!b || !spot) throw new Error(`hidden at ${frame}`);
       // Independent of the matrix inverse: interpolate the transformed box corners.
-      const [c0, c1, , c3] = b.corners;
+      const [[x0, y0], [x1, y1], , [x3, y3]] = b.corners;
       const expected = {
-        x: (c0.x + local.x * (c1.x - c0.x) + local.y * (c3.x - c0.x)) / film.width,
-        y: (c0.y + local.x * (c1.y - c0.y) + local.y * (c3.y - c0.y)) / film.height,
+        x: (x0 + local.x * (x1 - x0) + local.y * (x3 - x0)) / film.width,
+        y: (y0 + local.x * (y1 - y0) + local.y * (y3 - y0)) / film.height,
       };
       expect(designPx(spot.at, expected)).toBeLessThanOrEqual(2);
       expect(spot.current).toBe(frame === 72);
     }
     expect(pinSpot(geometry, anchor, 150)).toBeNull();
+    engineFilm.free();
   });
 
   test("a pin hides when its layer is covered, and a point shows only on its interval", () => {

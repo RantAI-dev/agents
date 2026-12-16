@@ -26,6 +26,7 @@
       "dependencies": {
         "@rantai/api-client": "workspace:*",
         "@rantai/contracts": "workspace:*",
+        "@rantai/motion-engine": "workspace:*",
         "@rantai/ui": "workspace:*",
         "@tanstack/react-router": "1.114.27",
         "react": "19.1.0",

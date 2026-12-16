@@ -2,9 +2,8 @@
 // Frames are integers and ranges half-open; a range lives in one shot, its end may sit on the cut.
 
 import type { PrismCommentDto } from "@rantai/api-client";
-import { shotAt } from "./evaluate";
 import { formatTime } from "./playback";
-import type { MotionScene, MotionShot } from "./scene";
+import { type MotionScene, type MotionShot, shotAt } from "./scene";
 
 export type Pair = readonly [number, number];
 
