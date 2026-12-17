@@ -169,7 +169,8 @@ export function MotionPlayer({
     return action !== null;
   };
 
-  // Object pins only on a frame the engine drew: a live fast-path picture is repainted first.
+  // Object pins only on the settled frame: the newest request's own exact paint, never a picture
+  // that a pending paint is about to replace.
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     const geometry = r?.geometry;
     if (!r || !geometry?.objects || e.button !== 0) return;
@@ -184,12 +185,14 @@ export function MotionPlayer({
       if (!r.editor.open) r.capture(c);
       else if (c.kind === "captured" && c.hits[0]) r.editor.select(c.hits[0].layerId);
     };
-    if (!shown || shown.exact) {
+    if (shown || !ready) {
       route(capturePin(geometry, shown && at(shown.frame), box, clientX, clientY));
       return;
     }
-    void stage.whenExact(shown.frame).then((exact) => {
-      route(capturePin(geometry, exact && at(exact.frame), box, clientX, clientY));
+    // A paint is pending (the pause's own repaint or a seek): the click waits for exactly that
+    // picture and is dropped, visibly, if anything newer overtakes it.
+    void stage.whenSettled().then((settled) => {
+      route(capturePin(geometry, settled && at(settled.frame), box, clientX, clientY));
     });
   };
 

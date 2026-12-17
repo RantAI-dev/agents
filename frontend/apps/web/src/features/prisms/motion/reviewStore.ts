@@ -307,7 +307,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     const frozen = at ?? freezer?.() ?? null;
     const geometry = geometryFor(inputs.version);
     if (!geometry || !frozen) {
-      announce("Wait for the film to load, then try again.");
+      announce("The frame isn't on screen yet. Try again.");
       return;
     }
     const choices = layerChoices(geometry, frozen.frame);
@@ -319,7 +319,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   const capture = (c: Capture) => {
     if (c.kind === "letterbox") return;
     if (c.kind === "unconfirmed") {
-      announce("Wait for the film to load, then try again.");
+      announce("The frame isn't on screen yet. Try again.");
       return;
     }
     const choices = captureChoices(c);

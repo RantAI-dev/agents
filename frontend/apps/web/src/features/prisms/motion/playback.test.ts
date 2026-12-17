@@ -156,6 +156,7 @@ describe("the adapter", () => {
     });
     expect(events[1]).toEqual({
       type: "presented",
+      token: 2,
       seq: 1,
       frame: 40,
       geometryRevision: 1,
@@ -189,7 +190,7 @@ describe("the adapter", () => {
     adapter.play(1);
     await advance(500);
     const frozen = adapter.freeze(9);
-    expect(frozen).toEqual({ seq: 9, frame: 15, geometryRevision: 1, exact: true });
+    expect(frozen).toMatchObject({ seq: 9, frame: 15, geometryRevision: 1, exact: true });
     await advance(500);
     expect(adapter.freeze(9)?.frame).toBe(15);
   });
