@@ -117,6 +117,67 @@ AGENTS_MOTION_RENDER_BIN=backend/target/debug/agents-motion-render cargo run -p 
   `timingsMs.total: 213396`, `peakRssKiB: 2982292`. The report was written to the child's
   `/out` (`report.json`) and merged with suite timings by `agents-eval`.
 
+## Render image and the render CI job (E07 / M11 / M12)
+
+`infra/motion/Dockerfile.render` builds the hardened image of §7.6 and
+`scripts/motion-render-ci.sh` is the `render` job in `.github/workflows/ci.yml`. The script
+builds the image, pushes it to a throwaway registry on `127.0.0.1` to get a manifest digest,
+and runs `agents-eval --suite motion-render` with `MOTION_RENDER_IMAGE=<repo>@sha256:…`. In
+that mode the suite starts every child with the worker's own `docker run` arguments
+(`agents_sandbox::motion_boundary`, shared with `agents-worker`), a failed self-test is a
+failure (no `MOTION_RENDER_SKIP_SELFTEST` fallback), and E07 runs: the same boundary with
+`--network=bridge`, then with `/in` mounted `rw` and writable by uid 65534, must each exit `3`
+with `sandbox_unavailable` before writing anything. The hardened control is the Sola render.
+Without `MOTION_RENDER_IMAGE` the suite keeps the host-binary development mode and reports
+E07 as not run.
+
+```sh
+scripts/motion-render-ci.sh                       # build, pin, run; non-zero on any failed check
+docker buildx build -f infra/motion/Dockerfile.render backend   # the image alone
+```
+
+Pins (bumping any of them is a new render build and needs a new digest):
+
+| Part | Pin |
+|---|---|
+| Build stage | `mirror.gcr.io/library/rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67` |
+| Runtime base | `gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd` (glibc, no shell) |
+| `ffmpeg` / `ffprobe` | FFmpeg 9.1, `mirror.gcr.io/mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138` (static-pie, GPL v3, libx264) |
+| Local registry (CI only) | `mirror.gcr.io/library/registry:3@sha256:41d26afe8fcc6a4207477775043700b6a3af939268b9d5b44b8af9bd6aeef2c0` |
+
+- `ffmpeg` is copied from a static build addressed by image digest, rather than a Debian
+  package: the digest checks the bytes like a URL plus SHA-256 would, it comes through the
+  same mirror as the other bases, and a static binary needs none of the shared libraries
+  Debian's `ffmpeg` pulls in, so the runtime stays distroless. The build is GPL with libx264,
+  which suits the hosted service only (Appendix B item 4); an image shipped to customers needs
+  an LGPL build with libopenh264.
+- The fonts are compiled into the child (`Fonts::packaged`, hashes in `fonts.json`); the image
+  carries `fonts.json` and the OFL notices under `/usr/share/doc/agents-motion/fonts`.
+- The image label `dev.rantai.motion.engine-fingerprint` records `ENGINE_FINGERPRINT`. The job
+  prints the digest; publishing each digest to a registry under its fingerprint (release step 3)
+  is not automated yet.
+
+Measured 2026-12-17 on an 8-CPU Intel Xeon E5-2680 v4, Linux 6.8, Docker 29.8.2, container
+limits `--cpus=4 --memory=6144m`, image
+`sha256:0ff7b0cad2c5a43b267e328b5030875c57033d59ef927b2e6255b53c687e5dfd` (476.9 MB
+unpacked), one warm run (image local, no queue):
+
+| Check | Result |
+|---|---|
+| M12 `delivery1080`, silent | 360 frames 1920×1080, verified, min PSNR 43.81 dB, first/last 44.36 / 44.49 dB; child wall 550.8 s (render 539.4 s, encode 1.0 s, verify 9.7 s); child peak RSS 2,978,588 KiB (2.84 GiB) |
+| M12 `proof720`, 12 s audio bed | 360 frames 1280×720, verified, min PSNR 42.59 dB, audio offset 0 samples (576,000 decoded); child wall 245.6 s; peak RSS 1,332,736 KiB |
+| E07 | network reachable: exit 3 `sandbox_unavailable`; writable `/in`: exit 3 `sandbox_unavailable`; hardened runs: self-test exit 0 and both films rendered |
+| M11 negatives | bad job profile `invalid_request`, oversized scene `motion_invalid`, corrupt still and missing still `asset_unavailable` |
+| Whole suite | 900 s; whole script 15:58 including the eval build |
+
+The 12-second 1080p export misses the §9 budget (warm p95 ≤ 90 s) by about 6×: the child
+used about 1.1 CPUs, so frame rendering is effectively single-threaded and the other three
+cores sit idle. Peak RSS is within the 6 GiB budget. This is one run, not the p95 of 20.
+
+Proof that E07 can fail: with the self-test bypassed inside the weakened container
+(`MOTION_RENDER_SKIP_SELFTEST=1` added to the network-reachable run), the suite failed with
+`E07 network-reachable: expected exit 3 sandbox_unavailable, got exit 0`.
+
 ## Live playback (E09) and the canvas fast path (E05)
 
 Command: `scripts/motion-bench.sh` (`frontend/apps/web/src/features/prisms/motion/bench/`).
@@ -167,6 +228,6 @@ with the same script.
 ## Remaining checks / not verified here
 
 - Live playback on the §9 reference devices with GPU canvas (E09 above ran headless here),
-  browser accessibility (M13), aarch64 cross-target
-  parity, and audio-bed M12 runs are outside this backend milestone-0 work or require the
-  partner web package/render image.
+  browser accessibility (M13) and aarch64 cross-target parity are outside this backend
+  milestone-0 work. The audio-bed M12 run and the hardened-image E07 run are in the render
+  image section above.

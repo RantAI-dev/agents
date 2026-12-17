@@ -1,0 +1,4 @@
+# Context is backend/; only the workspace sources are needed.
+**/target
+**/node_modules
+**/*.profraw
