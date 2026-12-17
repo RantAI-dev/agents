@@ -55,6 +55,7 @@ pub(crate) mod prism_invite_motion;
 mod prism_links;
 pub(crate) mod prism_motion_media;
 pub(crate) mod prism_motion_post;
+pub(crate) mod prism_motion_proof;
 pub(crate) mod prism_occurrence;
 pub mod prism_repair;
 mod prism_repair_finish;

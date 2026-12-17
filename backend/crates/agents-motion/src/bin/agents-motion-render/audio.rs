@@ -134,6 +134,39 @@ pub(super) fn timestamps_agree(encoded: Option<f64>, reference: Option<f64>) -> 
     }
 }
 
+/// Alignment requires independently observed timestamps, not two omitted values.
+pub(super) fn observed_timestamps_agree(encoded: Option<f64>, reference: Option<f64>) -> bool {
+    match (encoded, reference) {
+        (Some(a), Some(b)) if a.is_finite() && b.is_finite() => timestamps_agree(Some(a), Some(b)),
+        _ => false,
+    }
+}
+
+/// Parses an ffprobe timestamp field; `N/A` and empty mean absent, nonfinite values fail closed.
+pub(super) fn parse_start(raw: &str) -> Result<Option<f64>, &'static str> {
+    let value = raw.trim();
+    if value.is_empty() || value == "N/A" {
+        return Ok(None);
+    }
+    let parsed = value.parse::<f64>().map_err(|_| "verify_failed")?;
+    if !parsed.is_finite() {
+        return Err("verify_failed");
+    }
+    Ok(Some(parsed))
+}
+
+/// Chooses the first independently observed start time, with a known normalized PCM origin last.
+pub(super) fn choose_observed_start(
+    stream: Option<f64>,
+    packet: Option<f64>,
+    known_origin: Option<f64>,
+) -> Option<f64> {
+    stream
+        .or(packet)
+        .or(known_origin)
+        .filter(|value| value.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -251,5 +284,48 @@ mod tests {
             best_audio_lag(&reference, &reference),
             Ok(AudioLag::Ambiguous)
         );
+    }
+    #[test]
+    fn ambiguous_audio_requires_observed_alignment() {
+        let silent = vec![0_i32; 1_600];
+        let (lag, _) = verify_audio_samples(&stereo(&silent), &stereo(&silent), 1)
+            .expect("silent bed stays ambiguous");
+        assert_eq!(lag, AudioLag::Ambiguous);
+        let block = tone(0, 218, 218);
+        let periodic: Vec<i32> = (0..96_000)
+            .map(|index| block[index % block.len()])
+            .collect();
+        assert_eq!(
+            best_audio_lag(&periodic, &periodic),
+            Ok(AudioLag::Ambiguous)
+        );
+        let shifted = tone(4_800, 24_000, 96_000);
+        let mut decoded = vec![0_i32; 96_000];
+        for (index, sample) in shifted.iter().copied().enumerate() {
+            if let Some(slot) = decoded.get_mut(index + 2_000) {
+                *slot = sample;
+            }
+        }
+        assert!(matches!(
+            best_audio_lag(&shifted, &decoded),
+            Ok(AudioLag::Clear(value)) if value.abs() > 1_600
+        ));
+        assert!(observed_timestamps_agree(Some(0.0), Some(0.0)));
+        assert!(!observed_timestamps_agree(None, None));
+        assert!(!observed_timestamps_agree(Some(0.0), None));
+        assert!(!observed_timestamps_agree(Some(f64::NAN), Some(0.0)));
+        assert!(!observed_timestamps_agree(Some(f64::INFINITY), Some(0.0)));
+        assert!(!observed_timestamps_agree(Some(0.0), Some(0.01)));
+        assert_eq!(parse_start("N/A"), Ok(None));
+        assert_eq!(parse_start(""), Ok(None));
+        assert_eq!(parse_start("NaN"), Err("verify_failed"));
+        assert_eq!(parse_start("inf"), Err("verify_failed"));
+        assert_eq!(parse_start("0.02"), Ok(Some(0.02)));
+        assert_eq!(
+            choose_observed_start(None, Some(0.01), Some(0.0)),
+            Some(0.01)
+        );
+        assert_eq!(choose_observed_start(None, None, Some(0.0)), Some(0.0));
+        assert_eq!(choose_observed_start(None, None, None), None);
     }
 }

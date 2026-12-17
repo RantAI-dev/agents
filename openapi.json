@@ -12209,7 +12209,7 @@
           {
             "name": "frame",
             "in": "path",
-            "description": "Confirmed film frame number; only frame 0 has a stored proof still",
+            "description": "Film frame number; in-range frames are served as confirmed proof stills",
             "required": true,
             "schema": {
               "type": "integer",
@@ -12219,7 +12219,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Confirmed version-bound PNG still of frame 0, with X-Motion-Version and X-Motion-Frame headers",
+            "description": "Confirmed version-bound PNG still of the requested frame, with X-Motion-Version, X-Motion-Frame and X-Motion-Engine-Fingerprint headers",
             "content": {
               "application/octet-stream": {
                 "schema": {
