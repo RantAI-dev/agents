@@ -42,6 +42,11 @@
   border-top: 1px solid var(--rai-hair);
   background: var(--rai-bg-surface);
 }
+.mr-revise-bar--paused {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--rai-text-secondary);
+}
 .mr-revise-bar__count {
   font-size: 12.5px;
   font-weight: 600;

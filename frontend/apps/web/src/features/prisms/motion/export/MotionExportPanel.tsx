@@ -5,6 +5,7 @@ import type { UploadableFile } from "../../../workspace/attachments";
 import { downloadBlob } from "../../canvasFiles";
 import { CanvasGlyph } from "../../canvasGlyphs";
 import { timers } from "../motionReview";
+import { PAUSED_COPY, useMotionSwitches } from "../switches";
 import { ExportAudio } from "./ExportAudio";
 import { ExportHistory } from "./ExportHistory";
 import { type AudioStore, type AudioView, createAudioStore } from "./audioStore";
@@ -69,6 +70,7 @@ export async function uploadAudio(
 
 /** Export of a saved version as MP4, in the Share menu's Export tab. */
 export function MotionExportPanel({ api, prismId, version }: MotionExportPanelProps) {
+  useMotionSwitches(api);
   const [said, setSaid] = useState("");
   const { store, view } = useMotionExport(api, prismId, setSaid);
   // The caller's audio uploads are asked for each time the menu opens, so a new upload shows.
@@ -114,6 +116,7 @@ export function MotionExportView({
 }) {
   const titleId = useId();
   const { job } = view;
+  const paused = !useMotionSwitches().export;
   return (
     <section className="mx" aria-labelledby={titleId}>
       <div className="mx__head">
@@ -134,7 +137,11 @@ export function MotionExportView({
       {isActive(job) && job ? (
         <Progress job={job} view={view} store={store} />
       ) : job?.status === "succeeded" ? (
-        <Ready job={job} view={view} store={store} now={now} />
+        <Ready job={job} view={view} store={store} now={now} paused={paused} />
+      ) : paused ? (
+        <output className="mx__paused">
+          {PAUSED_COPY.export} Finished files can still be downloaded.
+        </output>
       ) : job?.status === "failed" || job?.status === "cancelled" ? (
         <Ended job={job} store={store} busy={view.busy !== null} />
       ) : (
@@ -262,11 +269,13 @@ function Ready({
   view,
   store,
   now,
+  paused,
 }: {
   job: MotionExportDto;
   view: ExportView;
   store: ExportStore;
   now: number;
+  paused: boolean;
 }) {
   const expired = isExpired(job, now);
   const facts = [
@@ -294,9 +303,11 @@ function Ready({
             {view.downloading === job.id ? "Downloading…" : "Download MP4"}
           </Button>
         )}
-        <Button variant={expired ? "primary" : "ghost"} size="sm" onClick={store.clear}>
-          {expired ? "Export again" : "New export"}
-        </Button>
+        {paused ? null : (
+          <Button variant={expired ? "primary" : "ghost"} size="sm" onClick={store.clear}>
+            {expired ? "Export again" : "New export"}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -364,11 +375,14 @@ function problemText(problem: ExportProblem, now: number): string {
       return "The picked audio is no longer available. Pick another or export without it.";
     case "offline":
       return "Couldn't reach the server. Try again.";
+    case "paused":
+      return PAUSED_COPY.export;
   }
 }
 
 function ProblemNote({ problem, now }: { problem: ExportProblem | null; now: number }) {
-  if (!problem) return null;
+  // The paused line already stands in for the form.
+  if (!problem || problem.kind === "paused") return null;
   return (
     <p className="mx__problem" role="alert">
       {problemText(problem, now)}

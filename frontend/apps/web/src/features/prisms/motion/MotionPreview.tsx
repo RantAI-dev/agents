@@ -1,12 +1,14 @@
 import { Button } from "@rantai/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CanvasGlyph } from "../canvasGlyphs";
+import { useFocusReturn } from "../focusReturn";
 import "./motionPlayer.css";
 import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
 import { type SceneCheck, checkNow, savedScene, startEngine, useMotionEngine } from "./engine";
 import { renderPoster } from "./posters";
 import type { MotionScene } from "./scene";
+import { nowMs } from "./telemetry";
 import type { MotionReview } from "./useMotionReview";
 import { type MotionMedia, screenStyle } from "./useMotionStage";
 
@@ -32,7 +34,12 @@ export function MotionPreview({
   review,
 }: MotionPreviewProps) {
   const engine = useMotionEngine();
+  // Opening the film starts the first-preview clock: engine, fonts and first exact frame.
+  const [opening] = useState<{ at: number | null }>(() => ({ at: nowMs() }));
   const r = review && review.version === version ? review : undefined;
+  const player = useRef<HTMLElement>(null);
+  // Leaving the comparison puts focus back on the film, not on the page.
+  useFocusReturn(Boolean(r?.revise.compare), () => player.current);
   // Unsaved inspector edits play here first; the engine checks them like any other body.
   const shown = r?.editor.draftBody ?? body;
   if (engine.status === "loading") return <MotionWaiting title={title} media={media} />;
@@ -59,6 +66,8 @@ export function MotionPreview({
       version={version}
       media={media}
       review={review}
+      opening={opening}
+      sectionRef={player}
     />
   );
 }

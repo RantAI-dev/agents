@@ -3,6 +3,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef 
 import { rangeLabel } from "./anchor";
 import { checkDraft, hasRange, shotEnd, withRange } from "./composer";
 import { formatTime } from "./playback";
+import { PAUSED_COPY } from "./switches";
 import type { MotionReview } from "./useMotionReview";
 
 const PROBLEM_COPY = {
@@ -88,6 +89,8 @@ export function MotionComposer({ review }: { review: MotionReview }) {
   const problem = check && !check.ok ? check.problem : null;
   const sending = review.status.kind === "sending";
   const failed = review.status.kind === "failed" ? review.status : null;
+  // Paused mid-draft: the words and frame stay, only posting waits.
+  const paused = !review.switches.review;
   const elsewhere = draft.version !== review.version;
   const cut = shotEnd(scene, draft.range.reference);
   const ranged = hasRange(draft);
@@ -233,7 +236,9 @@ export function MotionComposer({ review }: { review: MotionReview }) {
         if the film moves on.
       </p>
 
-      {failed ? (
+      {paused ? (
+        <output className="mr-composer__problem">{PAUSED_COPY.review}</output>
+      ) : failed ? (
         <p className="mr-composer__problem" role="alert">
           <span>{failed.message}</span>
           {failed.retry ? (
@@ -253,7 +258,10 @@ export function MotionComposer({ review }: { review: MotionReview }) {
           variant="primary"
           type="submit"
           disabled={
-            sending || (problem !== null && !elsewhere) || (elsewhere && !draft.text.trim())
+            paused ||
+            sending ||
+            (problem !== null && !elsewhere) ||
+            (elsewhere && !draft.text.trim())
           }
         >
           {sending ? "Posting…" : draft.repin ? "Save pin" : "Post comment"}

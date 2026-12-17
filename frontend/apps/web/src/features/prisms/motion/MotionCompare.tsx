@@ -17,7 +17,8 @@ import type { MotionGeometry } from "./geometry";
 import { clampFrame, formatTime, keyAction, stepFrame } from "./playback";
 import type { CompareView } from "./reviseStore";
 import { type MotionScene, shotAt } from "./scene";
-import { type MotionMedia, screenStyle, useMotionStage } from "./useMotionStage";
+import { motionTelemetry, nowMs } from "./telemetry";
+import { type MotionMedia, ratioStyle, screenStyle, useMotionStage } from "./useMotionStage";
 
 export interface MotionCompareProps {
   compare: CompareView;
@@ -27,18 +28,27 @@ export interface MotionCompareProps {
   media?: MotionMedia | undefined;
 }
 
-/** Engine geometry for one side, freed with it; null while the engine can't answer. */
+/**
+ * Engine geometry for one side, freed with it; null while the engine can't answer. Made and freed
+ * by the same effect: StrictMode's extra unmount would otherwise free one that is still in use.
+ */
 function useSideGeometry(scene: MotionScene | null): MotionGeometry | null {
   const engine = useMotionEngine();
-  const geometry = useMemo(() => {
-    if (engine.status !== "ready" || !scene) return null;
+  const [geometry, setGeometry] = useState<MotionGeometry | null>(null);
+  useEffect(() => {
+    if (engine.status !== "ready" || !scene) return;
+    let made: MotionGeometry | null = null;
     try {
-      return engine.geometryOf(scene);
+      made = engine.geometryOf(scene);
     } catch {
-      return null;
+      made = null;
     }
+    setGeometry(made);
+    return () => {
+      setGeometry(null);
+      made?.dispose();
+    };
   }, [engine, scene]);
-  useEffect(() => () => geometry?.dispose(), [geometry]);
   return geometry;
 }
 
@@ -62,6 +72,7 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
   const playing = state.playing;
   const geometry = { before: useSideGeometry(before), after: useSideGeometry(after) };
   const opened = useRef(false);
+  const toggled = useRef<number | null>(null);
 
   // Open on the first changed frame, so the edit is on screen without hunting for it.
   useEffect(() => {
@@ -76,9 +87,18 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
     redraw();
   };
   const swap = (to: CompareSide) => {
+    if (to !== side) toggled.current = nowMs();
     sync.swap(to);
     setSide(to);
   };
+  // `compare_toggle`: from the switch to the first paint of the other cut at the same frame.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `side` re-checks after each switch
+  useEffect(() => {
+    const at = toggled.current;
+    if (at === null || !state.ready || state.frame !== sync.frame) return;
+    toggled.current = null;
+    requestAnimationFrame(() => motionTelemetry().record("compare_toggle", nowMs() - at));
+  }, [side, state.ready, state.frame, sync]);
   const toggle = () => (playing ? sync.pause() : sync.play(null));
   const change = changeRange(compare.frames, total);
   const time = formatTime(frame, before.fps);
@@ -104,6 +124,7 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
   return (
     <section
       className="mp mc"
+      style={ratioStyle(before)}
       aria-label={`${title}: compare v${version} with the preview`}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the comparison takes Space and the arrow keys when focused, like the player
       tabIndex={0}

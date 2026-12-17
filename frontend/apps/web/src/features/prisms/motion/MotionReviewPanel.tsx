@@ -1,4 +1,5 @@
 import { Button, SelectMenu } from "@rantai/ui";
+import { useId } from "react";
 import { downloadText } from "../canvasFiles";
 import { CanvasGlyph } from "../canvasGlyphs";
 import { MotionComposer } from "./MotionComposer";
@@ -8,6 +9,7 @@ import { MotionThreads } from "./MotionThreads";
 import "./motionReview.css";
 import { rangeLabel } from "./anchor";
 import { type ThreadFilter, needsReviewCount, reviewExport } from "./reviewModel";
+import { PAUSED_COPY } from "./switches";
 import type { MotionReview } from "./useMotionReview";
 
 const LATEST = "latest";
@@ -28,6 +30,7 @@ export function MotionReviewPanel({
   guest?: boolean;
 }) {
   const { draft, version, latest, revise, editor } = review;
+  const pausedId = useId();
   const behind = version !== latest;
   // A request or unsaved edits belong to one version; switching away waits until they're done.
   const locked = revise.stage !== "select" || editor.ops.length > 0;
@@ -99,7 +102,10 @@ export function MotionReviewPanel({
           variant="primary"
           title="Comment on the current frame (C)"
           icon={<CanvasGlyph name="comment" size={13} />}
-          disabled={!review.geometry || (draft !== null && !review.dismissed)}
+          disabled={
+            !review.switches.review || !review.geometry || (draft !== null && !review.dismissed)
+          }
+          aria-describedby={review.switches.review ? undefined : pausedId}
           onClick={() => review.compose()}
         >
           Comment
@@ -121,7 +127,13 @@ export function MotionReviewPanel({
             : `${unplaced} open notes need review on v${version}.`}
         </p>
       ) : null}
-      <GeometryNote review={review} />
+      {review.switches.review ? (
+        <GeometryNote review={review} />
+      ) : (
+        <output className="mr-panel__note" id={pausedId}>
+          {PAUSED_COPY.review}
+        </output>
+      )}
 
       {draft && review.dismissed ? (
         <div className="mr-panel__resume">

@@ -7,6 +7,7 @@ import "../motionPlayer.css";
 import { MotionPreview } from "../MotionPreview";
 import { MotionReviewPanel } from "../MotionReviewPanel";
 import { type ThreadFilter, filterCounts } from "../reviewModel";
+import { PAUSED_COPY } from "../switches";
 import { type MotionReview, useMotionReview } from "../useMotionReview";
 import "./inviteReview.css";
 import {
@@ -153,7 +154,11 @@ export function InviteReviewLayout(p: InviteReviewLayoutProps) {
             Version {p.invite.version} · Invited as {p.invite.invitedEmail}
           </p>
         </div>
-        <p className="ir-head__hint">Pause on a frame and press C to comment.</p>
+        <p className="ir-head__hint">
+          {p.review.switches.review
+            ? "Pause on a frame and press C to comment."
+            : PAUSED_COPY.review}
+        </p>
       </header>
       <div className="ir-body">
         <section className="ir-stage" aria-label="Film">

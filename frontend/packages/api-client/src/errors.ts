@@ -15,6 +15,11 @@ export interface FieldErrorDetail {
 export class ApiRequestError extends Error {
   readonly status: number;
   readonly code: ApiErrorCode;
+  /**
+   * The envelope's `code` exactly as sent, even when this client's registry doesn't know it yet
+   * (then `code` falls back to the status's generic code).
+   */
+  readonly serverCode: string | null;
   readonly requestId: string | null;
   readonly fieldErrors: readonly FieldErrorDetail[];
   /** The envelope's `details` object, when the code documents one. */
@@ -26,6 +31,7 @@ export class ApiRequestError extends Error {
     status: number;
     code: ApiErrorCode;
     message: string;
+    serverCode?: string | null;
     requestId?: string | null;
     fieldErrors?: readonly FieldErrorDetail[];
     details?: Readonly<Record<string, unknown>>;
@@ -35,6 +41,7 @@ export class ApiRequestError extends Error {
     this.name = "ApiRequestError";
     this.status = init.status;
     this.code = init.code;
+    this.serverCode = init.serverCode ?? null;
     this.requestId = init.requestId ?? null;
     this.fieldErrors = init.fieldErrors ?? [];
     this.details = init.details ?? {};
@@ -108,6 +115,7 @@ export function errorFromEnvelope(
     status,
     code,
     message,
+    serverCode: rawCode,
     requestId,
     fieldErrors: fieldErrorsOf(inner?.errors),
     ...(inner && isRecord(inner.details) ? { details: inner.details } : {}),

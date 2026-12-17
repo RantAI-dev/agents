@@ -218,6 +218,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  container: mr-panel / inline-size;
 }
 .mr-panel__bar {
   display: flex;
@@ -236,6 +237,20 @@
 .mr-panel__version .rai-select__trigger {
   min-height: 36px;
   font-size: 12.5px;
+}
+/* A narrow column gives the version its own row rather than cutting its name off. */
+@container mr-panel (max-width: 400px) {
+  .mr-panel__bar {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .mr-panel__version {
+    flex: 1 0 100%;
+  }
+  .mr-panel__version .rai-select__trigger {
+    width: 100%;
+    justify-content: space-between;
+  }
 }
 .mr-panel__note,
 .mr-panel__resume {
@@ -557,7 +572,13 @@
   }
   .pc-stage-wrap--motion > .pc-stage-main {
     flex: none;
-    min-height: min(78vh, 640px);
+    min-height: 0;
+  }
+  /* The film is as tall as its width allows, so no blank band sits above the controls. */
+  .pc-stage-wrap--motion .mp-stage {
+    flex: none;
+    min-height: 0;
+    height: min(calc((100cqw - 40px) / (var(--mp-ratio, 16 / 9)) + 40px), 70vh);
   }
   .pc-stage-wrap--motion > .pc-cmt {
     position: static;

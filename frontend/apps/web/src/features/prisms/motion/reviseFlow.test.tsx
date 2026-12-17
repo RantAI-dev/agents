@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope } from "../../../lib/testing";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 import { MotionRevisePanel } from "./MotionRevisePanel";
+import { ALL_ON, resetMotionSwitches } from "./switches";
 import { type ProposalScript, proposalOf, proposalRoute } from "./testProposals";
 import { placedRoot, reviewHarness, settle, versionOf } from "./testScenes";
 
@@ -290,5 +291,49 @@ describe("accepting or discarding a preview", () => {
     const html = panel(h);
     expect(html).toContain("can&#x27;t be accepted");
     expect(html).toMatch(/<button[^>]*disabled[^>]*>Accept as v3/);
+  });
+});
+
+describe("agent edits paused by the server", () => {
+  afterEach(() => resetMotionSwitches());
+  const column = (h: ReturnType<typeof revising>) =>
+    renderToStaticMarkup(<MotionReviewPanel review={h.snap()} filter="open" title="Sola" />);
+
+  test("the request controls give way to one line; versions stay viewable", () => {
+    const h = revising();
+    const on = column(h);
+    expect(on).toContain("Preview edits");
+    expect(on).toContain('class="mr-pick"');
+    expect(on).not.toContain("Agent edits are paused.");
+
+    resetMotionSwitches({ ...ALL_ON, proposals: false });
+    const off = column(h);
+    expect(off).toContain("Agent edits are paused.");
+    expect(off).not.toContain("Preview edits");
+    expect(off).not.toContain('class="mr-pick"');
+    expect(off).toContain('aria-label="Film version"');
+    expect(off).toContain("Say it warmer");
+  });
+
+  test("a refusal mid-session shows the same line, never a generic error", async () => {
+    const h = revising({ createError: errorEnvelope(403, "motion_proposals_disabled", "Off.") });
+    h.snap().revise.toggle("r1");
+    h.snap().revise.review();
+    await h.snap().revise.submit();
+    expect(h.snap().revise.problem).toEqual({ kind: "paused" });
+    expect(h.snap().switches.proposals).toBe(false);
+    const html = panel(h);
+    expect(html).toContain("Agent edits are paused.");
+    expect(html).not.toContain("You can&#x27;t edit this film anymore.");
+    expect(html).toMatch(/<button type="submit"[^>]*disabled/);
+
+    // Control: a plain denial is still a denial, and leaves the switch on.
+    resetMotionSwitches();
+    const denied = revising({ createError: errorEnvelope(403, "forbidden", "No.") });
+    denied.snap().revise.toggle("r1");
+    denied.snap().revise.review();
+    await denied.snap().revise.submit();
+    expect(denied.snap().revise.problem).toEqual({ kind: "denied" });
+    expect(denied.snap().switches.proposals).toBe(true);
   });
 });

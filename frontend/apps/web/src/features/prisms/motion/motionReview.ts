@@ -12,8 +12,19 @@ import {
   createReviewStore,
 } from "./reviewStore";
 import { type MotionRevise, type ReviseStore, createReviseStore } from "./reviseStore";
+import {
+  type MotionSwitches,
+  PAUSED_COPY,
+  motionSwitches,
+  subscribeMotionSwitches,
+} from "./switches";
 
-export type MotionReview = ReviewCore & { revise: MotionRevise; editor: MotionEditor };
+export type MotionReview = ReviewCore & {
+  revise: MotionRevise;
+  editor: MotionEditor;
+  /** The server's switches: with review off nothing new is pinned; threads stay readable. */
+  switches: MotionSwitches;
+};
 
 export interface MotionReviewDeps extends ReviewDeps {
   /** Fetch the Prism again and show its latest version. */
@@ -75,7 +86,21 @@ export function createMotionReviewStore(
   );
   const edit = createEditStore(shared, first);
 
-  let last: { c: ReviewCore; r: MotionRevise; e: MotionEditor; merged: MotionReview } | null = null;
+  /** Starting a pin while review is paused says why instead; a draft already open is kept. */
+  const unlessPaused =
+    <A extends unknown[]>(run: (...args: A) => void) =>
+    (...args: A) => {
+      if (motionSwitches().review) run(...args);
+      else depsOf().announce(PAUSED_COPY.review);
+    };
+
+  let last: {
+    c: ReviewCore;
+    r: MotionRevise;
+    e: MotionEditor;
+    s: MotionSwitches;
+    merged: MotionReview;
+  } | null = null;
   const getSnapshot = (): MotionReview => {
     const c = core.getSnapshot();
     const d = derived();
@@ -83,15 +108,26 @@ export function createMotionReviewStore(
     edit.sync(d);
     const r = revise.getSnapshot();
     const e = edit.getSnapshot();
-    if (last && last.c === c && last.r === r && last.e === e) return last.merged;
-    last = { c, r, e, merged: { ...c, revise: r, editor: e } };
+    const s = motionSwitches();
+    if (last && last.c === c && last.r === r && last.e === e && last.s === s) return last.merged;
+    const pins = {
+      compose: unlessPaused(c.compose),
+      capture: unlessPaused(c.capture),
+      startRepin: unlessPaused(c.startRepin),
+    };
+    last = { c, r, e, s, merged: { ...c, ...pins, revise: r, editor: e, switches: s } };
     return last.merged;
   };
 
   return {
     getSnapshot,
     subscribe: (listener) => {
-      const offs = [core.subscribe(listener), revise.subscribe(listener), edit.subscribe(listener)];
+      const offs = [
+        core.subscribe(listener),
+        revise.subscribe(listener),
+        edit.subscribe(listener),
+        subscribeMotionSwitches(listener),
+      ];
       return () => {
         for (const off of offs) off();
       };
