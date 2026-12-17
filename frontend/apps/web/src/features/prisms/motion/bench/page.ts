@@ -47,7 +47,7 @@ async function run(kind: string | null): Promise<unknown> {
     document.body.append(canvas);
     const worker = new Worker("/engineWorker.js", { type: "module", name: "motion-engine" });
     const client = createEngineClient(worker as unknown as WorkerLike);
-    client.init(Promise.resolve({ module, fonts }), canvas.transferControlToOffscreen());
+    client.init(Promise.resolve({ module, fonts }), canvas);
     const engine = await measure(client, sola, "exact");
     const live = await measure(client, sola, "live");
     client.dispose();

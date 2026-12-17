@@ -1,7 +1,8 @@
 // Before / After (spec §6.5): two engine players, one per cut, held at the same moment. A moment is
-// a shot and a frame offset inside it, never an absolute frame: an inserted, removed or reordered
-// shot moves every later frame. Only the visible side plays; whenever it stops or the person seeks
-// or swaps, the other side is sent to its counterpart. A moment without one is shown as unmatched.
+// a shot and a frame offset inside it, never an absolute frame. Timing links only through the
+// server's explicit VersionLineage records: missing, inconsistent, clipped or undeclared maps never
+// guess a counterpart. Only the visible side plays; whenever it stops or the person seeks or swaps,
+// the other side is sent to its counterpart. A moment without one is shown as unmatched.
 
 import type { MotionGeometry } from "./geometry";
 import type { PlayRange } from "./playback";
@@ -20,6 +21,10 @@ export interface SideState {
   frame: number;
   playing: boolean;
   ready: boolean;
+  /** The presented picture is the engine's exact output, not a live fast-path frame. */
+  exact?: boolean;
+  /** A newer request is still pending on this side. */
+  pending?: boolean;
 }
 
 /** Frames of lead-in and lead-out around a change when playing it (about half a second). */
@@ -47,59 +52,7 @@ export function firstChanged(frames: readonly (readonly [number, number])[]): nu
 export const inFrames = (frames: readonly (readonly [number, number])[], frame: number) =>
   frames.some(([a, b]) => frame >= a && frame < b);
 
-const onlyShot = (scene: MotionScene, id: string) => {
-  const found = scene.scenes.filter((s) => s.id === id);
-  return found.length === 1 ? found[0] : undefined;
-};
-
-/**
- * The frame of `to` at the same moment as `frame` of `from`: the same shot id at the same offset
- * inside the shot. Null when the lineage is uncertain: the shot is missing or duplicated on either
- * side, its length changed without a declared `setShotDuration` (`retimed`), the offset falls past
- * the other shot's end, or the frame rates differ. Nothing is guessed from a duration ratio.
- */
-export function counterpartFrame(
-  from: MotionScene,
-  to: MotionScene,
-  frame: number,
-  retimed: ReadonlySet<string>,
-): number | null {
-  if (from.fps !== to.fps) return null;
-  const shot = shotAt(from, frame);
-  if (!shot || onlyShot(from, shot.id) !== shot) return null;
-  const twin = onlyShot(to, shot.id);
-  if (!twin) return null;
-  if (twin.durationFrames !== shot.durationFrames && !retimed.has(shot.id)) return null;
-  const offset = frame - shot.startFrame;
-  return offset < twin.durationFrames ? twin.startFrame + offset : null;
-}
-
-/** Spans of `from` carried to `to` shot by shot; a part without a counterpart is left out. */
-export function counterpartSpans(
-  from: MotionScene,
-  to: MotionScene,
-  spans: readonly (readonly [number, number])[],
-  retimed: ReadonlySet<string>,
-): [number, number][] {
-  const out: [number, number][] = [];
-  for (const [a, b] of spans) {
-    for (const shot of from.scenes) {
-      const start = Math.max(a, shot.startFrame);
-      const end = Math.min(b, shot.startFrame + shot.durationFrames);
-      if (start >= end) continue;
-      let first: number | null = null;
-      let last: number | null = null;
-      for (let f = start; f < end; f++) {
-        const c = counterpartFrame(from, to, f, retimed);
-        if (c === null) continue;
-        first ??= c;
-        last = c;
-      }
-      if (first !== null && last !== null) out.push([first, last + 1]);
-    }
-  }
-  return out.sort((x, y) => x[0] - y[0]);
-}
+export * from "./lineage";
 
 /** Where the other side is at a moment of this side, or null when it has no such moment. */
 export type Counterpart = (frame: number, from: CompareSide) => number | null;
@@ -112,7 +65,18 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
   };
   let side = initialSide;
   let target = 0;
+  /** The exact visible frame a seek/swap asked for; stale reports cannot overwrite it. */
+  let awaiting: number | null = null;
   const other = (s: CompareSide): CompareSide => (s === "before" ? "after" : "before");
+  const settledAt = (s: CompareSide, frame: number) => {
+    const state = states[s];
+    return (
+      state.ready &&
+      state.frame === frame &&
+      state.pending !== true &&
+      (state.playing === true || state.exact !== false)
+    );
+  };
 
   /** The hidden side follows only to a real counterpart; otherwise it stays where it was. */
   const follow = (from: CompareSide, frame: number) => {
@@ -144,6 +108,7 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
     /** The visible side goes to `frame`, the hidden one to its counterpart; the latest seek wins. */
     seek(frame: number) {
       target = frame;
+      awaiting = frame;
       handles.before?.pause();
       handles.after?.pause();
       handles[side]?.seek(frame);
@@ -159,6 +124,7 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
       const was = target;
       side = to;
       target = there;
+      awaiting = settledAt(to, there) ? null : there;
       handles[to]?.seek(there);
       handles[from]?.seek(was);
       return true;
@@ -173,8 +139,24 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
     /** A side reported its picture; a stop on the visible side brings the hidden one along. */
     report(s: CompareSide, next: SideState) {
       const was = states[s];
+      if (s !== side) {
+        states[s] = next;
+        return;
+      }
+      // A non-ready or stale report from before a seek landed never becomes the shared frame.
+      if (!next.ready) {
+        states[s] = next;
+        return;
+      }
+      if (awaiting !== null) {
+        const exact = next.playing === true || (next.exact !== false && next.pending !== true);
+        if (next.frame !== awaiting || !exact) {
+          states[s] = next;
+          return;
+        }
+        awaiting = null;
+      }
       states[s] = next;
-      if (s !== side) return;
       target = next.frame;
       if (was.playing && !next.playing) follow(s, next.frame);
     },
@@ -185,6 +167,67 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
 }
 
 export type CompareSync = ReturnType<typeof createCompareSync>;
+
+/** Escape dismisses an open picker first; only a second Escape leaves the comparison. */
+export function compareEscapeDecision(context: {
+  defaultPrevented: boolean;
+  nestedPicker: boolean;
+}): "ignore" | "leave" {
+  return context.defaultPrevented || context.nestedPicker ? "ignore" : "leave";
+}
+
+/** Identity stamped into a stage's load so a stale slot can never verify another candidate. */
+export const afterSlotKey = (buildKey: string, version: number, digest: string) =>
+  `${buildKey}:${version}:${digest}`;
+
+/** The state a stage exposes for one candidate's After slot. */
+export interface AfterSlotState {
+  status: "loading" | "ready" | "failed";
+  exact: boolean;
+  pending: boolean;
+  playing: boolean;
+  buildKey: string | null;
+  version: number | null;
+  slotKey: string | null;
+  generation: number;
+  frame: number;
+}
+
+export interface AfterSlotExpectation {
+  buildKey: string;
+  version: number;
+  /** Binds the displayed load to its exact candidate slot. */
+  slotKey: string;
+  /** The comparison's current requested frame; initial frame 0 cannot verify before a seek. */
+  targetFrame?: number;
+  /** The candidate scene's frame count: out-of-range frames never verify. */
+  durationFrames?: number;
+  /** The exact load generation, when the caller tracks one. */
+  generation?: number;
+}
+
+/** True only for the visible settled exact picture of this candidate build, slot and version. */
+export function afterSlotReady(slot: AfterSlotState, expected: AfterSlotExpectation): boolean {
+  if (
+    slot.status !== "ready" ||
+    !slot.exact ||
+    slot.pending ||
+    slot.playing === true ||
+    slot.buildKey !== expected.buildKey ||
+    slot.version !== expected.version ||
+    !Number.isSafeInteger(slot.generation) ||
+    slot.generation <= 0 ||
+    !Number.isSafeInteger(slot.frame) ||
+    slot.frame < 0
+  ) {
+    return false;
+  }
+  if (slot.slotKey !== expected.slotKey) return false;
+  if (expected.generation !== undefined && slot.generation !== expected.generation) return false;
+  if (expected.targetFrame !== undefined && slot.frame !== expected.targetFrame) return false;
+  if (expected.durationFrames !== undefined && slot.frame >= expected.durationFrames) return false;
+  return true;
+}
 
 /** Outlines of the changed layers on screen at a frame, as polygons in composition pixels. */
 export function changedOutlines(

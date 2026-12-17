@@ -3,9 +3,14 @@ import {
   FLUSH_MS,
   MAX_BATCH,
   type MotionMetric,
+  OPERATIONAL_HISTORY_LIMIT,
+  PIN_VISIBLE_BUDGET_MS,
+  SLOW_FRAME_MS,
   TELEMETRY_PATH,
   type TelemetryEnv,
+  type TelemetryOptions,
   createMotionTelemetry,
+  createMotionTrial,
   deviceClass,
 } from "./telemetry";
 
@@ -15,7 +20,7 @@ interface Sent {
   samples: { metric: string; valueMs: number; device: string }[];
 }
 
-function harness(over: Partial<TelemetryEnv> = {}) {
+function harness(over: Partial<TelemetryEnv> = {}, options: TelemetryOptions = {}) {
   const sent: Sent[] = [];
   const timers: { run: () => void; ms: number; live: boolean }[] = [];
   const env: TelemetryEnv = {
@@ -34,7 +39,7 @@ function harness(over: Partial<TelemetryEnv> = {}) {
     },
     ...over,
   };
-  const telemetry = createMotionTelemetry(env);
+  const telemetry = createMotionTelemetry(env, options);
   const fire = () => {
     for (const t of timers.splice(0)) if (t.live) t.run();
   };
@@ -56,7 +61,7 @@ describe("motion telemetry", () => {
     expect(h.sent[0]?.url).toBe(TELEMETRY_PATH);
     expect(h.sent[0]?.init.method).toBe("POST");
     expect(h.sent[0]?.samples).toEqual([
-      { metric: "first_preview", valueMs: 812.3, device: "desktop" },
+      { metric: "first_preview", valueMs: 812.345, device: "desktop" },
       { metric: "warm_seek", valueMs: 41, device: "desktop" },
     ]);
     expect(h.telemetry.queued()).toHaveLength(0);
@@ -78,7 +83,7 @@ describe("motion telemetry", () => {
     expect(h.sent.flatMap((s) => s.samples)).toHaveLength(170);
   });
 
-  test("keeps one live frame in ten", () => {
+  test("operational sampling keeps one live frame in ten, distinct from the trial ledger", () => {
     const h = harness();
     for (let i = 0; i < 35; i++) h.telemetry.liveFrame(16);
     expect(h.telemetry.queued().map((s) => s.metric)).toEqual([
@@ -86,6 +91,98 @@ describe("motion telemetry", () => {
       "live_frame",
       "live_frame",
     ]);
+    // The complete trial ledger still has every frame; sampling is only the sent analytics.
+    expect(h.telemetry.trial().frames).toBe(35);
+  });
+
+  test("trial_counts_every_frame_and_threshold", () => {
+    const h = harness({}, { sampling: "complete" });
+    // One 33.31 ms outlier among ten frames is exactly 1/10 slow; the unrounded value is sent so
+    // the server's threshold sees it. A 33.3 ms frame passes.
+    const values = [33.31, ...Array(9).fill(20)];
+    for (const ms of values) h.telemetry.liveFrame(ms);
+    h.telemetry.flush();
+    expect(h.sent[0]?.samples).toHaveLength(10);
+    expect(h.sent[0]?.samples.map((s) => s.valueMs)).toEqual(values);
+    expect(h.sent[0]?.samples.filter((s) => s.valueMs > SLOW_FRAME_MS)).toHaveLength(1);
+    const summary = h.telemetry.trial();
+    expect(summary).toMatchObject({
+      frames: 10,
+      slowFrames: 1,
+      slowFraction: 0.1,
+      overBudgetFrames: 1,
+    });
+    expect(summary.p95Ms).toBe(33.31);
+    expect(summary.maxMs).toBe(33.31);
+
+    const exact = createMotionTrial();
+    for (let i = 0; i < 10; i++) exact.frame(33.3);
+    expect(exact.summary().slowFrames).toBe(0);
+    expect(exact.summary().slowFraction).toBe(0);
+    const over = createMotionTrial();
+    over.frame(33.3001);
+    expect(over.summary().slowFrames).toBe(1);
+    expect(over.summary().overBudgetFrames).toBe(1);
+  });
+
+  test("operational history is bounded; a controlled run starts/resets with every frame", () => {
+    const h = harness();
+    const total = OPERATIONAL_HISTORY_LIMIT + 250;
+    for (let i = 0; i < total; i++) h.telemetry.liveFrame(i);
+    const operational = h.telemetry.trial();
+    expect(operational.frames).toBe(OPERATIONAL_HISTORY_LIMIT);
+    expect(operational.maxMs).toBe(total - 1);
+    expect(operational.p50Ms).not.toBeNull();
+    // An explicit controlled run keeps every frame beyond the operational bound, then resets.
+    h.telemetry.startTrial();
+    for (let i = 0; i < total; i++) h.telemetry.liveFrame(i);
+    h.telemetry.droppedFrame();
+    h.telemetry.failedFrame();
+    h.telemetry.pinVisible(PIN_VISIBLE_BUDGET_MS + 1);
+    const trial = h.telemetry.trial();
+    expect(trial.frames).toBe(total);
+    expect(trial.maxMs).toBe(total - 1);
+    expect(trial.dropped).toBe(1);
+    expect(trial.failed).toBe(1);
+    expect(trial.pinVisible).toMatchObject({ count: 1, overBudget: 1 });
+    h.telemetry.resetTrial();
+    expect(h.telemetry.trial()).toMatchObject({
+      frames: 0,
+      dropped: 0,
+      failed: 0,
+      pinVisible: { count: 0 },
+    });
+    // The explicit `complete` sampling option is also a controlled run with every frame.
+    const complete = harness({}, { sampling: "complete" });
+    for (let i = 0; i < total; i++) complete.telemetry.liveFrame(i);
+    expect(complete.telemetry.trial().frames).toBe(total);
+  });
+
+  test("trial counts dropped, failed and confirmed-pause-to-visible-pin timings", () => {
+    const h = harness({}, { sampling: "complete" });
+    h.telemetry.liveFrame(25);
+    h.telemetry.droppedFrame();
+    h.telemetry.droppedFrame();
+    h.telemetry.failedFrame();
+    h.telemetry.pinVisible(40);
+    h.telemetry.pinVisible(PIN_VISIBLE_BUDGET_MS + 1);
+    h.telemetry.flush();
+    const summary = h.telemetry.trial();
+    expect(summary).toMatchObject({
+      frames: 1,
+      dropped: 2,
+      failed: 1,
+      pinVisible: { count: 2, overBudget: 1, p50Ms: 40, p95Ms: PIN_VISIBLE_BUDGET_MS + 1 },
+    });
+    // Operational payload keeps the privacy boundary: only metric, value and device.
+    const payload = JSON.parse(String(h.sent[0]?.init.body)) as {
+      samples: Record<string, unknown>[];
+    };
+    expect(payload.samples.some((s) => s.metric === "pin_visible")).toBe(true);
+    for (const sample of payload.samples) {
+      expect(Object.keys(sample).sort()).toEqual(["device", "metric", "valueMs"]);
+    }
+    expect(String(h.sent[0]?.init.body)).not.toContain("dropped");
   });
 
   test("the payload holds only metric, number and device: no ids, text or titles", () => {

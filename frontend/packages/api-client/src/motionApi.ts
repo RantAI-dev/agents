@@ -26,6 +26,69 @@ export interface InviteMotionDto {
   motionIdentity: components["schemas"]["MotionVersionIdentityDto"];
 }
 
+/** A confirmed frame still from the private member or invite proof endpoint. */
+export interface MotionFrameProof {
+  bytes: Uint8Array;
+  version: number;
+  frame: number;
+  engineFingerprint: string;
+}
+
+export type MotionProofProblem = "content_type" | "headers_mismatch" | "engine_fingerprint";
+
+/** A proof response whose private headers or bytes cannot be trusted. */
+export class MotionProofError extends Error {
+  readonly code: MotionProofProblem;
+  constructor(code: MotionProofProblem) {
+    super(code);
+    this.name = "MotionProofError";
+    this.code = code;
+  }
+}
+
+const FINGERPRINT = /^motion-engine\/\d+$/;
+
+async function readFrameProof(
+  res: Response,
+  expectedVersion: number,
+  expectedFrame: number,
+): Promise<MotionFrameProof> {
+  const contentType = res.headers.get("Content-Type") ?? "";
+  if (!contentType.toLowerCase().startsWith("image/png")) {
+    throw new MotionProofError("content_type");
+  }
+  const versionRaw = res.headers.get("X-Motion-Version");
+  const frameRaw = res.headers.get("X-Motion-Frame");
+  const fingerprint = res.headers.get("X-Motion-Engine-Fingerprint");
+  if (
+    versionRaw === null ||
+    frameRaw === null ||
+    !/^\d+$/.test(versionRaw) ||
+    !/^\d+$/.test(frameRaw)
+  ) {
+    throw new MotionProofError("headers_mismatch");
+  }
+  const version = Number(versionRaw);
+  const frame = Number(frameRaw);
+  if (version !== expectedVersion || frame !== expectedFrame) {
+    throw new MotionProofError("headers_mismatch");
+  }
+  if (fingerprint === null || !FINGERPRINT.test(fingerprint)) {
+    throw new MotionProofError("engine_fingerprint");
+  }
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    version,
+    frame,
+    engineFingerprint: fingerprint,
+  };
+}
+
+const frameIndex = (frame: number) => {
+  if (!Number.isSafeInteger(frame) || frame < 0) throw new MotionProofError("headers_mismatch");
+  return encodeURIComponent(String(frame));
+};
+
 /** The file name the server put in `Content-Disposition`, or a safe default. */
 function attachmentName(header: string | null, fallback: string): string {
   const match = header ? /filename="?([^";]+)"?/i.exec(header) : null;
@@ -81,6 +144,23 @@ export function createMotionMethods(
       ),
     /** The version's poster, rendered by the native engine; for an `<img>` while the player loads. */
     motionPosterUrl: (id: string, version: number) => url(`${media(id, version)}/poster`),
+    /**
+     * One confirmed frame still from the private member route. The request is fresh (no browser
+     * cache) and its version, frame and engine headers must match what was asked for.
+     */
+    motionFrameProof: async (
+      id: string,
+      version: number,
+      frame: number,
+      signal?: AbortSignal,
+    ): Promise<MotionFrameProof> => {
+      const res = await raw(`${media(id, version)}/frames/${frameIndex(frame)}`, {
+        headers: { Accept: "image/png" },
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+      });
+      return readFrameProof(res, version, frame);
+    },
     /** One asset of a version as the server's normalized PNG; the browser never decodes film pixels. */
     motionStill: async (id: string, version: number, assetId: string) => {
       const res = await raw(`${media(id, version)}/stills/${encodeURIComponent(assetId)}`, {
@@ -195,6 +275,20 @@ export function createMotionMethods(
       return (await res.json()) as Schemas["PrismCommentDto"];
     },
     inviteMotionPosterUrl: (token: string) => url(invite(token, "/motion/poster")),
+    /** One confirmed frame still of the invited version; fresh request and matching headers. */
+    inviteMotionFrameProof: async (
+      token: string,
+      version: number,
+      frame: number,
+      signal?: AbortSignal,
+    ): Promise<MotionFrameProof> => {
+      const res = await raw(invite(token, `/motion/frames/${frameIndex(frame)}`), {
+        headers: { Accept: "image/png" },
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+      });
+      return readFrameProof(res, version, frame);
+    },
     inviteMotionStill: async (token: string, assetId: string) => {
       const res = await raw(invite(token, `/motion/stills/${encodeURIComponent(assetId)}`), {
         headers: { Accept: "image/png" },

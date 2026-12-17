@@ -326,6 +326,31 @@
 .mp-state__body {
   max-width: 34ch;
 }
+/* Confirmed frame fallback: one server still, then only its own frame controls. */
+.mp-proof__still {
+  max-height: min(52vh, 420px);
+  width: auto;
+  max-width: min(100%, 640px);
+  object-fit: contain;
+}
+.mp-proof__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  width: min(100%, 480px);
+  margin-top: 10px;
+}
+.mp-proof__controls .mp-scrub {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+.mp-proof__frame {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--rai-text-muted);
+}
 .mp-state__facts {
   display: grid;
   gap: 4px;

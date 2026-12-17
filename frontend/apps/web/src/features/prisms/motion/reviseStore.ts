@@ -9,6 +9,24 @@ import {
   type PrismVersionDto,
   type RantaiApi,
 } from "@rantai/api-client";
+import type { LineageMaps } from "./compare";
+import {
+  type CompareView,
+  type MotionRevise,
+  POLL_DEFAULT,
+  POLL_MAX,
+  POLL_MIN,
+  type ReviseProblem,
+  type ReviseStage,
+  keyFor,
+  problemOf,
+} from "./reviseSupport";
+export type {
+  CompareView,
+  MotionRevise,
+  ReviseProblem,
+  ReviseStage,
+} from "./reviseSupport";
 import { newKey } from "./composer";
 import type { SceneCheck } from "./engine";
 import { type MotionThreadView, type ThreadFilter, shownBy } from "./reviewModel";
@@ -18,82 +36,21 @@ import {
   type ReviseScope,
   affectedFrames,
   affectedLayers,
-  declaredRetimes,
   eligibleRoots,
   endedOutcomes,
   isWorking,
   selectionBlock,
   threadRef,
 } from "./reviseModel";
+import {
+  type AfterAcknowledgement,
+  afterProofMatches,
+  proposalCompareBuildKey,
+} from "./reviseProof";
 import type { MotionScene } from "./scene";
 import { pausedBy } from "./switches";
 
-export type ReviseStage =
-  | "select"
-  | "confirm"
-  | "sending"
-  | "working"
-  | "ready"
-  | "accepting"
-  | "ended";
-
-export type ReviseProblem =
-  /** The film has a newer version than the one being revised. */
-  | { kind: "newer" }
-  /** A selected note, its placement or the preview changed on the server. */
-  | { kind: "changed" }
-  | { kind: "denied" }
-  | { kind: "invalid" }
-  /** The request may not have arrived; the same key makes a retry safe. */
-  | { kind: "offline" }
-  /** The server turned agent edits off; versions stay viewable. */
-  | { kind: "paused" };
-
-/** What the comparison plays: the base version beside the candidate the engine checked. */
-export interface CompareView {
-  proposalId: string;
-  baseVersion: number;
-  nextVersion: number;
-  before: MotionScene;
-  after: SceneCheck;
-  frames: [number, number][];
-  layers: string[];
-  /** Shots the proposal declares a new length for (`setShotDuration`): their local time links. */
-  retimed: readonly string[];
-}
-
-export interface MotionRevise {
-  /** Editors on a motion film may ask; everyone else never sees the controls. */
-  available: boolean;
-  stage: ReviseStage;
-  chosen: readonly string[];
-  blockOf: (rootId: string) => string | null;
-  scope: ReviseScope;
-  approvals: Approvals;
-  instruction: string;
-  proposal: MotionProposalDto | null;
-  resolve: ReadonlySet<string>;
-  problem: ReviseProblem | null;
-  compare: CompareView | null;
-  toggle: (rootId: string) => void;
-  clear: () => void;
-  /** The drawer's filter: the selection is cut to what it shows; an open confirmation closes. */
-  setFilter: (filter: ThreadFilter) => void;
-  review: () => void;
-  back: () => void;
-  setScope: (scope: ReviseScope) => void;
-  setApproval: (key: keyof Approvals, on: boolean) => void;
-  setInstruction: (text: string) => void;
-  submit: () => Promise<void>;
-  cancel: () => Promise<void>;
-  discard: () => Promise<void>;
-  toggleResolve: (rootId: string) => void;
-  accept: () => Promise<void>;
-  /** After a newer version appeared: drop this preview and start from the latest version. */
-  restart: () => Promise<void>;
-  /** Leaves an ended or failed proposal and returns to the threads, keeping the selection. */
-  backToSelection: () => void;
-}
+export { type AfterAcknowledgement, proposalCompareBuildKey } from "./reviseProof";
 
 export interface ReviseInputs {
   enabled: boolean;
@@ -121,10 +78,6 @@ export interface ReviseDeps {
   schedule: (run: () => void, ms: number) => () => void;
 }
 
-const POLL_MIN = 500;
-const POLL_MAX = 10_000;
-const POLL_DEFAULT = 1500;
-
 interface State {
   stage: ReviseStage;
   chosen: string[];
@@ -137,6 +90,14 @@ interface State {
   filter: ThreadFilter;
   /** What the confirmation showed; a request carries exactly these or nothing. */
   confirmed: MotionProposalThreadRef[] | null;
+  /** The visible exact After slot a person already inspected for this candidate. */
+  after: AfterAcknowledgement | null;
+  /** Loads older than this generation are stale; raised when a candidate reloads/unmounts. */
+  afterMin: number;
+  comparing: boolean;
+  compareVisible: boolean;
+  /** Monotonic epoch for the active comparison session; remounts get a fresh one. */
+  slotEpoch: number;
 }
 
 const INITIAL: State = {
@@ -150,23 +111,12 @@ const INITIAL: State = {
   proposal: null,
   resolve: new Set(),
   problem: null,
+  after: null,
+  afterMin: 0,
+  comparing: false,
+  compareVisible: false,
+  slotEpoch: 0,
 };
-
-function problemOf(err: unknown): ReviseProblem {
-  if (pausedBy(err, "proposals")) return { kind: "paused" };
-  if (!(err instanceof ApiRequestError)) return { kind: "offline" };
-  if (err.code === "prism_conflict") return { kind: "newer" };
-  if (err.status === 409) return { kind: "changed" };
-  if (err.status === 401 || err.status === 403 || err.status === 404) return { kind: "denied" };
-  if (err.status === 400) return { kind: "invalid" };
-  return { kind: "offline" };
-}
-
-/** A retried click reuses its key only for the identical request, so the server replays it. */
-function keyFor(slot: { key: string; body: string } | null, body: unknown) {
-  const text = JSON.stringify(body);
-  return slot?.body === text ? slot : { key: newKey(), body: text };
-}
 
 export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInputs) {
   let s: State = INITIAL;
@@ -184,6 +134,17 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     snapshot = null;
     for (const l of [...listeners]) l();
   };
+  const cleared = (): Partial<State> => ({
+    stage: "select",
+    proposal: null,
+    problem: null,
+    resolve: new Set(),
+    after: null,
+    afterMin: 0,
+    comparing: false,
+    compareVisible: false,
+    slotEpoch: s.slotEpoch + 1,
+  });
   const viewOf = (id: string) => inputs.views.find((v) => v.root.id === id);
   const onLatest = () => inputs.version === inputs.latest;
   const eligible = () =>
@@ -226,6 +187,27 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       );
     });
 
+  /** Whether a proof names exactly this candidate's current visible exact After slot. */
+  const proofMatches = (
+    proof: AfterAcknowledgement,
+    p: MotionProposalDto | null,
+    current: ReviseInputs = inputs,
+  ): boolean =>
+    s.comparing &&
+    s.compareVisible &&
+    afterProofMatches(proof, p, {
+      prismId: deps().prismId,
+      version: current.version,
+      minGeneration: s.afterMin,
+      slotEpoch: s.slotEpoch,
+      check: current.check,
+    });
+  const verifiedFor = (
+    p: MotionProposalDto | null,
+    current: ReviseInputs = inputs,
+    after = s.after,
+  ) => after !== null && proofMatches(after, p, current);
+
   const stopPolling = () => {
     stopPoll?.();
     stopPoll = null;
@@ -233,21 +215,51 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
 
   const settle = (proposal: MotionProposalDto) => {
     if (isWorking(proposal.state)) {
-      set({ proposal, stage: "working" });
+      set({
+        proposal,
+        stage: "working",
+        after: null,
+        afterMin: 0,
+        comparing: false,
+        compareVisible: false,
+        slotEpoch: s.slotEpoch + 1,
+      });
       return true;
     }
     if (proposal.state === "ready") {
       const addressed = proposal.outcomes
         .filter((o) => o.result === "addressed")
         .map((o) => o.rootId);
-      set({ proposal, stage: "ready", resolve: new Set(addressed), problem: null });
+      set({
+        proposal,
+        stage: "ready",
+        resolve: new Set(addressed),
+        problem: null,
+        after: null,
+        afterMin: 0,
+        comparing: true,
+        compareVisible: true,
+        slotEpoch: s.slotEpoch + 1,
+      });
       deps().announce("Preview ready. Compare Before and After.");
     } else if (proposal.state === "accepted" && proposal.acceptedVersion) {
-      set({ ...INITIAL, filter: s.filter });
+      set({
+        ...INITIAL,
+        filter: s.filter,
+        slotEpoch: s.slotEpoch + 1,
+      });
       deps().showLatest();
     } else {
       // An ended run keeps only what can still be true of it; nothing it planned was applied.
-      set({ proposal: { ...proposal, outcomes: endedOutcomes(proposal) }, stage: "ended" });
+      set({
+        proposal: { ...proposal, outcomes: endedOutcomes(proposal) },
+        stage: "ended",
+        after: null,
+        afterMin: 0,
+        comparing: false,
+        compareVisible: false,
+        slotEpoch: s.slotEpoch + 1,
+      });
     }
     return false;
   };
@@ -308,6 +320,11 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       misses = 0;
       set({
         stage: "working",
+        after: null,
+        afterMin: 0,
+        comparing: false,
+        compareVisible: false,
+        slotEpoch: s.slotEpoch + 1,
         proposal: {
           id: created.id,
           state: created.state,
@@ -330,7 +347,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
   const drop = async (announce: string) => {
     const id = s.proposal?.id;
     stopPolling();
-    set({ stage: "select", proposal: null, problem: null, resolve: new Set() });
+    set(cleared());
     deps().announce(announce);
     // The local view is already back on the saved cut; the server only forgets the candidate.
     if (id)
@@ -342,6 +359,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
   const accept = async () => {
     const p = s.proposal;
     if (!p || s.stage !== "ready" || !p.candidateDigest) return;
+    if (!verifiedFor(p)) return;
     const body = {
       expectedBaseVersion: p.baseVersion,
       candidateDigest: p.candidateDigest,
@@ -357,7 +375,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
         acceptSlot.key,
       );
       acceptSlot = null;
-      set({ ...INITIAL, filter: s.filter });
+      set({ ...INITIAL, filter: s.filter, slotEpoch: s.slotEpoch + 1 });
       deps().saved(version);
       await deps().reloadComments();
       deps().announce(`Saved v${version.version}.`);
@@ -410,11 +428,77 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       if (!resolve.delete(id)) resolve.add(id);
       set({ resolve });
     },
+    acknowledgeAfter: (proof: AfterAcknowledgement) => {
+      if (s.stage !== "ready" || !proofMatches(proof, s.proposal, inputs)) return;
+      const known = s.after;
+      if (
+        known &&
+        known.proposalId === proof.proposalId &&
+        known.candidateDigest === proof.candidateDigest &&
+        known.baseVersion === proof.baseVersion &&
+        known.nextVersion === proof.nextVersion &&
+        known.buildKey === proof.buildKey &&
+        known.generation === proof.generation &&
+        known.frame === proof.frame &&
+        known.exact === proof.exact &&
+        known.visible === proof.visible
+      ) {
+        return;
+      }
+      set({ after: proof });
+    },
+    invalidateAfter: (proposalId?: string, generation?: number) => {
+      if (
+        proposalId !== undefined &&
+        s.after?.proposalId !== proposalId &&
+        s.proposal?.id !== proposalId
+      ) {
+        return;
+      }
+      const min =
+        generation !== undefined && Number.isSafeInteger(generation) && generation > 0
+          ? Math.max(s.afterMin, generation)
+          : s.afterMin;
+      if (!s.after && min === s.afterMin) return;
+      set({ after: null, afterMin: min });
+    },
+    setCompareVisible: (visible: boolean) => {
+      if (!s.comparing) {
+        if (!visible && s.compareVisible) set({ compareVisible: false, after: null });
+        return;
+      }
+      if (s.compareVisible === visible) return;
+      set({
+        compareVisible: visible,
+        after: null,
+        slotEpoch: s.slotEpoch + 1,
+      });
+    },
+    leaveCompare: () => {
+      if (!s.comparing || (s.stage !== "ready" && s.stage !== "accepting")) return;
+      set({
+        comparing: false,
+        compareVisible: false,
+        after: null,
+        slotEpoch: s.slotEpoch + 1,
+      });
+      deps().announce("Preview kept. Compare again when you're ready.");
+    },
+    showCompare: () => {
+      if (s.comparing || !s.proposal || (s.stage !== "ready" && s.stage !== "accepting")) return;
+      if (!compareView()) return;
+      set({
+        comparing: true,
+        compareVisible: true,
+        after: null,
+        slotEpoch: s.slotEpoch + 1,
+      });
+    },
     accept,
     restart: async () => {
       const id = s.proposal?.id;
       stopPolling();
-      set({ stage: "select", proposal: null, problem: null, resolve: new Set() });
+      set(cleared());
       deps().showLatest();
       if (id)
         await deps()
@@ -423,7 +507,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     },
     backToSelection: () => {
       stopPolling();
-      set({ stage: "select", proposal: null, problem: null, resolve: new Set() });
+      set(cleared());
     },
   };
 
@@ -435,13 +519,15 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     if (!before) return null;
     return {
       proposalId: p.id,
+      slotEpoch: s.slotEpoch,
       baseVersion: p.baseVersion,
-      nextVersion: inputs.latest + 1,
+      nextVersion: p.baseVersion + 1,
+      candidateDigest: p.candidateDigest ?? "",
+      lineage: p.lineage ?? null,
       before,
       after: inputs.check(p.candidateBody),
       frames: affectedFrames(p),
       layers: affectedLayers(p),
-      retimed: declaredRetimes(p),
     };
   }
 
@@ -459,6 +545,9 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       resolve: s.resolve,
       problem: s.problem,
       compare: compareView(),
+      afterVerified: verifiedFor(s.proposal),
+      comparing: s.comparing,
+      compareVisible: s.compareVisible,
     };
   }
 
@@ -478,6 +567,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       }
       if (next.stamp === inputs.stamp && next.enabled === inputs.enabled) return;
       inputs = next;
+      if (s.after && !proofMatches(s.after, s.proposal, next)) s = { ...s, after: null };
       snapshot = null;
       // A note that left the eligible set leaves the selection; it is not restored later.
       if (s.stage === "select") s = { ...s, chosen: effective() };

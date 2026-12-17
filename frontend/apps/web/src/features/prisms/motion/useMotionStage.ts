@@ -2,11 +2,12 @@
 // device, fetches stills with the user's session, and reports what the adapter confirms. The canvas
 // keeps the last picture until the next build is ready.
 
+import type { MotionFrameProof } from "@rantai/api-client";
 import { EngineError } from "@rantai/motion-engine";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { type MotionAdapter, type Presented, createMotionAdapter } from "./adapter";
 import { MAX_READ_SCHEMA, engineAssets } from "./engine";
-import { type WorkerLike, createEngineClient } from "./engineClient";
+import { type FrameSurface, type WorkerLike, createEngineClient, epochNow } from "./engineClient";
 import type { MotionScene } from "./scene";
 import { motionTelemetry, nowMs } from "./telemetry";
 import type { FailureCode, PaintMode, StillBytes } from "./workerProtocol";
@@ -17,6 +18,47 @@ export interface StageState {
   /** The last frame the adapter confirmed as painted. */
   frame: number;
   playing: boolean;
+  /** The current picture is the engine's exact output for the loaded build. */
+  exact: boolean;
+  /** A newer request or a new build is pending. */
+  pending: boolean;
+  /** Identity of the current presentation; null before the first one. */
+  buildKey: string | null;
+  version: number | null;
+  /** Candidate/content identity of the load this picture belongs to; null while none is shown. */
+  slotKey: string | null;
+  generation: number;
+}
+
+/** A presented event belongs to the load generation that is current on the page. */
+export function presentationBelongsTo(
+  geometryRevision: number,
+  loadedGeneration: number | null,
+): boolean {
+  return loadedGeneration !== null && geometryRevision === loadedGeneration;
+}
+
+/** A paused exact frame repaints at the new size; a pending newer seek keeps its target. */
+export function shouldRepaintForResize(
+  presented: Presented | null,
+  playing: boolean,
+  pendingFrame: number | null = null,
+): number | null {
+  if (playing) return null;
+  if (pendingFrame !== null) return pendingFrame;
+  if (!presented || !presented.exact) return null;
+  return presented.frame;
+}
+
+/** Overlays belong only to the settled exact picture of this build and version. */
+export function overlaysAllowed(state: StageState, buildKey: string, version: number): boolean {
+  return (
+    state.status === "ready" &&
+    state.exact &&
+    !state.pending &&
+    state.buildKey === buildKey &&
+    state.version === version
+  );
 }
 
 export interface MotionStage {
@@ -75,6 +117,8 @@ export interface MotionMedia {
   posterUrl: string | null;
   /** One asset as the server's normalized PNG (§7.5): the browser never decodes film pixels. */
   still: (assetId: string) => Promise<Uint8Array>;
+  /** A confirmed frame still; present only on saved versions with proof fallback. */
+  frameProof?: (frame: number, signal?: AbortSignal) => Promise<MotionFrameProof>;
 }
 
 /** Each asset's normalized PNG from the server; any failure is `asset_unavailable`. */
@@ -111,13 +155,12 @@ function bind(canvas: HTMLCanvasElement, media: () => MotionMedia | undefined): 
     known.timer = null;
     return known;
   }
-  const offscreen = canvas.transferControlToOffscreen();
   const worker = new Worker(new URL("./engineWorker.ts", import.meta.url), {
     type: "module",
     name: "motion-engine",
   });
-  const client = createEngineClient(worker as unknown as WorkerLike);
-  client.init(engineAssets(), offscreen);
+  const client = createEngineClient(worker as unknown as WorkerLike, { now: epochNow });
+  client.init(engineAssets(), canvas as unknown as FrameSurface);
   const adapter = createMotionAdapter({
     prepare: async (scene) => {
       const stills = await fetchStills(scene, media());
@@ -125,15 +168,22 @@ function bind(canvas: HTMLCanvasElement, media: () => MotionMedia | undefined): 
     },
     paint: (scene, frame, mode) => {
       const { width, height } = paintSize(scene, canvas.clientWidth, window.devicePixelRatio, mode);
-      const started = nowMs();
       const painted = client.paint(frame, mode, width, height);
       if (mode === "live") {
         painted.then(
-          () => motionTelemetry().liveFrame(nowMs() - started),
-          () => undefined,
+          ({ ms }) => motionTelemetry().liveFrame(ms),
+          (error: unknown) => {
+            if (!(error instanceof EngineError && error.code === "superseded")) {
+              motionTelemetry().failedFrame();
+            }
+          },
         );
       }
       return painted;
+    },
+    discardPaint: () => client.cancelPaint(),
+    dropped: (_frame, mode) => {
+      if (mode === "live") motionTelemetry().droppedFrame();
     },
     now: () => performance.now(),
     requestFrame: (cb) => requestAnimationFrame(() => cb()),
@@ -160,7 +210,7 @@ function release(canvas: HTMLCanvasElement) {
 const supported = (canvas: HTMLCanvasElement) =>
   typeof Worker !== "undefined" &&
   typeof WebAssembly !== "undefined" &&
-  typeof canvas.transferControlToOffscreen === "function";
+  typeof canvas.getContext === "function";
 
 export function useMotionStage(
   scene: MotionScene,
@@ -173,6 +223,8 @@ export function useMotionStage(
      * Given only for the reviewing player, whose timings are `first_preview` and `warm_seek`.
      */
     opening?: { at: number | null } | undefined;
+    /** Content identity of the load (e.g. a candidate digest), bound to every presentation. */
+    contentKey?: string | undefined;
   },
 ): MotionStage {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -183,7 +235,19 @@ export function useMotionStage(
     reason: null,
     frame: 0,
     playing: false,
+    exact: false,
+    pending: true,
+    buildKey: null,
+    version: null,
+    slotKey: null,
+    generation: 0,
   });
+  const loaded = useRef<{
+    buildKey: string;
+    version: number;
+    generation: number;
+    slotKey: string;
+  } | null>(null);
   const seq = useRef(0);
   const generation = useRef(0);
   const last = useRef<Presented | null>(null);
@@ -192,7 +256,10 @@ export function useMotionStage(
   const opening = useRef(options.opening);
   opening.current = options.opening;
   const shown = useRef(false);
+  const playingRef = useRef(false);
   const seekAt = useRef<{ seq: number; at: number } | null>(null);
+  /** The newest explicit seek still awaiting its exact presentation. */
+  const pendingSeek = useRef<{ seq: number; frame: number } | null>(null);
   // A picture from the previous build is not the version being reviewed.
   const ofThisBuild = (p: Presented | null) =>
     p && p.geometryRevision === generation.current ? p : null;
@@ -202,7 +269,14 @@ export function useMotionStage(
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (!supported(canvas)) {
-      setState((s) => ({ ...s, status: "failed", reason: "engine_unavailable" }));
+      setState((s) => ({
+        ...s,
+        status: "failed",
+        reason: "engine_unavailable",
+        exact: false,
+        pending: false,
+        playing: false,
+      }));
       return;
     }
     const { adapter: next } = bind(canvas, () => media.current);
@@ -220,6 +294,16 @@ export function useMotionStage(
     };
     const off = next.subscribe((e) => {
       if (e.type === "presented") {
+        const target = loaded.current;
+        // A late paint from a superseded build generation is never the current picture.
+        if (!target || !presentationBelongsTo(e.geometryRevision, target.generation)) return;
+        if (
+          pendingSeek.current &&
+          e.seq >= pendingSeek.current.seq &&
+          e.frame === pendingSeek.current.frame
+        ) {
+          pendingSeek.current = null;
+        }
         if (e.exact) timed(e.seq);
         last.current = {
           token: e.token,
@@ -228,10 +312,36 @@ export function useMotionStage(
           geometryRevision: e.geometryRevision,
           exact: e.exact,
         };
-        setState((s) => ({ ...s, status: "ready", reason: null, frame: e.frame }));
-      } else if (e.type === "playback") setState((s) => ({ ...s, playing: e.playing }));
-      else if (e.type === "failed") {
-        setState((s) => ({ ...s, status: "failed", reason: e.reason, playing: false }));
+        const settled = next.settled();
+        setState((s) => ({
+          ...s,
+          status: "ready",
+          reason: null,
+          frame: e.frame,
+          exact: e.exact,
+          pending: settled === null,
+          buildKey: target.buildKey,
+          version: target.version,
+          slotKey: target.slotKey,
+          generation: target.generation,
+        }));
+      } else if (e.type === "playback") {
+        playingRef.current = e.playing;
+        setState((s) => ({
+          ...s,
+          playing: e.playing,
+          pending: e.playing || next.settled() === null,
+        }));
+      } else if (e.type === "failed") {
+        pendingSeek.current = null;
+        setState((s) => ({
+          ...s,
+          status: "failed",
+          reason: e.reason,
+          playing: false,
+          exact: false,
+          pending: false,
+        }));
       }
     });
     // A paused frame follows the element's size and pixel ratio; the frame number stays.
@@ -242,12 +352,16 @@ export function useMotionStage(
         : new ResizeObserver(() => {
             if (canvas.clientWidth === width) return;
             width = canvas.clientWidth;
-            const shown = last.current;
-            if (shown && !shown.exact) return;
-            if (shown) {
-              seq.current += 1;
-              next.seek(shown.frame, seq.current);
-            }
+            const frame = shouldRepaintForResize(
+              last.current,
+              playingRef.current,
+              pendingSeek.current?.frame ?? null,
+            );
+            if (frame === null) return;
+            seq.current += 1;
+            pendingSeek.current = { seq: seq.current, frame };
+            setState((s) => ({ ...s, pending: true, exact: false }));
+            next.seek(frame, seq.current);
           });
     ro?.observe(canvas);
     const hidden = () => document.hidden && next.pause();
@@ -265,13 +379,30 @@ export function useMotionStage(
   useEffect(() => {
     if (!adapter) return;
     generation.current += 1;
+    pendingSeek.current = null;
+    const slotKey = options.contentKey ?? `${options.buildKey}:${options.version}`;
+    loaded.current = {
+      buildKey: options.buildKey,
+      version: options.version,
+      generation: generation.current,
+      slotKey,
+    };
+    setState((s) => ({
+      ...s,
+      pending: true,
+      exact: false,
+      buildKey: options.buildKey,
+      version: options.version,
+      slotKey: null,
+      generation: generation.current,
+    }));
     adapter.load({
       buildKey: options.buildKey,
       version: options.version,
       generation: generation.current,
       scene,
     });
-  }, [adapter, scene, options.buildKey, options.version]);
+  }, [adapter, scene, options.buildKey, options.version, options.contentKey]);
 
   return {
     canvasRef,
@@ -280,20 +411,35 @@ export function useMotionStage(
     state,
     seek: (frame) => {
       seq.current += 1;
+      pendingSeek.current = { seq: seq.current, frame };
+      setState((s) => ({ ...s, pending: true, exact: false }));
       // Only a paused seek ends on an exact frame; one during playback paints live.
       seekAt.current =
-        shown.current && !state.playing ? { seq: seq.current, at: nowMs() } : seekAt.current;
+        shown.current && !playingRef.current ? { seq: seq.current, at: nowMs() } : seekAt.current;
       adapter?.seek(frame, seq.current);
     },
     presented: () => last.current,
     freeze: () => {
       seq.current += 1;
-      return ofThisBuild(adapter?.freeze(seq.current) ?? null);
+      const frozen = ofThisBuild(adapter?.freeze(seq.current) ?? null);
+      if (!frozen) setState((s) => ({ ...s, pending: true, exact: false }));
+      return frozen;
     },
     whenSettled: () => (adapter ? adapter.whenSettled().then(ofThisBuild) : Promise.resolve(null)),
     retry: () => {
       last.current = null;
-      setState({ status: "loading", reason: null, frame: state.frame, playing: false });
+      setState({
+        status: "loading",
+        reason: null,
+        frame: state.frame,
+        playing: false,
+        exact: false,
+        pending: true,
+        buildKey: null,
+        version: null,
+        slotKey: null,
+        generation: 0,
+      });
       setAttempt((a) => a + 1);
     },
   };

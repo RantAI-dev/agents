@@ -4,6 +4,7 @@
 
 import type { MotionProposalDto, PrismVersionDto } from "@rantai/api-client";
 import { type SeenRequest, errorEnvelope, json } from "../../../lib/testing";
+import type { VersionLineage } from "./compare";
 import type { SceneCheck } from "./engine";
 import type { CompareView } from "./reviseStore";
 import type { MotionScene } from "./scene";
@@ -119,18 +120,57 @@ export function proposalRoute(script: ProposalScript) {
   };
 }
 
+/** The server-shaped identity lineage between two cuts in tests (production reads it from the API). */
+export function testLineage(
+  before: MotionScene,
+  after: MotionScene,
+  fromVersion: number,
+  toVersion: number,
+): VersionLineage {
+  const interval = (scene: MotionScene, id: string) => {
+    const shot = scene.scenes.find((s) => s.id === id);
+    return shot
+      ? ([shot.startFrame, shot.startFrame + shot.durationFrames] as [number, number])
+      : null;
+  };
+  const shots: VersionLineage["shots"][number][] = [];
+  const tombstones: VersionLineage["tombstones"][number][] = [];
+  for (const shot of before.scenes) {
+    const old = interval(before, shot.id);
+    const next = interval(after, shot.id);
+    if (!old) continue;
+    if (!next) {
+      tombstones.push({ shotId: shot.id, old });
+      continue;
+    }
+    const retimed = old[1] - old[0] !== next[1] - next[0];
+    shots.push({
+      shotId: shot.id,
+      old,
+      new: next,
+      retimed,
+      retimedBySetShotDuration: retimed,
+    });
+  }
+  return { schema: 1, fromVersion, toVersion, shots, tombstones };
+}
+
 /** The comparison of the base film and the candidate, changed over frames 30–90. */
 export function compareView(
   after: SceneCheck = testEngine().check(JSON.stringify(candidateFilm())),
 ): CompareView {
+  const before = reviewFilm();
+  const afterScene = after.ok ? after.scene : before;
   return {
     proposalId: "pr1",
+    slotEpoch: 1,
     baseVersion: 2,
     nextVersion: 3,
-    before: reviewFilm(),
+    candidateDigest: "sha256:abc",
+    lineage: testLineage(before, afterScene, 2, 3),
+    before,
     after,
     frames: [[30, 90]],
     layers: ["reveal_headline"],
-    retimed: [],
   };
 }

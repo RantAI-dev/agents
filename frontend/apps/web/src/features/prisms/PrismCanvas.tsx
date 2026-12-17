@@ -1,6 +1,6 @@
-import type { PrismDetailDto, PrismVersionDto, RantaiApi } from "@rantai/api-client";
+import type { PrismDetailDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import "./prismCanvas.css";
 import { Popover } from "./CanvasMenus";
 import { CheckNote } from "./CheckNote";
@@ -8,6 +8,8 @@ import { OldVersionFix } from "./OldVersionFix";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { PrismPreview } from "./PrismPreview";
 import { PrismTitleMenu } from "./PrismTitleMenu";
+import { previousVersion, sortedVersions } from "./prismVersions";
+export { previousVersion, sortedVersions } from "./prismVersions";
 import { SharePopover } from "./SharePopover";
 import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
@@ -15,11 +17,18 @@ import { canvasDownloads } from "./canvasDownloads";
 import { CanvasGlyph } from "./canvasGlyphs";
 import { useFocusReturn } from "./focusReturn";
 import { MotionReviewPanel } from "./motion/MotionReviewPanel";
+import { MotionSavedCompare } from "./motion/MotionSavedCompare";
+import { useMotionEngine } from "./motion/engine";
 import { MotionExportPanel } from "./motion/export/MotionExportPanel";
 import type { IdentityRefreshControl } from "./motion/identityRefresh";
+import { motionMedia } from "./motion/media";
 import { filterCounts } from "./motion/reviewModel";
+import { useSavedCompareLeave } from "./motion/savedCompareLeave";
 import { loadMotionSwitches } from "./motion/switches";
 import { useMotionReview } from "./motion/useMotionReview";
+import { loadedPlayerIdentity } from "./motion/versionIdentity";
+import { createVersionIdentityAdapter } from "./motion/versionIdentityAdapter";
+import { duplicatePrism, renamePrism } from "./prismCanvasActions";
 import {
   type CommentThread,
   commentedLineCounts,
@@ -73,19 +82,6 @@ export interface PrismCanvasProps {
    */
   onVersionsChanged?: ((select: number | null) => void) | undefined;
 }
-/** Ascending versions, so the stepper and Diff can find neighbours. */
-export function sortedVersions(detail: PrismDetailDto): PrismVersionDto[] {
-  return [...detail.versions].sort((a, b) => a.version - b.version);
-}
-export function previousVersion(
-  versions: readonly PrismVersionDto[],
-  version: number,
-): PrismVersionDto | null {
-  let best: PrismVersionDto | null = null;
-  for (const v of versions)
-    if (v.version < version && (!best || v.version > best.version)) best = v;
-  return best;
-}
 /** The unified Prism surface: toolbar, live preview, source and diff for one exact version. */
 export function PrismCanvas({
   api,
@@ -106,6 +102,10 @@ export function PrismCanvas({
 }: PrismCanvasProps) {
   const [tab, setTab] = useState<CanvasTab>(initialTab);
   const [previewMounted, setPreviewMounted] = useState(initialTab === "preview");
+  const previewHost = useRef<HTMLDivElement>(null);
+  const leaveSavedCompare = useSavedCompareLeave(previewHost, tab, setTab, () =>
+    setPreviewMounted(true),
+  );
   const [viewport, setViewport] = useState<ViewportId>(initialViewport);
   const [sharing, setSharing] = useState(false);
   const [shareTab, setShareTab] = useState<"share" | "export">("share");
@@ -126,7 +126,7 @@ export function PrismCanvas({
     setDisplayTitle(prism.title);
   }, [prism.title]);
   const kind = asPrismKind(prism.kind);
-  const versions = sortedVersions(detail);
+  const versions = useMemo(() => sortedVersions(detail), [detail]);
   const latest = latestVersion(detail);
   const current = versions.find((v) => v.version === selected) ?? latest;
   const version = current?.version ?? 0;
@@ -153,6 +153,13 @@ export function PrismCanvas({
 
   const cmt = usePrismComments(api, prism.id, version, setNotice);
   const motion = kind === "motion";
+  const engine = useMotionEngine();
+  const identity = createVersionIdentityAdapter({
+    versions,
+    loaded: loadedPlayerIdentity(engine),
+    mediaFor: motion ? (v) => motionMedia(api, prism.id, v) : undefined,
+    refreshFor: (v) => (v === version ? identityRefresh : undefined),
+  });
   // The workspace's Motion switches; an invite page learns them only from refusals.
   useEffect(() => {
     if (motion) void loadMotionSwitches(api);
@@ -175,6 +182,12 @@ export function PrismCanvas({
     showLatest: () => onVersionsChanged?.(null),
     saved: (v) => onVersionsChanged?.(v.version),
   });
+  const previewActive = tab === "preview";
+  // A hidden preview tab never leaves the comparison mounted as if it could verify or accept.
+  useEffect(() => {
+    if (!motion || !review.revise.comparing) return;
+    review.revise.setCompareVisible(previewActive);
+  }, [motion, previewActive, review.revise.comparing, review.revise.setCompareVisible]);
   const canPinPreview = isFrameKind(kind);
   const previewPins = previewPinsForVersion(cmt.comments, version);
   const codeLineCounts = commentedLineCounts(cmt.comments);
@@ -259,28 +272,9 @@ export function PrismCanvas({
     notify: setNotice,
   });
 
-  const renamePrism = async (nextTitle: string) => {
-    const prevTitle = displayTitle;
-    setDisplayTitle(nextTitle);
-    try {
-      const saved = await api.updatePrism(prism.id, { title: nextTitle });
-      setDisplayTitle(saved.title);
-      setNotice(`Renamed to "${saved.title}".`);
-    } catch {
-      setDisplayTitle(prevTitle);
-      setNotice("Couldn't rename this Prism.");
-    }
-  };
-
-  const duplicateThisPrism = () => {
-    void api
-      .duplicatePrism(prism.id, { title: `${displayTitle} (Copy)`, version })
-      .then((copy) => {
-        setNotice(`Duplicated as "${copy.title}".`);
-        onExpand?.();
-      })
-      .catch(() => setNotice("Couldn't duplicate this Prism."));
-  };
+  const rename = (nextTitle: string) =>
+    renamePrism(api, prism.id, displayTitle, nextTitle, setDisplayTitle, setNotice);
+  const duplicate = () => duplicatePrism(api, prism.id, displayTitle, version, setNotice, onExpand);
 
   const openShareTab = (next: "share" | "export") => {
     setShareTab(next);
@@ -306,12 +300,12 @@ export function PrismCanvas({
             versions={versions}
             activeTab={tab}
             copied={copied}
-            onRename={renamePrism}
+            onRename={rename}
             onSelectVersion={onSelect}
             onSelectDiff={() => setTab("diff")}
             onOpenShare={openShareTab}
             onCopySource={() => void copyText(body).then(setCopied)}
-            onDuplicate={duplicateThisPrism}
+            onDuplicate={duplicate}
             onExpand={onExpand}
             onClose={onClose}
           />
@@ -484,6 +478,7 @@ export function PrismCanvas({
             <div className="pc-stage-main">
               {previewMounted ? (
                 <div
+                  ref={previewHost}
                   className={cx("pc-preview-host", tab !== "preview" && "pc-preview-host--hidden")}
                   aria-hidden={tab !== "preview" || undefined}
                 >
@@ -518,6 +513,8 @@ export function PrismCanvas({
                     motionIdentity={current?.motionIdentity}
                     contentSha256={current?.contentSha256}
                     identityRefresh={identityRefresh}
+                    active={previewActive}
+                    savedEngineFingerprint={current ? identity.savedEngineFingerprint(current) : null}
                   />
                 </div>
               ) : null}
@@ -535,12 +532,24 @@ export function PrismCanvas({
                   }}
                 />
               ) : tab === "diff" ? (
-                <DiffView
-                  before={prev?.bodyContent ?? null}
-                  after={body}
-                  fromLabel={prev ? `v${prev.version}` : ""}
-                  toLabel={`v${version}`}
-                />
+                motion ? (
+                  <MotionSavedCompare
+                    api={api}
+                    prismId={prism.id}
+                    title={prism.title}
+                    versions={versions}
+                    selectedVersion={version}
+                    onLeave={leaveSavedCompare}
+                    identityOf={identity.identityOf}
+                  />
+                ) : (
+                  <DiffView
+                    before={prev?.bodyContent ?? null}
+                    after={body}
+                    fromLabel={prev ? `v${prev.version}` : ""}
+                    toLabel={`v${version}`}
+                  />
+                )
               ) : null}
             </div>
             {commentsOpen ? (

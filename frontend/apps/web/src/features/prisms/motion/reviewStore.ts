@@ -12,6 +12,7 @@ import {
   type ReplyDraft,
   draftChoice,
   drafts,
+  frameOnlyDraft,
   markIn,
   markOut,
   newDraft,
@@ -24,8 +25,9 @@ import {
 } from "./composer";
 import { type EngineState, type SceneCheck, geometryCache } from "./engine";
 import type { MotionGeometry } from "./geometry";
-import { type Capture, type FrozenFrame, captureChoices, layerChoices } from "./pins";
+import { type Capture, FRAME_CHOICE, type FrozenFrame, captureChoices, layerChoices } from "./pins";
 import type { PlayRange } from "./playback";
+import type { ConfirmedProof } from "./proof";
 import {
   type MotionThreadView,
   type ReviewPin,
@@ -37,107 +39,29 @@ import {
 import type { MotionScene } from "./scene";
 import { checkSavedVersion } from "./versionIdentity";
 
-type CommandBody =
-  | { version: number; kind: "seek"; frame: number }
-  | { version: number; kind: "range"; range: PlayRange }
-  | { version: number; kind: "stop" };
-/** What the drawer asks the player to do; `nonce` makes a repeated request run again. */
-export type PlayerCommand = CommandBody & { nonce: number };
-
-export interface PendingNote {
-  key: string;
-  body: string;
-  time: string;
-  target: string;
-}
-
-export interface ReviewCore {
-  prismId: string;
-  version: number;
-  latest: number;
-  versions: readonly number[];
-  scene: MotionScene | null;
-  /** Null while the engine loads or when the version can't play; frame-only without the engine. */
-  geometry: MotionGeometry | null;
-  engine: EngineState["status"];
-  sceneFor: (version: number) => MotionScene | null;
-  views: MotionThreadView[];
-  pins: ReviewPin[];
-  pending: PendingNote[];
-  canEdit: boolean;
-  activeId: string | null;
-  draft: MotionDraft | null;
-  status: DraftStatus;
-  /** The draft is kept but its composer is closed. */
-  dismissed: boolean;
-  /** The next click on the film moves the draft's location (re-pin). */
-  relocating: boolean;
-  pinsOn: boolean;
-  loopRange: PlayRange | null;
-  command: PlayerCommand | null;
-  replyTo: string | null;
-  expanded: ReadonlySet<string>;
-  replyDraft: (rootId: string) => ReplyDraft;
-  replyStatus: DraftStatus;
-  /** The player hands over how to freeze its picture, so the drawer's buttons pin the shown frame. */
-  bindFreeze: (freeze: (() => FrozenFrame | null) | null) => void;
-  capture: (c: Capture) => void;
-  compose: (at?: FrozenFrame | null) => void;
-  edit: (patch: Partial<Pick<MotionDraft, "text" | "choiceId">>) => void;
-  setBounds: (start: number, endExclusive: number) => void;
-  setRange: (range: FrameRange) => void;
-  mark: (kind: "in" | "out", frame: number) => boolean;
-  post: () => Promise<void>;
-  split: () => Promise<void>;
-  dismiss: () => void;
-  resume: () => void;
-  discard: () => void;
-  postToOriginal: () => void;
-  repinHere: () => void;
-  startRepin: (rootId: string) => void;
-  /** Escape: leaves a range loop, or closes the composer; a draft with words is kept, never lost. */
-  onEscape: () => boolean;
-  select: (rootId: string) => void;
-  playRange: (rootId: string) => void;
-  exitRange: () => void;
-  togglePins: () => void;
-  toggleReplies: (rootId: string) => void;
-  openReply: (rootId: string | null) => void;
-  editReply: (rootId: string, text: string) => void;
-  postReply: (rootId: string) => Promise<void>;
-  setStatusOf: (rootId: string, status: "open" | "resolved") => Promise<void>;
-  selectVersion: (version: number) => void;
-}
-
-/** What the store reads from the page each render. */
-export interface ReviewInputs {
-  enabled: boolean;
-  version: number;
-  versions: readonly PrismVersionDto[];
-  comments: readonly PrismCommentDto[];
-  activeId: string | null;
-  canEdit: boolean;
-  /** The page's engine: it answers geometry for every version. */
-  engine: EngineState;
-}
-
-/** What the store asks the page to do. */
-export interface ReviewDeps {
-  api: RantaiApi;
-  prismId: string;
-  storage: DraftStore | null;
-  announce: (message: string) => void;
-  reveal: () => void;
-  selectVersion: (version: number) => void;
-  accept: (comment: PrismCommentDto) => void;
-  reload: () => Promise<void>;
-  setActiveId: (id: string | null) => void;
-  setStatus: (id: string, status: "open" | "resolved") => Promise<void>;
-}
+import type {
+  CommandBody,
+  PendingNote,
+  PlayerCommand,
+  ReviewCore,
+  ReviewDeps,
+  ReviewInputs,
+  ReviewStore,
+} from "./reviewTypes";
+export type {
+  PendingNote,
+  PlayerCommand,
+  ReviewCore,
+  ReviewInputs,
+  ReviewDeps,
+  ReviewStore,
+} from "./reviewTypes";
 
 interface State {
   draft: MotionDraft | null;
   status: DraftStatus;
+  proof: ConfirmedProof | null;
+  playerUnavailable: boolean;
   dismissed: boolean;
   relocating: boolean;
   pinsOn: boolean;
@@ -151,13 +75,6 @@ interface State {
   seen: Record<string, number>;
 }
 
-export interface ReviewStore {
-  getSnapshot: () => ReviewCore;
-  subscribe: (listener: () => void) => () => void;
-  /** Takes the page's current inputs; the next snapshot reflects them. Never notifies. */
-  sync: (inputs: ReviewInputs) => void;
-}
-
 const EDITING: DraftStatus = { kind: "editing" };
 
 export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInputs): ReviewStore {
@@ -166,6 +83,8 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   let s: State = {
     draft: restored,
     status: EDITING,
+    proof: null,
+    playerUnavailable: false,
     dismissed: restored !== null,
     relocating: false,
     pinsOn: true,
@@ -256,8 +175,10 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   };
 
   const post = async () => {
-    const draft = s.draft;
-    if (!draft || s.status.kind === "sending") return;
+    const currentDraft = s.draft;
+    if (!currentDraft || s.status.kind === "sending") return;
+    const draft = frameOnlyDraft(currentDraft);
+    if (draft !== currentDraft) set({ draft });
     const scene = sceneFor(draft.version);
     const geometry = geometryFor(draft.version);
     if (!scene || !geometry) {
@@ -293,6 +214,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
 
   const split = async () => {
     const draft = s.draft;
+    if (!draft || draft.frameOnly) return;
     const scene = draft && sceneFor(draft.version);
     const geometry = draft && geometryFor(draft.version);
     const halves = draft && scene ? splitDraft(scene, draft) : null;
@@ -313,9 +235,40 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   };
 
   const compose = (at?: FrozenFrame | null) => {
-    // Only an engine-presented frame can carry a comment; timing parsed from the body is not one.
-    if (inputs.engine.status === "failed") {
-      announce("The player didn't start, so new comments are off.");
+    // Only an engine-presented frame or a visibly confirmed still can carry a comment.
+    const engineFailed = inputs.engine.status === "failed";
+    const fallback = engineFailed || s.playerUnavailable;
+    const proof = s.proof && s.proof.version === inputs.version ? s.proof : null;
+    if (fallback) {
+      if (inputs.unsavedEdits) {
+        announce("Save or discard your edits before commenting on a still.");
+        return;
+      }
+      if (!proof) {
+        announce(
+          engineFailed
+            ? "The player didn't start, so new comments are off."
+            : "The player stopped, so new comments are off until a confirmed frame is shown.",
+        );
+        return;
+      }
+      if (
+        at &&
+        (at.version !== proof.version || at.frame !== proof.frame || at.buildKey !== proof.buildKey)
+      ) {
+        announce("The frame isn't shown yet. Try again.");
+        return;
+      }
+      const frozen: FrozenFrame = {
+        version: proof.version,
+        buildKey: proof.buildKey,
+        frame: proof.frame,
+      };
+      // A proof still has no geometry: only a persistent one-frame, coordinate-free note.
+      const choices = [FRAME_CHOICE];
+      if (s.draft && s.relocating) return relocate(frozen, choices, true);
+      if (busy()) return;
+      open(newDraft({ prismId: deps().prismId, ...frozen, choices, frameOnly: true }));
       return;
     }
     const frozen = at ?? freezer?.() ?? null;
@@ -331,6 +284,10 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   };
 
   const capture = (c: Capture) => {
+    if (inputs.engine.status === "failed" || s.playerUnavailable) {
+      announce("The player isn't showing that frame. Try again.");
+      return;
+    }
     if (c.kind === "letterbox") return;
     if (c.kind === "unconfirmed") {
       announce("The frame isn't on screen yet. Try again.");
@@ -374,24 +331,49 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     bindFreeze: (f: (() => FrozenFrame | null) | null) => {
       freezer = f;
     },
+    bindProof: (proof: ConfirmedProof | null) => {
+      const nextProof = inputs.unsavedEdits ? null : proof;
+      const known = s.proof;
+      const same =
+        known === proof ||
+        (known !== null &&
+          nextProof !== null &&
+          known.version === nextProof.version &&
+          known.frame === nextProof.frame &&
+          known.buildKey === nextProof.buildKey &&
+          known.engineFingerprint === nextProof.engineFingerprint);
+      if (same) return;
+      // A locked new proof must not disturb a draft, reply or its retry key.
+      set({ proof: nextProof });
+    },
+    bindPlayerUnavailable: (failed: boolean) => {
+      if (s.playerUnavailable === failed) return;
+      set({ playerUnavailable: failed });
+    },
     capture,
     compose,
     edit: (patch: Partial<Pick<MotionDraft, "text" | "choiceId">>) => {
       if (!s.draft) return;
       const clear = s.status.kind === "failed" && !s.status.retry;
-      const draft = withChangedKey(s.draft, { ...s.draft, ...patch });
-      set({ draft, ...(clear ? { status: EDITING } : {}) });
+      const next = frameOnlyDraft({ ...s.draft, ...patch });
+      set({ draft: withChangedKey(s.draft, next), ...(clear ? { status: EDITING } : {}) });
     },
     setBounds: (start: number, endExclusive: number) => {
-      if (s.draft) {
+      if (s.draft && !s.draft.frameOnly) {
         set({ draft: withChangedKey(s.draft, withBounds(s.draft, start, endExclusive)) });
       }
     },
     setRange: (range: FrameRange) => {
-      if (s.draft) set({ draft: withChangedKey(s.draft, { ...s.draft, range }) });
+      if (s.draft && !s.draft.frameOnly) {
+        set({ draft: withChangedKey(s.draft, { ...s.draft, range }) });
+      }
     },
     mark: (kind: "in" | "out", frame: number) => {
       if (!s.draft) return false;
+      if (s.draft.frameOnly) {
+        announce("A confirmed still only supports its own frame.");
+        return false;
+      }
       const next = kind === "in" ? markIn(s.draft, frame) : markOut(s.draft, frame);
       if (!next) {
         announce(
@@ -553,6 +535,8 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
       activeId: inputs.activeId,
       draft,
       status: s.status,
+      proof: s.proof,
+      playerUnavailable: s.playerUnavailable,
       dismissed: s.dismissed,
       relocating: s.relocating,
       pinsOn: s.pinsOn,
@@ -592,9 +576,11 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
         next.comments === inputs.comments &&
         next.activeId === inputs.activeId &&
         next.canEdit === inputs.canEdit &&
-        next.engine === inputs.engine;
+        next.engine === inputs.engine &&
+        (next.unsavedEdits ?? false) === (inputs.unsavedEdits ?? false);
       if (same) return;
       inputs = next;
+      if (inputs.unsavedEdits && s.proof) s = { ...s, proof: null };
       snapshot = null;
     },
   };

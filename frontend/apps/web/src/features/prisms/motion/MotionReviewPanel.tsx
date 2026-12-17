@@ -39,6 +39,12 @@ export function MotionReviewPanel({
   const locked = revise.stage !== "select" || editor.ops.length > 0;
   const unplaced = needsReviewCount(review.views);
   const fps = draft ? (review.sceneFor(draft.version)?.fps ?? 30) : 30;
+  const proofReady =
+    review.proof !== null && review.proof.version === version && review.editor.ops.length === 0;
+  const canComment =
+    review.switches.review &&
+    (proofReady ||
+      (review.engine === "ready" && review.geometry !== null && !review.playerUnavailable));
   const download = () =>
     downloadText(
       `${title.trim().replace(/[^\w.-]+/g, "-") || "motion"}-review.json`,
@@ -106,12 +112,7 @@ export function MotionReviewPanel({
           title="Comment on the current frame (C)"
           icon={<CanvasGlyph name="comment" size={13} />}
           // Without the engine no frame is confirmed on screen, so there is nothing to pin to.
-          disabled={
-            !review.switches.review ||
-            !review.geometry ||
-            review.engine !== "ready" ||
-            (draft !== null && !review.dismissed)
-          }
+          disabled={!canComment || (draft !== null && !review.dismissed)}
           aria-describedby={review.switches.review ? undefined : pausedId}
           onClick={() => review.compose()}
         >
@@ -179,6 +180,21 @@ export function MotionReviewPanel({
 /** Why pins are limited: the engine is still loading, failed, or refused this version. */
 function GeometryNote({ review }: { review: MotionReview }) {
   const { geometry, engine } = review;
+  if (review.proof && review.proof.version === review.version && review.editor.ops.length === 0) {
+    return (
+      <output className="mr-panel__note">
+        {`Showing a confirmed still of frame ${review.proof.frame}. New comments attach to this frame only.`}
+      </output>
+    );
+  }
+  if (review.playerUnavailable) {
+    return (
+      <p className="mr-panel__note" role="alert">
+        The player stopped, so new comments are off until a confirmed frame is shown. Threads stay
+        readable.
+      </p>
+    );
+  }
   if (geometry?.objects) return null;
   const text =
     engine === "loading"

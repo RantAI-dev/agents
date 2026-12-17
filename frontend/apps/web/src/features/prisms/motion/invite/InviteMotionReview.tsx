@@ -16,6 +16,7 @@ import {
 import { type ThreadFilter, filterCounts } from "../reviewModel";
 import { PAUSED_COPY } from "../switches";
 import { type MotionReview, useMotionReview } from "../useMotionReview";
+import { savedEngineFingerprintFor } from "../versionIdentity";
 import "./inviteReview.css";
 import {
   inviteDraftScope,
@@ -124,7 +125,10 @@ function InviteReady({
   });
   const guestApi = useMemo(() => inviteReviewApi(api, token), [api, token]);
   const versions = useMemo(() => [inviteVersion(shown)], [shown]);
-  const media = useMemo(() => inviteMedia(api, token), [api, token]);
+  const media = useMemo(
+    () => inviteMedia(api, token, shown.version),
+    [api, token, shown.version],
+  );
   const cmt = useInviteComments(api, token, setNotice);
   const review = useMotionReview({
     enabled: true,
@@ -150,6 +154,7 @@ function InviteReady({
       review={review}
       media={media}
       identityRefresh={identityRefresh}
+      savedEngineFingerprint={savedEngineFingerprintFor(inviteVersion(shown))}
       filter={filter}
       onFilter={setFilter}
       notice={notice}
@@ -164,6 +169,8 @@ export interface InviteReviewLayoutProps {
   review: MotionReview;
   media?: Parameters<typeof MotionPreview>[0]["media"];
   identityRefresh?: Parameters<typeof MotionPreview>[0]["identityRefresh"];
+  /** Saved-build proof fingerprint after version-identity integration. */
+  savedEngineFingerprint?: string | null | undefined;
   filter: ThreadFilter;
   onFilter: (filter: ThreadFilter) => void;
   notice: string | null;
@@ -203,6 +210,7 @@ export function InviteReviewLayout(p: InviteReviewLayoutProps) {
             prismId={p.review.prismId}
             version={p.invite.version}
             media={p.media}
+            savedEngineFingerprint={p.savedEngineFingerprint}
             review={p.review}
             motionIdentity={p.invite.motionIdentity}
             contentSha256={p.invite.motionIdentity.sourceSha256}
