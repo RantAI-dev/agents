@@ -1,7 +1,7 @@
 // Test-only: schema-1 films and a review harness. The Sola fixture is schema 2, so review tests use
 // this twelve-second stand-in: three 120-frame shots, a rotating can with a label, a slice, an end.
 
-import type { PrismCommentDto, PrismVersionDto } from "@rantai/api-client";
+import type { PrismCommentDto, PrismVersionDto, RantaiApi } from "@rantai/api-client";
 import { diskEngine } from "@rantai/motion-engine/testing";
 import { type SeenRequest, errorEnvelope, json, mockApi } from "../../../lib/testing";
 import type { DraftStore } from "./composer";
@@ -172,6 +172,10 @@ export function reviewHarness(
     engine?: EngineState;
     /** Answers any request it recognises first; the rest falls through to comment posting. */
     route?: (req: SeenRequest) => Response | Promise<Response> | null;
+    /** False for a reviewer who may only comment (no revise or inspector). */
+    canEdit?: boolean;
+    /** The API the store sees, e.g. one routed through an invite token. */
+    wrapApi?: (api: RantaiApi) => RantaiApi;
   } = {},
 ) {
   const versions = opts.versions ?? [versionOf(1)];
@@ -222,8 +226,9 @@ export function reviewHarness(
     /** Timers the store scheduled, run by the test with `tick()`. */
     timers: [] as { run: () => void; ms: number }[],
   };
+  const storeApi = opts.wrapApi ? opts.wrapApi(api) : api;
   const deps = (): MotionReviewDeps => ({
-    api,
+    api: storeApi,
     prismId: PRISM_ID,
     storage,
     announce: (m) => state.notices.push(m),
@@ -265,7 +270,7 @@ export function reviewHarness(
     versions,
     comments: state.comments,
     activeId: state.activeId,
-    canEdit: true,
+    canEdit: opts.canEdit ?? true,
     engine: opts.engine ?? testEngine(),
   });
   const store = createMotionReviewStore(deps, inputs());

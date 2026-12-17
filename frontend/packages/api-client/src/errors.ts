@@ -19,6 +19,8 @@ export class ApiRequestError extends Error {
   readonly fieldErrors: readonly FieldErrorDetail[];
   /** The envelope's `details` object, when the code documents one. */
   readonly details: Readonly<Record<string, unknown>>;
+  /** The server's `Retry-After`, in milliseconds, when it sent one (quota and rate limits). */
+  readonly retryAfterMs: number | null;
 
   constructor(init: {
     status: number;
@@ -27,6 +29,7 @@ export class ApiRequestError extends Error {
     requestId?: string | null;
     fieldErrors?: readonly FieldErrorDetail[];
     details?: Readonly<Record<string, unknown>>;
+    retryAfterMs?: number | null;
   }) {
     super(init.message);
     this.name = "ApiRequestError";
@@ -35,6 +38,7 @@ export class ApiRequestError extends Error {
     this.requestId = init.requestId ?? null;
     this.fieldErrors = init.fieldErrors ?? [];
     this.details = init.details ?? {};
+    this.retryAfterMs = init.retryAfterMs ?? null;
   }
 
   get isUnauthenticated(): boolean {
@@ -81,8 +85,19 @@ function fieldErrorsOf(value: unknown): FieldErrorDetail[] {
   }));
 }
 
+/** `Retry-After` as delay-seconds; the HTTP-date form is not sent by this API. */
+function retryAfterOf(headers: Headers | undefined): number | null {
+  const raw = headers?.get("Retry-After");
+  if (!raw || !/^\d+$/.test(raw.trim())) return null;
+  return Number(raw.trim()) * 1000;
+}
+
 /** Builds an `ApiRequestError` from a non-2xx status and its (possibly empty) parsed body. */
-export function errorFromEnvelope(status: number, body: unknown): ApiRequestError {
+export function errorFromEnvelope(
+  status: number,
+  body: unknown,
+  headers?: Headers,
+): ApiRequestError {
   const inner = isRecord(body) && isRecord(body.error) ? body.error : null;
   const rawCode = inner && typeof inner.code === "string" ? inner.code : null;
   const code: ApiErrorCode = rawCode && isKnownCode(rawCode) ? rawCode : codeForStatus(status);
@@ -96,6 +111,7 @@ export function errorFromEnvelope(status: number, body: unknown): ApiRequestErro
     requestId,
     fieldErrors: fieldErrorsOf(inner?.errors),
     ...(inner && isRecord(inner.details) ? { details: inner.details } : {}),
+    retryAfterMs: retryAfterOf(headers),
   });
 }
 
@@ -112,5 +128,5 @@ export async function errorFromResponse(res: Response): Promise<ApiRequestError>
   } catch {
     body = null;
   }
-  return errorFromEnvelope(res.status, body);
+  return errorFromEnvelope(res.status, body, res.headers);
 }

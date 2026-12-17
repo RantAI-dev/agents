@@ -44,6 +44,7 @@ mod prism_comment_support;
 pub(crate) mod prism_comments;
 pub mod prism_grants;
 mod prism_invite_comments;
+pub(crate) mod prism_invite_motion;
 mod prism_links;
 pub(crate) mod prism_motion_media;
 pub(crate) mod prism_motion_post;

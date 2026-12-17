@@ -14,6 +14,7 @@ import { copyText } from "./StudioPanels";
 import { canvasDownloads } from "./canvasDownloads";
 import { CanvasGlyph } from "./canvasGlyphs";
 import { MotionReviewPanel } from "./motion/MotionReviewPanel";
+import { MotionExportPanel } from "./motion/export/MotionExportPanel";
 import { filterCounts } from "./motion/reviewModel";
 import { useMotionReview } from "./motion/useMotionReview";
 import {
@@ -392,6 +393,12 @@ export function PrismCanvas({
               exports={downloads}
               initialTab={shareTab}
               onClose={() => setSharing(false)}
+              serverExport={
+                // Rendering a new video needs edit access (§7); viewers keep the local downloads.
+                motion && cmt.canResolve ? (
+                  <MotionExportPanel api={api} prismId={prism.id} version={version} />
+                ) : null
+              }
             />
           </Popover>
           {actions}
