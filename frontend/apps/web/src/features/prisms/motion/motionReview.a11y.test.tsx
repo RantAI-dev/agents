@@ -448,11 +448,15 @@ describe("M13 pilot coverage", () => {
     // The opener went with the closed surface (the agent's button under the comparison): the film.
     expect(focusAfterClose(target(false), body, body, () => film)).toBe(film);
     expect(focusAfterClose(target(false), body, body, () => target(false))).toBeNull();
+    // Opened while focus was on the body (the comparison arrives on its own): the film.
+    expect(focusAfterClose(body, body, body, () => film)).toBe(film);
     // A click already put focus somewhere real: leave it there.
     const clicked: FocusTarget = target();
     expect(focusAfterClose(opener, clicked, body, () => film)).toBeNull();
     // The comment drawer, every canvas popover and the comparison use it.
-    expect(source("../PrismCanvas.tsx")).toContain("useFocusReturn(commentsOpen)");
+    expect(source("../PrismCanvas.tsx")).toContain(
+      "useFocusReturn(commentsOpen, () => commentsToggle.current)",
+    );
     expect(source("../CanvasMenus.tsx")).toContain("useFocusReturn(open)");
     expect(source("./MotionPreview.tsx")).toContain(
       "useFocusReturn(Boolean(r?.revise.compare), () => player.current)",
@@ -552,7 +556,7 @@ describe("M13 pilot coverage", () => {
     // A rotation that remounts the page restores it from storage, ready to resume.
     const after = reviewHarness({ storage }).snap();
     expect(after.draft?.text).toBe("Keep me through the resize.");
-    expect(after.draft?.key).toBe(key);
+    expect(after.draft?.key).toBe(key ?? "missing");
     expect(after.draft?.range.reference).toBe(72);
     const resumed = renderToStaticMarkup(
       <MotionReviewPanel review={after} filter="open" title="S" />,

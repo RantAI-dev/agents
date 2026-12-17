@@ -28,18 +28,27 @@ export interface MotionCompareProps {
   media?: MotionMedia | undefined;
 }
 
-/** Engine geometry for one side, freed with it; null while the engine can't answer. */
+/**
+ * Engine geometry for one side, freed with it; null while the engine can't answer. Made and freed
+ * by the same effect: StrictMode's extra unmount would otherwise free one that is still in use.
+ */
 function useSideGeometry(scene: MotionScene | null): MotionGeometry | null {
   const engine = useMotionEngine();
-  const geometry = useMemo(() => {
-    if (engine.status !== "ready" || !scene) return null;
+  const [geometry, setGeometry] = useState<MotionGeometry | null>(null);
+  useEffect(() => {
+    if (engine.status !== "ready" || !scene) return;
+    let made: MotionGeometry | null = null;
     try {
-      return engine.geometryOf(scene);
+      made = engine.geometryOf(scene);
     } catch {
-      return null;
+      made = null;
     }
+    setGeometry(made);
+    return () => {
+      setGeometry(null);
+      made?.dispose();
+    };
   }, [engine, scene]);
-  useEffect(() => () => geometry?.dispose(), [geometry]);
   return geometry;
 }
 

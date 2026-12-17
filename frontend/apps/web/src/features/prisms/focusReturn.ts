@@ -18,7 +18,8 @@ export function focusAfterClose(
 ): FocusTarget | null {
   const lost = active === null || active === body || !active.isConnected;
   if (!lost) return null;
-  if (opener?.isConnected) return opener;
+  // Opened while nothing had focus (the body): there is no opener to go back to.
+  if (opener && opener !== body && opener.isConnected) return opener;
   const next = fallback?.() ?? null;
   return next?.isConnected ? next : null;
 }

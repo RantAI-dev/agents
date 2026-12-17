@@ -1,6 +1,6 @@
 import type { PrismDetailDto, PrismVersionDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import "./prismCanvas.css";
 import { Popover } from "./CanvasMenus";
 import { CheckNote } from "./CheckNote";
@@ -160,7 +160,9 @@ export function PrismCanvas({
     if (motion) void loadMotionSwitches(api);
   }, [api, motion]);
   const reviewOpen = motion && commentsOpen;
-  useFocusReturn(commentsOpen);
+  const commentsToggle = useRef<HTMLButtonElement>(null);
+  // Closing the drawer returns focus to what opened it, or to its toggle if that is gone.
+  useFocusReturn(commentsOpen, () => commentsToggle.current);
   useEffect(() => onReviewOpenChange?.(reviewOpen), [reviewOpen, onReviewOpenChange]);
   const review = useMotionReview({
     enabled: motion,
@@ -355,6 +357,7 @@ export function PrismCanvas({
             </fieldset>
           ) : null}
           <Button
+            ref={commentsToggle}
             size="sm"
             variant={commentsOpen || commentMode ? "secondary" : "ghost"}
             aria-label="Comments"
