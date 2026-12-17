@@ -63,7 +63,11 @@ export function createEngineHost(deps: HostDeps) {
   let current: Loaded | null = null;
   let latestGeneration = -1;
   // Only the newest render waits; an older one that has not started is superseded (spec §4).
-  let pendingRender: { m: Extract<ToWorker, { type: "render" }>; at: number } | null = null;
+  let pendingRender: {
+    m: Extract<ToWorker, { type: "render" }>;
+    at: number;
+    generation: number;
+  } | null = null;
   let draining = false;
   // Scratch surfaces for fast-path groups and masks, kept while the live size stays the same.
   let pool: ({ width: number; height: number } & ReturnType<typeof surfacePool>) | null = null;
@@ -179,15 +183,28 @@ export function createEngineHost(deps: HostDeps) {
   async function drain() {
     if (draining) return;
     draining = true;
-    while (pendingRender) {
-      const next = pendingRender;
-      pendingRender = null;
-      await starting?.catch(() => undefined);
-      paint(next.m, next.at);
-      // Let queued messages land before choosing the next frame.
-      await new Promise((r) => setTimeout(r, 0));
+    try {
+      while (true) {
+        // Let messages queued in this turn land first: a superseded seek never reaches the canvas.
+        await new Promise((r) => setTimeout(r, 0));
+        const next = pendingRender;
+        if (!next) break;
+        pendingRender = null;
+        await starting?.catch(() => undefined);
+        // A newer render or load arrived while waiting: skip this one without drawing.
+        if (
+          pendingRender ||
+          next.generation !== latestGeneration ||
+          !current ||
+          current.generation !== next.generation
+        ) {
+          continue;
+        }
+        paint(next.m, next.at);
+      }
+    } finally {
+      draining = false;
     }
-    draining = false;
   }
 
   function query(m: Extract<ToWorker, { type: "query" }>): unknown {
@@ -249,8 +266,11 @@ export function createEngineHost(deps: HostDeps) {
         case "load":
           return load(m);
         case "render":
-          pendingRender = { m, at: deps.now() };
+          pendingRender = { m, at: deps.now(), generation: latestGeneration };
           return drain();
+        case "cancel":
+          if (m.generation === latestGeneration) pendingRender = null;
+          return Promise.resolve();
         case "query":
           deps.post({ type: "result", id: m.id, value: query(m) });
           return Promise.resolve();

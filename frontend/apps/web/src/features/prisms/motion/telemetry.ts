@@ -33,6 +33,8 @@ export const LIVE_BUDGET_MS = 25;
 export const PIN_VISIBLE_BUDGET_MS = 100;
 /** Anything longer is a stalled tab, not a timing. */
 const MAX_VALUE_MS = 600_000;
+/** Bounded recent window for operational page-lifetime statistics. */
+export const OPERATIONAL_HISTORY_LIMIT = 512;
 
 export type TelemetrySampling = "operational" | "complete";
 
@@ -86,16 +88,20 @@ const emptyTrialSummary = (): MotionTrialSummary => ({
   pinVisible: { count: 0, overBudget: 0, p50Ms: null, p95Ms: null, maxMs: null },
 });
 
-/** Complete controlled-run collector, separate from sampled operational analytics. */
-export function createMotionTrial(): MotionTrial {
+/** Controlled-run collector, separate from sampled analytics; optional bounded ring. */
+export function createMotionTrial(limit = Number.POSITIVE_INFINITY): MotionTrial {
   let frames: number[] = [];
   let pins: number[] = [];
   let dropped = 0;
   let failed = 0;
   const valid = (valueMs: number) => Number.isFinite(valueMs) && valueMs >= 0;
+  const push = (list: number[], value: number) => {
+    list.push(value);
+    if (list.length > limit) list.shift();
+  };
   return {
     frame(valueMs) {
-      if (valid(valueMs)) frames.push(valueMs);
+      if (valid(valueMs)) push(frames, valueMs);
     },
     dropped() {
       dropped += 1;
@@ -104,7 +110,7 @@ export function createMotionTrial(): MotionTrial {
       failed += 1;
     },
     pinVisible(valueMs) {
-      if (valid(valueMs)) pins.push(valueMs);
+      if (valid(valueMs)) push(pins, valueMs);
     },
     summary() {
       const sortedFrames = [...frames].sort((a, b) => a - b);
@@ -148,8 +154,8 @@ export interface TelemetryEnv {
 
 export interface TelemetryOptions {
   /**
-   * `operational` samples one painted live frame in ten for the server histogram; `complete` is a
-   * controlled run and queues every painted frame. Both keep the complete trial ledger locally.
+   * `operational` samples one painted live frame in ten and keeps only a bounded local window;
+   * `complete` is an explicit controlled run that queues every painted frame and keeps every one.
    */
   sampling?: TelemetrySampling;
 }
@@ -164,8 +170,11 @@ export interface MotionTelemetry {
   failedFrame: () => void;
   /** From the confirmed pause to the draft pin's first visible frame. */
   pinVisible: (valueMs: number) => void;
-  /** Complete controlled-run statistics, distinct from the sampled operational queue. */
+  /** Current controlled-run summary, or the bounded operational window when none is started. */
   trial: () => MotionTrialSummary;
+  /** Starts a fresh complete controlled run recording every frame and pin without a cap. */
+  startTrial: () => void;
+  /** Clears the active controlled run and the bounded operational history. */
   resetTrial: () => void;
   /** Sends what is queued now, with `fetch`. */
   flush: () => void;
@@ -197,7 +206,9 @@ export function createMotionTelemetry(
   let cancel: (() => void) | null = null;
   let frames = 0;
   const sampling = options.sampling ?? "operational";
-  const trial = createMotionTrial();
+  const operational = createMotionTrial(OPERATIONAL_HISTORY_LIMIT);
+  let activeTrial: MotionTrial | null = sampling === "complete" ? createMotionTrial() : null;
+  const trial = (): MotionTrial => activeTrial ?? operational;
 
   const take = (): MotionSample[][] => {
     cancel?.();
@@ -251,21 +262,33 @@ export function createMotionTelemetry(
   return {
     record,
     liveFrame: (valueMs) => {
-      trial.frame(valueMs);
+      operational.frame(valueMs);
+      activeTrial?.frame(valueMs);
       frames += 1;
       if (sampling === "complete" || frames % LIVE_SAMPLE_EVERY === 0) {
         record("live_frame", valueMs);
       }
     },
-    droppedFrame: () => trial.dropped(),
-    failedFrame: () => trial.failed(),
+    droppedFrame: () => {
+      operational.dropped();
+      activeTrial?.dropped();
+    },
+    failedFrame: () => {
+      operational.failed();
+      activeTrial?.failed();
+    },
     pinVisible: (valueMs) => {
-      trial.pinVisible(valueMs);
+      operational.pinVisible(valueMs);
+      activeTrial?.pinVisible(valueMs);
       record("pin_visible", valueMs);
     },
-    trial: () => trial.summary(),
+    trial: () => trial().summary(),
+    startTrial: () => {
+      activeTrial = createMotionTrial();
+    },
     resetTrial: () => {
-      trial.reset();
+      operational.reset();
+      activeTrial?.reset();
       frames = 0;
     },
     flush,
@@ -293,6 +316,7 @@ const idle: MotionTelemetry = {
   failedFrame: () => undefined,
   pinVisible: () => undefined,
   trial: emptyTrialSummary,
+  startTrial: () => undefined,
   resetTrial: () => undefined,
   flush: () => undefined,
   flushOnHide: () => undefined,

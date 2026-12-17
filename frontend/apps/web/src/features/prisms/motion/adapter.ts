@@ -76,10 +76,17 @@ export interface AdapterHost {
    * Paints one frame. A synchronous return means it is on screen and exact; a promise resolves once
    * the worker reports it committed, with whether the engine drew it, and rejects on failure.
    */
-  // biome-ignore lint/suspicious/noConfusingVoidType: a synchronous painter returns nothing at all.
-  paint(scene: MotionScene, frame: number, mode: PaintMode): void | PromiseLike<{ exact: boolean }>;
+  paint(
+    scene: MotionScene,
+    frame: number,
+    mode: PaintMode,
+    token?: number,
+  ): // biome-ignore lint/suspicious/noConfusingVoidType: a synchronous painter returns nothing at all.
+  void | PromiseLike<{ exact: boolean }>;
   /** Resolves once the engine, fonts and stills are ready for this scene. */
   prepare(scene: MotionScene): Promise<void>;
+  /** Suppresses a paint that has not reached the canvas because a newer request superseded it. */
+  discardPaint?(token: number): void;
   /** A queued request replaced before it reached the canvas. */
   dropped?(frame: number, mode: PaintMode): void;
   now(): number;
@@ -103,6 +110,8 @@ interface Request {
   token: number;
   /** A seek the person asked for, as opposed to a playback tick or a repaint. */
   explicit: boolean;
+  /** A newer request replaced this one before its picture reached the canvas. */
+  cancelled: boolean;
 }
 
 const codeOf = (error: unknown) =>
@@ -131,7 +140,7 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
   let waiting: Request | null = null;
   const request = (frame: number, seq: number, mode: PaintMode, explicit = false): Request => {
     issued += 1;
-    return { frame, seq, mode, explicit, token: issued };
+    return { frame, seq, mode, explicit, token: issued, cancelled: false };
   };
 
   const emit = (event: AdapterEvent) => {
@@ -145,37 +154,51 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
   };
 
   const commit = (r: Request, exact: boolean, revision: number) => {
-    if (disposed || revision !== generation) return;
-    // A superseded request still reached the canvas, so keep the truth for freeze, but it is not a
-    // presentation the page may show overlays or bind a pin to.
+    if (disposed || r.cancelled || revision !== generation) return;
     last = { token: r.token, seq: r.seq, frame: r.frame, geometryRevision: revision, exact };
     lastMode = r.mode;
     if (playing && r.mode === "exact" && exact && playing.awaitFrame === r.frame) {
       playing.awaitFrame = null;
     }
-    if (r.token !== wanted) return;
-    emit({ type: "presented", ...last });
+    // During playback a live frame is the actual picture on screen even when the next tick is
+    // already waiting; publish it so the timeline follows the canvas. Pins and overlays still
+    // wait for the settled exact frame. A superseded explicit seek/build never reaches here.
+    if (r.token === wanted || (playing !== null && r.mode === "live")) {
+      emit({ type: "presented", ...last });
+    }
   };
 
-  const send = (r: Request) => {
-    // After a failure nothing paints until a new build loads: the picture can't be trusted.
-    if (!scene || !ready || disposed || broken) return;
-    wanted = r.token;
-    if (inFlight) {
-      if (waiting) host.dropped?.(waiting.frame, waiting.mode);
-      waiting = r;
-      return;
+  const discardInFlight = () => {
+    const old = inFlight;
+    if (!old) return;
+    inFlight = null;
+    old.cancelled = true;
+    host.dropped?.(old.frame, old.mode);
+    try {
+      host.discardPaint?.(old.token);
+    } catch {
+      // A host without cancellation cannot take a paint back; its result is ignored below.
     }
+  };
+
+  const start = (r: Request) => {
+    // After a failure nothing paints until a new build loads: the picture can't be trusted.
+    if (!scene || !ready || disposed || broken || r.cancelled) return;
     const revision = generation;
     let result: ReturnType<AdapterHost["paint"]>;
     try {
-      result = host.paint(scene, r.frame, r.mode);
+      result = host.paint(scene, r.frame, r.mode, r.token);
     } catch (error) {
       failed(error);
       return;
     }
     if (!result || typeof result.then !== "function") {
       commit(r, true, revision);
+      if (!inFlight && revision === generation && waiting) {
+        const next = waiting;
+        waiting = null;
+        start(next);
+      }
       return;
     }
     inFlight = r;
@@ -183,20 +206,43 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
     const mine = () => inFlight === r;
     result.then(
       ({ exact }) => {
+        if (r.cancelled) return;
         if (mine()) inFlight = null;
         commit(r, exact, revision);
-        if (inFlight || revision !== generation) return;
+        if (inFlight || revision !== generation || r.cancelled) return;
         const next = waiting;
         waiting = null;
-        if (next) send(next);
+        if (next) start(next);
       },
       (error: unknown) => {
-        if (!mine()) return;
+        if (r.cancelled || !mine()) return;
         inFlight = null;
         waiting = null;
         if (revision === generation && !disposed) failed(error);
       },
     );
+  };
+
+  const send = (r: Request) => {
+    // After a failure nothing paints until a new build loads: the picture can't be trusted.
+    if (!scene || !ready || disposed || broken) return;
+    wanted = r.token;
+    if (inFlight) {
+      // A live tick waits behind an ordinary live frame so the canvas keeps moving; any explicit
+      // request (or exact repaint) supersedes it before it reaches the canvas.
+      const queueLive = r.mode === "live" && !r.explicit && inFlight.mode === "live";
+      if (queueLive) {
+        if (waiting) host.dropped?.(waiting.frame, waiting.mode);
+        waiting = r;
+        return;
+      }
+      discardInFlight();
+      if (waiting) {
+        host.dropped?.(waiting.frame, waiting.mode);
+        waiting = null;
+      }
+    }
+    start(r);
   };
 
   /**
@@ -260,12 +306,16 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
     load(next) {
       if (disposed || next.generation <= generation) return;
       stop(false);
+      // The old build stops painting at once; its canvas picture stays until this build is ready.
+      discardInFlight();
+      if (waiting) {
+        host.dropped?.(waiting.frame, waiting.mode);
+        waiting = null;
+      }
       scene = next.scene;
       generation = next.generation;
       ready = false;
       broken = false;
-      inFlight = null;
-      waiting = null;
       pendingFrame = clampFrame(last?.frame ?? 0, scene.durationFrames);
       const mine = generation;
       // The previous picture stays on screen until this build is ready.

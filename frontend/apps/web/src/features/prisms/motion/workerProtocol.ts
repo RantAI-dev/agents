@@ -28,6 +28,8 @@ export type ToWorker =
       stills: StillBytes[];
     }
   | { type: "render"; seq: number; frame: number; width: number; height: number; mode: PaintMode }
+  /** Drops queued renders for this generation that have not started painting. */
+  | { type: "cancel"; generation: number }
   | { type: "query"; id: number; kind: QueryKind; frame: number; args: (string | number)[] }
   /** A poster: renders one frame of a scene to pixels without touching the loaded film. */
   | {
@@ -123,6 +125,7 @@ const TO_WORKER: Record<ToWorker["type"], Shape> = {
     stills,
   },
   render: { type: str, seq: nat, frame: nat, width: size, height: size, mode },
+  cancel: { type: str, generation: nat },
   query: {
     type: str,
     id: nat,

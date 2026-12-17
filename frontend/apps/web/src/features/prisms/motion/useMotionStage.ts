@@ -25,6 +25,8 @@ export interface StageState {
   /** Identity of the current presentation; null before the first one. */
   buildKey: string | null;
   version: number | null;
+  /** Candidate/content identity of the load this picture belongs to; null while none is shown. */
+  slotKey: string | null;
   generation: number;
 }
 
@@ -34,6 +36,15 @@ export function presentationBelongsTo(
   loadedGeneration: number | null,
 ): boolean {
   return loadedGeneration !== null && geometryRevision === loadedGeneration;
+}
+
+/** A paused exact frame repaints at the new size; live playback keeps its own size and frame. */
+export function shouldRepaintForResize(
+  presented: Presented | null,
+  playing: boolean,
+): number | null {
+  if (playing || !presented || !presented.exact) return null;
+  return presented.frame;
 }
 
 /** Overlays belong only to the settled exact picture of this build and version. */
@@ -168,6 +179,7 @@ function bind(canvas: HTMLCanvasElement, media: () => MotionMedia | undefined): 
       }
       return painted;
     },
+    discardPaint: () => client.cancelPaint(),
     dropped: (_frame, mode) => {
       if (mode === "live") motionTelemetry().droppedFrame();
     },
@@ -209,6 +221,8 @@ export function useMotionStage(
      * Given only for the reviewing player, whose timings are `first_preview` and `warm_seek`.
      */
     opening?: { at: number | null } | undefined;
+    /** Content identity of the load (e.g. a candidate digest), bound to every presentation. */
+    contentKey?: string | undefined;
   },
 ): MotionStage {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -223,9 +237,15 @@ export function useMotionStage(
     pending: true,
     buildKey: null,
     version: null,
+    slotKey: null,
     generation: 0,
   });
-  const loaded = useRef<{ buildKey: string; version: number; generation: number } | null>(null);
+  const loaded = useRef<{
+    buildKey: string;
+    version: number;
+    generation: number;
+    slotKey: string;
+  } | null>(null);
   const seq = useRef(0);
   const generation = useRef(0);
   const last = useRef<Presented | null>(null);
@@ -234,6 +254,7 @@ export function useMotionStage(
   const opening = useRef(options.opening);
   opening.current = options.opening;
   const shown = useRef(false);
+  const playingRef = useRef(false);
   const seekAt = useRef<{ seq: number; at: number } | null>(null);
   // A picture from the previous build is not the version being reviewed.
   const ofThisBuild = (p: Presented | null) =>
@@ -280,19 +301,27 @@ export function useMotionStage(
           geometryRevision: e.geometryRevision,
           exact: e.exact,
         };
+        const settled = next.settled();
         setState((s) => ({
           ...s,
           status: "ready",
           reason: null,
           frame: e.frame,
           exact: e.exact,
-          pending: false,
+          pending: settled === null,
           buildKey: target.buildKey,
           version: target.version,
+          slotKey: target.slotKey,
           generation: target.generation,
         }));
-      } else if (e.type === "playback") setState((s) => ({ ...s, playing: e.playing }));
-      else if (e.type === "failed") {
+      } else if (e.type === "playback") {
+        playingRef.current = e.playing;
+        setState((s) => ({
+          ...s,
+          playing: e.playing,
+          pending: e.playing || next.settled() === null,
+        }));
+      } else if (e.type === "failed") {
         setState((s) => ({
           ...s,
           status: "failed",
@@ -311,13 +340,11 @@ export function useMotionStage(
         : new ResizeObserver(() => {
             if (canvas.clientWidth === width) return;
             width = canvas.clientWidth;
-            const shown = last.current;
-            if (shown && !shown.exact) return;
-            if (shown) {
-              seq.current += 1;
-              setState((s) => ({ ...s, pending: true, exact: false }));
-              next.seek(shown.frame, seq.current);
-            }
+            const frame = shouldRepaintForResize(last.current, playingRef.current);
+            if (frame === null) return;
+            seq.current += 1;
+            setState((s) => ({ ...s, pending: true, exact: false }));
+            next.seek(frame, seq.current);
           });
     ro?.observe(canvas);
     const hidden = () => document.hidden && next.pause();
@@ -335,19 +362,29 @@ export function useMotionStage(
   useEffect(() => {
     if (!adapter) return;
     generation.current += 1;
+    const slotKey = options.contentKey ?? `${options.buildKey}:${options.version}`;
     loaded.current = {
       buildKey: options.buildKey,
       version: options.version,
       generation: generation.current,
+      slotKey,
     };
-    setState((s) => ({ ...s, pending: true, exact: false }));
+    setState((s) => ({
+      ...s,
+      pending: true,
+      exact: false,
+      buildKey: options.buildKey,
+      version: options.version,
+      slotKey: null,
+      generation: generation.current,
+    }));
     adapter.load({
       buildKey: options.buildKey,
       version: options.version,
       generation: generation.current,
       scene,
     });
-  }, [adapter, scene, options.buildKey, options.version]);
+  }, [adapter, scene, options.buildKey, options.version, options.contentKey]);
 
   return {
     canvasRef,
@@ -359,7 +396,7 @@ export function useMotionStage(
       setState((s) => ({ ...s, pending: true, exact: false }));
       // Only a paused seek ends on an exact frame; one during playback paints live.
       seekAt.current =
-        shown.current && !state.playing ? { seq: seq.current, at: nowMs() } : seekAt.current;
+        shown.current && !playingRef.current ? { seq: seq.current, at: nowMs() } : seekAt.current;
       adapter?.seek(frame, seq.current);
     },
     presented: () => last.current,
@@ -381,6 +418,7 @@ export function useMotionStage(
         pending: true,
         buildKey: null,
         version: null,
+        slotKey: null,
         generation: 0,
       });
       setAttempt((a) => a + 1);

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope, json } from "../../../lib/testing";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 import { MotionRevisePanel } from "./MotionRevisePanel";
-import { afterSlotReady } from "./compare";
+import { afterSlotKey, afterSlotReady } from "./compare";
 import { proposalCompareBuildKey } from "./reviseStore";
 import { ALL_ON, resetMotionSwitches } from "./switches";
 import { type ProposalScript, proposalOf, proposalRoute } from "./testProposals";
@@ -248,12 +248,14 @@ function afterProof(h: ReturnType<typeof revising>, patch: Record<string, unknow
   const p = h.snap().revise.proposal;
   const compare = h.snap().revise.compare;
   if (!p || !compare) throw new Error("proposal not ready");
+  const buildKey = proposalCompareBuildKey(PRISM_ID, p.id);
   return {
     proposalId: p.id,
     candidateDigest: compare.candidateDigest,
     baseVersion: compare.baseVersion,
     nextVersion: compare.nextVersion,
-    buildKey: proposalCompareBuildKey(PRISM_ID, p.id),
+    buildKey,
+    slotKey: afterSlotKey(buildKey, compare.nextVersion, compare.candidateDigest),
     generation: 1,
     frame: 0,
     exact: true,
@@ -303,6 +305,41 @@ describe("accepting or discarding a preview", () => {
     expect(h.state.showLatest).toBe(1);
   });
 
+  test("leaving the comparison keeps the candidate, draft and discussion; reopening and discard work", async () => {
+    const h = await ready();
+    const proposal = h.snap().revise.proposal;
+    h.snap().bindFreeze(() => ({ version: 2, buildKey: "p:2", frame: 72 }));
+    h.snap().compose();
+    h.snap().edit({ text: "Keep this note open." });
+    const key = h.snap().draft?.key ?? "";
+    const comments = h.state.comments.length;
+    const p = proposal;
+    if (!p) throw new Error("proposal missing");
+
+    h.snap().revise.leaveCompare();
+    expect(h.snap().revise.comparing).toBe(false);
+    expect(h.snap().revise.stage).toBe("ready");
+    expect(h.snap().revise.proposal).toBe(p);
+    expect(h.snap().draft?.text).toBe("Keep this note open.");
+    expect(h.snap().draft?.key).toBe(key);
+    expect(h.state.comments).toHaveLength(comments);
+    expect(h.state.saved).toEqual([]);
+    expect(sent(h, "POST", "/accept")).toHaveLength(0);
+    expect(sent(h, "DELETE", "/proposals")).toHaveLength(0);
+    const left = panel(h);
+    expect(left).toContain("Compare again");
+    expect(left).toContain("Discard");
+    expect(left).toMatch(/<button[^>]*disabled=""[^>]*>Accept as v3/);
+
+    h.snap().revise.showCompare();
+    expect(h.snap().revise.comparing).toBe(true);
+    expect(panel(h)).not.toContain("Compare again");
+    await h.snap().revise.discard();
+    expect(sent(h, "DELETE", "/proposals/pr1")).toHaveLength(1);
+    expect(h.snap().revise.stage).toBe("select");
+    expect(h.snap().draft?.text).toBe("Keep this note open.");
+  });
+
   test("discard drops the candidate on the server and leaves the film as it was", async () => {
     const h = await ready();
     await h.snap().revise.discard();
@@ -325,29 +362,42 @@ describe("accepting or discarding a preview", () => {
 
 describe("N05 acceptance waits for the presented candidate", () => {
   test("only a visible settled exact After slot of this build can acknowledge", () => {
+    expect(afterSlotKey("b", 3, "digest-a")).not.toBe(afterSlotKey("b", 3, "digest-b"));
     const expected = { buildKey: "p:proposal:pr1", version: 3 };
+    const slot = afterSlotKey(expected.buildKey, expected.version, "sha256:abc");
     const good = {
       status: "ready" as const,
       exact: true,
       pending: false,
+      playing: false,
       buildKey: expected.buildKey,
       version: expected.version,
+      slotKey: slot,
       generation: 1,
       frame: 72,
     };
-    expect(afterSlotReady(good, expected)).toBe(true);
+    const bound = { ...expected, slotKey: slot, targetFrame: 72, durationFrames: 360 };
+    expect(afterSlotReady(good, bound)).toBe(true);
     for (const bad of [
       { ...good, status: "loading" as const },
       { ...good, status: "failed" as const },
       { ...good, exact: false },
       { ...good, pending: true },
+      { ...good, playing: true },
       { ...good, buildKey: "p:proposal:other" },
       { ...good, version: 4 },
+      { ...good, slotKey: "other" },
       { ...good, generation: 0 },
       { ...good, frame: -1 },
+      { ...good, frame: 360 },
     ]) {
-      expect(afterSlotReady(bad, expected)).toBe(false);
+      expect(afterSlotReady(bad, bound)).toBe(false);
     }
+    // The initial frame 0 before the compare seek lands cannot acknowledge a requested change.
+    expect(afterSlotReady({ ...good, frame: 0 }, { ...bound, targetFrame: 159 })).toBe(false);
+    expect(afterSlotReady({ ...good, frame: 159 }, { ...bound, targetFrame: 159 })).toBe(true);
+    expect(afterSlotReady({ ...good, frame: 360 }, { ...bound, targetFrame: 360 })).toBe(false);
+    expect(afterSlotReady(good, { ...bound, generation: 2 })).toBe(false);
   });
 
   test("accept_waits_for_presented_candidate_digest", async () => {
@@ -454,6 +504,35 @@ describe("N05 acceptance waits for the presented candidate", () => {
     expect(replaced.snap().revise.afterVerified).toBe(false);
     replaced.snap().revise.acknowledgeAfter(afterProof(replaced));
     expect(replaced.snap().revise.afterVerified).toBe(true);
+  });
+
+  test("proofs bind the displayed slot, valid frame range and current generation", async () => {
+    const h = await ready();
+    const p = h.snap().revise.proposal;
+    if (!p) throw new Error("proposal missing");
+    const good = afterProof(h, { generation: 4, frame: 72 });
+    // Wrong slot key, out-of-range frame and stale positive generation are rejected.
+    h.snap().revise.acknowledgeAfter({ ...good, slotKey: "wrong-slot" });
+    expect(h.snap().revise.afterVerified).toBe(false);
+    h.snap().revise.acknowledgeAfter(afterProof(h, { generation: 4, frame: 360 }));
+    expect(h.snap().revise.afterVerified).toBe(false);
+    h.snap().revise.acknowledgeAfter(good);
+    expect(h.snap().revise.afterVerified).toBe(true);
+    // A reload of this candidate raises the generation floor: the older positive generation is stale.
+    h.snap().revise.invalidateAfter(p.id, 5);
+    expect(h.snap().revise.afterVerified).toBe(false);
+    h.snap().revise.acknowledgeAfter(good);
+    expect(h.snap().revise.afterVerified).toBe(false);
+    await h.snap().revise.accept();
+    expect(sent(h, "POST", "/accept")).toHaveLength(0);
+    // A pending repaint invalidates the acknowledgement but the same generation can verify again.
+    h.snap().revise.invalidateAfter(p.id);
+    expect(h.snap().revise.afterVerified).toBe(false);
+    // Positive control: the current generation of the same visible exact candidate verifies.
+    h.snap().revise.acknowledgeAfter(afterProof(h, { generation: 5, frame: 72 }));
+    expect(h.snap().revise.afterVerified).toBe(true);
+    await h.snap().revise.accept();
+    expect(sent(h, "POST", "/accept")).toHaveLength(1);
   });
 });
 

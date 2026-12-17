@@ -12,6 +12,7 @@ import {
   type ReplyDraft,
   draftChoice,
   drafts,
+  frameOnlyDraft,
   markIn,
   markOut,
   newDraft,
@@ -165,8 +166,10 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   };
 
   const post = async () => {
-    const draft = s.draft;
-    if (!draft || s.status.kind === "sending") return;
+    const currentDraft = s.draft;
+    if (!currentDraft || s.status.kind === "sending") return;
+    const draft = frameOnlyDraft(currentDraft);
+    if (draft !== currentDraft) set({ draft });
     const scene = sceneFor(draft.version);
     const geometry = geometryFor(draft.version);
     if (!scene || !geometry) {
@@ -202,6 +205,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
 
   const split = async () => {
     const draft = s.draft;
+    if (!draft || draft.frameOnly) return;
     const scene = draft && sceneFor(draft.version);
     const geometry = draft && geometryFor(draft.version);
     const halves = draft && scene ? splitDraft(scene, draft) : null;
@@ -227,6 +231,10 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     const fallback = engineFailed || s.playerUnavailable;
     const proof = s.proof && s.proof.version === inputs.version ? s.proof : null;
     if (fallback) {
+      if (inputs.unsavedEdits) {
+        announce("Save or discard your edits before commenting on a still.");
+        return;
+      }
       if (!proof) {
         announce(
           engineFailed
@@ -247,11 +255,11 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
         buildKey: proof.buildKey,
         frame: proof.frame,
       };
-      // A proof still has no geometry: only a one-frame, coordinate-free note.
+      // A proof still has no geometry: only a persistent one-frame, coordinate-free note.
       const choices = [FRAME_CHOICE];
       if (s.draft && s.relocating) return relocate(frozen, choices, true);
       if (busy()) return;
-      open({ ...newDraft({ prismId: deps().prismId, ...frozen, choices }), choiceId: "frame" });
+      open(newDraft({ prismId: deps().prismId, ...frozen, choices, frameOnly: true }));
       return;
     }
     const frozen = at ?? freezer?.() ?? null;
@@ -315,18 +323,19 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
       freezer = f;
     },
     bindProof: (proof: ConfirmedProof | null) => {
+      const nextProof = inputs.unsavedEdits ? null : proof;
       const known = s.proof;
       const same =
         known === proof ||
         (known !== null &&
-          proof !== null &&
-          known.version === proof.version &&
-          known.frame === proof.frame &&
-          known.buildKey === proof.buildKey &&
-          known.engineFingerprint === proof.engineFingerprint);
+          nextProof !== null &&
+          known.version === nextProof.version &&
+          known.frame === nextProof.frame &&
+          known.buildKey === nextProof.buildKey &&
+          known.engineFingerprint === nextProof.engineFingerprint);
       if (same) return;
       // A locked new proof must not disturb a draft, reply or its retry key.
-      set({ proof });
+      set({ proof: nextProof });
     },
     bindPlayerUnavailable: (failed: boolean) => {
       if (s.playerUnavailable === failed) return;
@@ -337,16 +346,21 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     edit: (patch: Partial<Pick<MotionDraft, "text" | "choiceId">>) => {
       if (!s.draft) return;
       const clear = s.status.kind === "failed" && !s.status.retry;
-      set({ draft: { ...s.draft, ...patch }, ...(clear ? { status: EDITING } : {}) });
+      const next = frameOnlyDraft({ ...s.draft, ...patch });
+      set({ draft: next, ...(clear ? { status: EDITING } : {}) });
     },
     setBounds: (start: number, endExclusive: number) => {
-      if (s.draft) set({ draft: withBounds(s.draft, start, endExclusive) });
+      if (s.draft && !s.draft.frameOnly) set({ draft: withBounds(s.draft, start, endExclusive) });
     },
     setRange: (range: FrameRange) => {
-      if (s.draft) set({ draft: { ...s.draft, range } });
+      if (s.draft && !s.draft.frameOnly) set({ draft: { ...s.draft, range } });
     },
     mark: (kind: "in" | "out", frame: number) => {
       if (!s.draft) return false;
+      if (s.draft.frameOnly) {
+        announce("A confirmed still only supports its own frame.");
+        return false;
+      }
       const next = kind === "in" ? markIn(s.draft, frame) : markOut(s.draft, frame);
       if (!next) {
         announce(
@@ -549,9 +563,11 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
         next.comments === inputs.comments &&
         next.activeId === inputs.activeId &&
         next.canEdit === inputs.canEdit &&
-        next.engine === inputs.engine;
+        next.engine === inputs.engine &&
+        (next.unsavedEdits ?? false) === (inputs.unsavedEdits ?? false);
       if (same) return;
       inputs = next;
+      if (inputs.unsavedEdits && s.proof) s = { ...s, proof: null };
       snapshot = null;
     },
   };

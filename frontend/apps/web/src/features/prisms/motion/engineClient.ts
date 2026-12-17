@@ -43,6 +43,8 @@ export interface EngineClient {
     width: number,
     height: number,
   ): Promise<{ exact: boolean; ms: number }>;
+  /** Drops queued paints and rejects their promises as superseded; the worker skips them. */
+  cancelPaint(): void;
   query(kind: QueryKind, frame: number, args: (string | number)[]): Promise<unknown>;
   still(
     request: Omit<Extract<ToWorker, { type: "still" }>, "type" | "id">,
@@ -94,7 +96,12 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
         const pending = paints.get(m.seq);
         if (!pending) return;
         // The worker paints in order; an older paint that is still waiting was superseded.
-        for (const s of paints.keys()) if (s <= m.seq) paints.delete(s);
+        for (const s of [...paints.keys()])
+          if (s < m.seq) {
+            paints.get(s)?.reject(new EngineError("superseded"));
+            paints.delete(s);
+          }
+        paints.delete(m.seq);
         pending.resolve({ exact: m.exact, ms: m.ms });
         return;
       }
@@ -152,6 +159,7 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
       if (broken) return refuse();
       generation += 1;
       loading?.reject(new EngineError("superseded"));
+      for (const p of paints.values()) p.reject(new EngineError("superseded"));
       paints.clear();
       const mine = generation;
       return new Promise((resolve, reject) => {
@@ -161,12 +169,21 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
     },
     paint(frame, mode, width, height) {
       if (broken) return refuse();
+      // Only one paint is current: any still pending is replaced before it reaches the canvas.
+      for (const p of paints.values()) p.reject(new EngineError("superseded"));
+      paints.clear();
       seq += 1;
       const mine = seq;
       return new Promise((resolve, reject) => {
         paints.set(mine, { resolve, reject });
         post({ type: "render", seq: mine, frame, width, height, mode });
       });
+    },
+    cancelPaint() {
+      if (broken) return;
+      for (const p of paints.values()) p.reject(new EngineError("superseded"));
+      paints.clear();
+      post({ type: "cancel", generation });
     },
     query(kind, frame, args) {
       if (broken) return Promise.resolve(null);

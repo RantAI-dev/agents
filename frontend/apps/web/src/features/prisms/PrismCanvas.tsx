@@ -8,6 +8,8 @@ import { OldVersionFix } from "./OldVersionFix";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { PrismPreview } from "./PrismPreview";
 import { PrismTitleMenu } from "./PrismTitleMenu";
+import { previousVersion, sortedVersions } from "./prismVersions";
+export { previousVersion, sortedVersions } from "./prismVersions";
 import { SharePopover } from "./SharePopover";
 import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
@@ -15,6 +17,7 @@ import { canvasDownloads } from "./canvasDownloads";
 import { CanvasGlyph } from "./canvasGlyphs";
 import { useFocusReturn } from "./focusReturn";
 import { MotionReviewPanel } from "./motion/MotionReviewPanel";
+import { MotionSavedCompare } from "./motion/MotionSavedCompare";
 import { MotionExportPanel } from "./motion/export/MotionExportPanel";
 import { filterCounts } from "./motion/reviewModel";
 import { loadMotionSwitches } from "./motion/switches";
@@ -72,21 +75,6 @@ export interface PrismCanvasProps {
    * and show `select`, or the latest version when it is null.
    */
   onVersionsChanged?: ((select: number | null) => void) | undefined;
-}
-
-/** Ascending versions, so the stepper and Diff can find neighbours. */
-export function sortedVersions(detail: PrismDetailDto): PrismVersionDto[] {
-  return [...detail.versions].sort((a, b) => a.version - b.version);
-}
-
-export function previousVersion(
-  versions: readonly PrismVersionDto[],
-  version: number,
-): PrismVersionDto | null {
-  let best: PrismVersionDto | null = null;
-  for (const v of versions)
-    if (v.version < version && (!best || v.version > best.version)) best = v;
-  return best;
 }
 
 /** The unified Prism surface: toolbar, live preview, source and diff for one exact version. */
@@ -534,12 +522,22 @@ export function PrismCanvas({
                   }}
                 />
               ) : tab === "diff" ? (
-                <DiffView
-                  before={prev?.bodyContent ?? null}
-                  after={body}
-                  fromLabel={prev ? `v${prev.version}` : ""}
-                  toLabel={`v${version}`}
-                />
+                motion ? (
+                  <MotionSavedCompare
+                    api={api}
+                    prismId={prism.id}
+                    title={prism.title}
+                    versions={versions}
+                    selectedVersion={version}
+                  />
+                ) : (
+                  <DiffView
+                    before={prev?.bodyContent ?? null}
+                    after={body}
+                    fromLabel={prev ? `v${prev.version}` : ""}
+                    toLabel={`v${version}`}
+                  />
+                )
               ) : null}
             </div>
             {commentsOpen ? (

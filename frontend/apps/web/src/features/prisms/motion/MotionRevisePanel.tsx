@@ -358,6 +358,11 @@ function Result({ review }: { review: MotionReview }) {
         <ProblemNote problem={revise.problem} revise={revise} />
       </div>
       <div className="mr-actions">
+        {!revise.comparing && compare ? (
+          <Button variant="secondary" disabled={accepting} onClick={revise.showCompare}>
+            Compare again
+          </Button>
+        ) : null}
         <Button variant="ghost" disabled={accepting} onClick={() => void revise.discard()}>
           Discard
         </Button>

@@ -289,6 +289,19 @@ describe("M11 message identity", () => {
     expect(await second).toEqual({ durationFrames: 360 });
   });
 
+  test("a newer paint or load rejects the prior pending paint as superseded", async () => {
+    const { client } = bridge();
+    await client.load(SOLA, 2, []);
+    const first = codeOf(client.paint(0, "exact", 320, 180));
+    const second = client.paint(1, "exact", 320, 180);
+    expect(await first).toBe("superseded");
+    expect((await second).exact).toBe(true);
+    const loaded = client.paint(2, "exact", 320, 180);
+    const next = client.load(SOLA, 2, []);
+    expect(await codeOf(loaded)).toBe("superseded");
+    expect(await next).toEqual({ durationFrames: 360 });
+  });
+
   test("renders that arrive while one is painting collapse into the newest", async () => {
     const { client, sent } = bridge();
     await client.load(SOLA, 2, []);
@@ -298,7 +311,133 @@ describe("M11 message identity", () => {
       .filter((m) => m.type === "painted")
       .map((m) => (m as { frame: number }).frame);
     expect(frames.at(-1)).toBe(3);
+    expect(frames).not.toContain(0);
     expect(frames.length).toBeLessThan(4);
+  });
+
+  test("a render from an old generation never paints after a new load starts", async () => {
+    const { host, sent } = bridge();
+    await host.handle({
+      type: "init",
+      module: MODULE,
+      fonts: packagedFontFiles(),
+      canvas: null,
+    });
+    await host.handle({ type: "load", generation: 1, sceneJson: SOLA, maxSchema: 2, stills: [] });
+    const before = sent.filter((m) => m.type === "painted").length;
+    const stale = host.handle({
+      type: "render",
+      seq: 1,
+      frame: 10,
+      width: 320,
+      height: 180,
+      mode: "exact",
+    });
+    const next = host.handle({
+      type: "load",
+      generation: 2,
+      sceneJson: SOLA,
+      maxSchema: 2,
+      stills: [],
+    });
+    await Promise.all([stale, next]);
+    await settle();
+    expect(sent.filter((m) => m.type === "painted")).toHaveLength(before);
+    // Positive control: a render for the ready new generation paints.
+    await host.handle({
+      type: "render",
+      seq: 2,
+      frame: 12,
+      width: 320,
+      height: 180,
+      mode: "exact",
+    });
+    await settle();
+    expect(
+      sent
+        .filter((m) => m.type === "painted")
+        .slice(before)
+        .map((m) => (m as { frame: number }).frame),
+    ).toEqual([12]);
+  });
+
+  test("client cancelPaint rejects its queued paint before it can reach the canvas", async () => {
+    const { client, sent } = bridge();
+    await client.load(SOLA, 2, []);
+    const before = sent.filter((m) => m.type === "painted").length;
+    const pending = client.paint(10, "exact", 320, 180).catch((error: unknown) => error);
+    client.cancelPaint();
+    const error = await pending;
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).code).toBe("superseded");
+    await settle();
+    expect(sent.filter((m) => m.type === "painted")).toHaveLength(before);
+    // Positive control: a fresh paint after cancellation commits.
+    expect((await client.paint(11, "exact", 320, 180)).exact).toBe(true);
+  });
+
+  test("a superseded or canceled render never paints; a later single render does", async () => {
+    const { host, sent } = bridge();
+    await host.handle({
+      type: "init",
+      module: MODULE,
+      fonts: packagedFontFiles(),
+      canvas: null,
+    });
+    await host.handle({ type: "load", generation: 1, sceneJson: SOLA, maxSchema: 2, stills: [] });
+    const before = sent.filter((m) => m.type === "painted").length;
+    // Two renders queued before the worker paints: only the newest reaches the canvas.
+    const first = host.handle({
+      type: "render",
+      seq: 1,
+      frame: 10,
+      width: 320,
+      height: 180,
+      mode: "exact",
+    });
+    const second = host.handle({
+      type: "render",
+      seq: 2,
+      frame: 11,
+      width: 320,
+      height: 180,
+      mode: "exact",
+    });
+    await Promise.all([first, second]);
+    await settle();
+    const painted = sent.filter((m) => m.type === "painted").slice(before);
+    expect(painted.map((m) => (m as { frame: number }).frame)).toEqual([11]);
+    expect(painted.every((m) => (m as { seq: number }).seq === 2)).toBe(true);
+
+    // Cancel clears a queued render before it starts; the positive control after it paints.
+    const beforeCancel = sent.filter((m) => m.type === "painted").length;
+    const queued = host.handle({
+      type: "render",
+      seq: 3,
+      frame: 12,
+      width: 320,
+      height: 180,
+      mode: "exact",
+    });
+    await host.handle({ type: "cancel", generation: 1 });
+    await queued;
+    await settle();
+    expect(sent.filter((m) => m.type === "painted")).toHaveLength(beforeCancel);
+    await host.handle({
+      type: "render",
+      seq: 4,
+      frame: 13,
+      width: 320,
+      height: 180,
+      mode: "exact",
+    });
+    await settle();
+    expect(
+      sent
+        .filter((m) => m.type === "painted")
+        .slice(beforeCancel)
+        .map((m) => (m as { frame: number }).frame),
+    ).toEqual([13]);
   });
 });
 

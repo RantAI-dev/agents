@@ -8,7 +8,12 @@ import { Button } from "@rantai/ui";
 import { useEffect, useRef, useState } from "react";
 import { CanvasGlyph } from "../canvasGlyphs";
 import { clampFrame } from "./playback";
-import { type DisplayedProof, createProofLoader } from "./proof";
+import {
+  type DisplayedProof,
+  type ProofSlot,
+  confirmDisplayedProof,
+  createProofLoader,
+} from "./proof";
 import type { MotionScene } from "./scene";
 import type { MotionReview } from "./useMotionReview";
 import type { MotionMedia } from "./useMotionStage";
@@ -27,7 +32,7 @@ export interface MotionProofFallbackProps {
 
 type ProofState =
   | { status: "loading"; shown: null }
-  | { status: "ready"; shown: DisplayedProof }
+  | { status: "ready"; shown: DisplayedProof; epoch: number }
   | { status: "unavailable"; shown: null };
 
 function decodeProofImage(bytes: Uint8Array): Promise<string> {
@@ -94,29 +99,52 @@ export function MotionProofFallback({
   const mediaRef = useRef(media);
   mediaRef.current = media;
   const bindProof = review?.bindProof;
-  const hasProof = typeof media?.frameProof === "function" && scene !== null;
+  const unsavedEdits = (review?.editor.ops.length ?? 0) > 0;
+  const hasProof = typeof media?.frameProof === "function" && scene !== null && !unsavedEdits;
+  const frameProof = media?.frameProof;
+  const epoch = useRef(0);
+  const slot = useRef<ProofSlot>({
+    epoch: 0,
+    version,
+    frame,
+    buildKey,
+    unsavedEdits,
+  });
+  slot.current = { epoch: epoch.current, version, frame, buildKey, unsavedEdits };
+  const invalidate = () => {
+    epoch.current += 1;
+    bindProof?.(null);
+  };
 
   // A different cut always starts at its own frame 0; the old proof is cleared by the effect.
   useEffect(() => {
     setFrame((current) => clampFrame(current, total || 1));
   }, [total]);
   useEffect(() => {
+    epoch.current += 1;
+    const mine = epoch.current;
     let disposed = false;
     const now = mediaRef.current;
-    if (!hasProof || !now?.frameProof || !scene || frame < 0 || frame >= scene.durationFrames) {
+    if (
+      !hasProof ||
+      !frameProof ||
+      !now?.frameProof ||
+      !scene ||
+      frame < 0 ||
+      frame >= scene.durationFrames
+    ) {
       setState({ status: "unavailable", shown: null });
       bindProof?.(null);
       return;
     }
     setState({ status: "loading", shown: null });
     bindProof?.(null);
-    const source = now.frameProof;
     const loader = createProofLoader({
       version,
       buildKey,
       fingerprint: expectedFingerprint,
       load: (wanted: number, signal?: AbortSignal): Promise<MotionFrameProof> =>
-        source(wanted, signal),
+        frameProof(wanted, signal),
       decode: decodeProofImage,
       release: (url) => {
         try {
@@ -128,39 +156,45 @@ export function MotionProofFallback({
       onConfirmed: () => undefined,
     });
     void loader.request(frame).then((shown) => {
-      if (disposed) return;
+      if (disposed || mine !== epoch.current) return;
       if (!shown) {
         setState({ status: "unavailable", shown: null });
         bindProof?.(null);
         return;
       }
-      setState({ status: "ready", shown });
-      bindProof?.({
-        version: shown.version,
-        frame: shown.frame,
-        buildKey: shown.buildKey,
-        engineFingerprint: shown.engineFingerprint,
-      });
+      // Decoded bytes are not yet a displayed picture: binding waits for the img onLoad below.
+      setState({ status: "ready", shown, epoch: mine });
     });
     return () => {
       disposed = true;
       loader.dispose();
       bindProof?.(null);
     };
-  }, [version, buildKey, frame, scene, bindProof, hasProof]);
+  }, [version, buildKey, frame, scene, bindProof, hasProof, frameProof]);
 
   const ready = state.status === "ready" ? state.shown : null;
+  const readyEpoch = state.status === "ready" ? state.epoch : 0;
   const poster = media?.posterUrl;
-  const reportError = () => {
-    if (state.status === "ready") {
-      try {
-        URL.revokeObjectURL(state.shown.url);
-      } catch {
-        // Best-effort release.
-      }
+  const reportError = (shown: DisplayedProof, mine: number) => {
+    if (mine !== epoch.current) return;
+    try {
+      URL.revokeObjectURL(shown.url);
+    } catch {
+      // Best-effort release.
     }
+    invalidate();
     setState({ status: "unavailable", shown: null });
-    bindProof?.(null);
+  };
+  const reportLoad = (shown: DisplayedProof, mine: number) => {
+    if (mine !== epoch.current) return;
+    confirmDisplayedProof(shown, { ...slot.current, epoch: mine }, slot.current, (proof) =>
+      bindProof?.(proof),
+    );
+  };
+  const retry = () => {
+    invalidate();
+    setState({ status: "loading", shown: null });
+    onRetry?.();
   };
   const body =
     ready !== null
@@ -173,10 +207,12 @@ export function MotionProofFallback({
     <div className="mp-state mp-proof" role={ready ? "status" : "alert"}>
       {ready ? (
         <img
+          key={`${readyEpoch}:${ready.url}`}
           className="mp-state__poster mp-proof__still"
           src={ready.url}
           alt={`Confirmed frame ${frame} of v${version}`}
-          onError={reportError}
+          onLoad={() => reportLoad(ready, readyEpoch)}
+          onError={() => reportError(ready, readyEpoch)}
         />
       ) : poster ? (
         <img className="mp-state__poster" src={poster} alt="" />
@@ -229,7 +265,7 @@ export function MotionProofFallback({
         </>
       ) : null}
       {onRetry ? (
-        <Button size="sm" onClick={onRetry}>
+        <Button size="sm" onClick={retry}>
           Retry
         </Button>
       ) : null}

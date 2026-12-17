@@ -1,14 +1,24 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { MotionFrameProof } from "@rantai/api-client";
 import { engineFingerprint } from "@rantai/motion-engine";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MotionComposer } from "./MotionComposer";
 import { PlayerFailure } from "./MotionPlayer";
 import { MotionPreview } from "./MotionPreview";
 import { MotionProofFallback } from "./MotionProofFallback";
 import { MotionReviewPanel } from "./MotionReviewPanel";
+import { newDraft, sendDraft } from "./composer";
 import { type EngineState, provideEngine } from "./engine";
-import { createProofLoader } from "./proof";
-import { PRISM_ID, reviewFilm, reviewHarness, testEngine } from "./testScenes";
+import { confirmDisplayedProof, createProofLoader } from "./proof";
+import {
+  PRISM_ID,
+  memoryStorage,
+  reviewFilm,
+  reviewHarness,
+  testEngine,
+  testGeometry,
+} from "./testScenes";
 import type { MotionMedia } from "./useMotionStage";
 
 // F18 (web): after a failed engine start nothing else draws the film and nothing offers to pin a
@@ -85,9 +95,12 @@ describe("F18 a failed engine start is shown as it is", () => {
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 5, 6]);
 
 /** The proof slot a test loader binds into the review store, exactly as MotionProofFallback does. */
-function proofHarness(engine: EngineState = failed) {
+function proofHarness(
+  engine: EngineState = failed,
+  storage: ReturnType<typeof memoryStorage> | undefined = undefined,
+) {
   testEngine();
-  const h = reviewHarness({ engine });
+  const h = reviewHarness({ engine, ...(storage ? { storage } : {}) });
   const released: string[] = [];
   const fp = engineFingerprint();
   const source = (
@@ -327,6 +340,218 @@ describe("N11 failed_engine_posts_only_confirmed_frame", () => {
     expect(h.snap().replyDraft(root.id).text).toBe("Reply survives.");
     await h.snap().postReply(root.id);
     expect(h.state.comments.filter((c) => c.parentId === root.id)).toHaveLength(1);
+  });
+
+  test("a proof binds only from the displayed img, not a detached decode or stale event", () => {
+    const shown = {
+      version: 1,
+      frame: 72,
+      buildKey: "p:1",
+      engineFingerprint: "motion-engine/1",
+      url: "blob:proof",
+    };
+    const slot = { epoch: 3, version: 1, frame: 72, buildKey: "p:1", unsavedEdits: false };
+    const bound: unknown[] = [];
+    // Positive control: the current displayed image binds its exact frame.
+    expect(confirmDisplayedProof(shown, slot, slot, (p) => bound.push(p))).toBe(true);
+    expect(bound).toEqual([
+      {
+        version: 1,
+        frame: 72,
+        buildKey: "p:1",
+        engineFingerprint: "motion-engine/1",
+      },
+    ]);
+    // Stale events from an old epoch/frame/build or with unsaved edits never bind.
+    for (const [candidate, current] of [
+      [slot, { ...slot, epoch: 4 }],
+      [slot, { ...slot, frame: 73 }],
+      [slot, { ...slot, version: 2 }],
+      [slot, { ...slot, buildKey: "p:2" }],
+      [slot, { ...slot, unsavedEdits: true }],
+      [{ ...slot, unsavedEdits: true }, slot],
+    ] as const) {
+      const fresh: unknown[] = [];
+      expect(confirmDisplayedProof(shown, candidate, current, (p) => fresh.push(p))).toBe(false);
+      expect(fresh).toEqual([]);
+    }
+    const source = readFileSync(new URL("./MotionProofFallback.tsx", import.meta.url), "utf8");
+    expect(source).toContain("onLoad={() => reportLoad(ready, readyEpoch)}");
+    expect(source).toContain("const unsavedEdits = (review?.editor.ops.length ?? 0) > 0;");
+    expect(source).toContain(
+      'const hasProof = typeof media?.frameProof === "function" && scene !== null && !unsavedEdits;',
+    );
+    expect(source).not.toMatch(/setState\(\{ status: "ready", shown \}\);\s*bindProof/);
+  });
+
+  test("proof-origin draft stays frame-only through proof loss, refresh and retry", async () => {
+    const storage = memoryStorage();
+    const first = proofHarness(failed, storage);
+    const loader = first.source(async (frame) => first.proof(frame));
+    await loader.request(72);
+    first.h.snap().compose();
+    first.h.snap().edit({ text: "Keep this frame only." });
+    const key = first.h.snap().draft?.key ?? "";
+    expect(first.h.snap().draft?.frameOnly).toBe(true);
+    first.h.snap().bindProof(null);
+    expect(first.h.snap().draft?.frameOnly).toBe(true);
+    expect(first.h.snap().draft?.choices.map((c) => c.id)).toEqual(["frame"]);
+    // Range controls stay guarded after the proof is gone.
+    first.h.snap().setBounds(72, 80);
+    first.h.snap().setRange({ start: 72, endExclusive: 80, reference: 72 });
+    expect(first.h.snap().mark("out", 80)).toBe(false);
+    expect(first.h.snap().draft?.range).toEqual({ start: 72, endExclusive: 73, reference: 72 });
+    const composer = renderToStaticMarkup(
+      <MotionReviewPanel review={first.h.snap()} filter="open" title="Sola" />,
+    );
+    expect(composer).toMatch(/type="checkbox"[^>]*disabled=""[^>]*>\s*Range/);
+    expect(composer).toContain("Keep this frame only.");
+
+    // A refresh loads the same frame-only draft and key; a split/range can't widen it.
+    const second = proofHarness(failed, storage);
+    expect(second.h.snap().draft).toMatchObject({
+      frameOnly: true,
+      text: "Keep this frame only.",
+      key,
+      range: { start: 72, endExclusive: 73, reference: 72 },
+    });
+    second.h.snap().setBounds(72, 90);
+    expect(second.h.snap().draft?.range).toEqual({ start: 72, endExclusive: 73, reference: 72 });
+    await second.h.snap().split();
+    expect(second.h.snap().draft?.range).toEqual({ start: 72, endExclusive: 73, reference: 72 });
+    // A failed post keeps the draft frame-only and the retry reuses the key and [72, 73).
+    second.h.server.failNext = 1;
+    await second.h.snap().post();
+    expect(second.h.snap().status).toMatchObject({ kind: "failed", retry: true });
+    expect(second.h.snap().draft?.frameOnly).toBe(true);
+    await second.h.snap().post();
+    const posts = second.h.seen.filter((r) => r.method === "POST");
+    expect(posts).toHaveLength(2);
+    for (const post of posts) {
+      expect(post.headers.get("Idempotency-Key")).toBe(key);
+      expect(post.body).toMatchObject({
+        anchor: { startFrame: 72, endFrameExclusive: 73, target: { type: "frame" } },
+      });
+    }
+  });
+
+  test("direct submission sanitizes a corrupted frame-only draft to its own frame", async () => {
+    const h = reviewHarness();
+    const scene = reviewFilm();
+    const geometry = testGeometry(scene);
+    try {
+      const draft = newDraft({
+        prismId: PRISM_ID,
+        version: 1,
+        buildKey: "p:1",
+        frame: 72,
+        choices: [],
+        frameOnly: true,
+      });
+      const corrupted = {
+        ...draft,
+        text: "Still only frame 72.",
+        range: { start: 72, endExclusive: 80, reference: 72 },
+      };
+      const result = await sendDraft(h.api, scene, geometry, corrupted);
+      expect(result.ok).toBe(true);
+      const [post] = h.seen.filter((r) => r.method === "POST");
+      expect(post?.headers.get("Idempotency-Key")).toBe(draft.key);
+      expect(post?.body).toMatchObject({
+        anchor: { startFrame: 72, endFrameExclusive: 73, target: { type: "frame" } },
+      });
+    } finally {
+      geometry.dispose();
+    }
+  });
+
+  test("a corrupted stored frame-only draft stays guarded across refresh and submission", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      `rantai.motion-review.draft:${PRISM_ID}`,
+      JSON.stringify({
+        key: "corrupted-key",
+        prismId: PRISM_ID,
+        version: 1,
+        buildKey: "p:1",
+        range: { start: 100, endExclusive: 130, reference: 110 },
+        choices: [
+          {
+            id: "layer:reveal_label",
+            label: "Can label",
+            target: {
+              type: "layer",
+              layerId: "reveal_label",
+              local: [0.5, 0.5],
+              stage: [0.5, 0.5],
+            },
+          },
+        ],
+        choiceId: "layer:reveal_label",
+        text: "Keep frame 110.",
+        frameOnly: true,
+        repin: null,
+      }),
+    );
+    const h = reviewHarness({ engine: failed, storage });
+    expect(h.snap().draft).toMatchObject({
+      frameOnly: true,
+      key: "corrupted-key",
+      text: "Keep frame 110.",
+    });
+    h.snap().setBounds(100, 140);
+    h.snap().setRange({ start: 100, endExclusive: 140, reference: 110 });
+    expect(h.snap().mark("out", 130)).toBe(false);
+    expect(h.snap().draft?.range).toEqual({ start: 100, endExclusive: 130, reference: 110 });
+    await h.snap().split();
+    expect(h.seen.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(h.snap().draft?.range).toEqual({ start: 100, endExclusive: 130, reference: 110 });
+    const html = renderToStaticMarkup(<MotionComposer review={h.snap()} />);
+    expect(html).not.toContain('aria-label="Start in seconds"');
+    expect(html).toContain("Keep frame 110.");
+    await h.snap().post();
+    const [post] = h.seen.filter((r) => r.method === "POST");
+    expect(post?.headers.get("Idempotency-Key")).toBe("corrupted-key");
+    expect(post?.body).toMatchObject({
+      anchor: {
+        startFrame: 110,
+        endFrameExclusive: 111,
+        target: { type: "frame" },
+      },
+    });
+  });
+
+  test("unsaved inspector edits clear and block saved-cut proof fallback", async () => {
+    const { h, source, proof } = proofHarness();
+    const loader = source(async (frame) => proof(frame));
+    await loader.request(72);
+    expect(h.snap().proof).not.toBeNull();
+    h.snap().editor.toggleOpen();
+    h.snap().editor.select("reveal_headline");
+    h.snap().editor.setText("Unsaved edit.");
+    expect(h.snap().proof).toBeNull();
+    h.snap().bindProof({
+      version: 1,
+      frame: 72,
+      buildKey: "p:1",
+      engineFingerprint: engineFingerprint(),
+    });
+    expect(h.store.core.getSnapshot().proof).toBeNull();
+    expect(h.snap().proof).toBeNull();
+    h.snap().compose();
+    expect(h.snap().draft).toBeNull();
+    expect(h.state.notices.at(-1)).toBe("Save or discard your edits before commenting on a still.");
+    // Positive control: discarding the edits allows a fresh confirmed proof.
+    h.snap().editor.discard();
+    h.snap().bindProof({
+      version: 1,
+      frame: 72,
+      buildKey: "p:1",
+      engineFingerprint: engineFingerprint(),
+    });
+    expect(h.snap().proof).not.toBeNull();
+    h.snap().compose();
+    expect(h.snap().draft?.frameOnly).toBe(true);
   });
 
   test("the fallback shows a loading poster until the confirmed still decodes", () => {

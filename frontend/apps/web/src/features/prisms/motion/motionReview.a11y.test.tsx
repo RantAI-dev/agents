@@ -459,8 +459,9 @@ describe("M13 pilot coverage", () => {
     );
     expect(source("../CanvasMenus.tsx")).toContain("useFocusReturn(open)");
     expect(source("./MotionPreview.tsx")).toContain(
-      "useFocusReturn(Boolean(r?.revise.compare), () => player.current)",
+      "useFocusReturn(comparing, () => player.current)",
     );
+    expect(source("./MotionPreview.tsx")).toContain("r?.revise.compare && r.revise.comparing");
   });
 
   test("a complete review by keyboard alone: play, pause, step, pin, range, post, reply, compare", async () => {
@@ -533,6 +534,27 @@ describe("M13 pilot coverage", () => {
     sync.swap("before");
     expect(seeks.before.at(-1)).toBe(72);
     expect(seeks.after.at(-1)).toBe(72);
+  });
+
+  test("comparison binds proofs to its slot/frame and Escape leaves without losing the candidate", () => {
+    const src = source("./MotionCompare.tsx");
+    expect(src).toContain("const expectedSlot = acknowledgement");
+    expect(src).toContain("contentKey: expectedSlot");
+    expect(src).toContain("targetFrame: sync.frame");
+    expect(src).toContain("durationFrames: scene.durationFrames");
+    expect(src).toContain("slotKey: expectedSlot");
+    expect(src).toContain("return () => onInvalidated?.(proposalId, generationRef.current)");
+    expect(src).toContain(
+      "compareEscapeDecision({ defaultPrevented: e.defaultPrevented, nestedPicker })",
+    );
+    expect(src).toContain("onLeave?.()");
+  });
+
+  test("visible-pin timing waits for overlays and the rendered pin's actual paint", () => {
+    const src = source("./MotionPlayer.tsx");
+    expect(src).toContain("if (asked === null || !draftPin || !overlays) return;");
+    expect(src).toMatch(/requestAnimationFrame\(\(\) => \{\s*const second = requestAnimationFrame/);
+    expect(src).toContain("motionTelemetry().pinVisible(nowMs() - asked)");
   });
 
   test("no lost draft on resize: repaint, relayout and remount keep the words and frame", () => {

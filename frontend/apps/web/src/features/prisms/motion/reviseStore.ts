@@ -9,6 +9,18 @@ import {
   type PrismVersionDto,
   type RantaiApi,
 } from "@rantai/api-client";
+import type { LineageMaps } from "./compare";
+import {
+  type CompareView,
+  POLL_DEFAULT,
+  POLL_MAX,
+  POLL_MIN,
+  type ReviseProblem,
+  type ReviseStage,
+  keyFor,
+  problemOf,
+} from "./reviseSupport";
+export type { CompareView, ReviseProblem, ReviseStage } from "./reviseSupport";
 import { newKey } from "./composer";
 import type { SceneCheck } from "./engine";
 import { type MotionThreadView, type ThreadFilter, shownBy } from "./reviewModel";
@@ -24,61 +36,17 @@ import {
   selectionBlock,
   threadRef,
 } from "./reviseModel";
+import {
+  type AfterAcknowledgement,
+  afterProofMatches,
+  proposalCompareBuildKey,
+} from "./reviseProof";
 import type { MotionScene } from "./scene";
 import { pausedBy } from "./switches";
 
-export type ReviseStage =
-  | "select"
-  | "confirm"
-  | "sending"
-  | "working"
-  | "ready"
-  | "accepting"
-  | "ended";
-
-export type ReviseProblem =
-  /** The film has a newer version than the one being revised. */
-  | { kind: "newer" }
-  /** A selected note, its placement or the preview changed on the server. */
-  | { kind: "changed" }
-  | { kind: "denied" }
-  | { kind: "invalid" }
-  /** The request may not have arrived; the same key makes a retry safe. */
-  | { kind: "offline" }
-  /** The server turned agent edits off; versions stay viewable. */
-  | { kind: "paused" };
-
-/** The stable comparison build key: one proposal's candidate is one immutable build. */
-export const proposalCompareBuildKey = (prismId: string, proposalId: string) =>
-  `${prismId}:proposal:${proposalId}`;
-
-/** Proof that this candidate's exact After frame was actually visible on screen. */
-export interface AfterAcknowledgement {
-  proposalId: string;
-  candidateDigest: string;
-  baseVersion: number;
-  nextVersion: number;
-  buildKey: string;
-  generation: number;
-  frame: number;
-  exact: boolean;
-  visible: boolean;
-}
+export { type AfterAcknowledgement, proposalCompareBuildKey } from "./reviseProof";
 
 /** What the comparison plays: the base version beside the candidate the engine checked. */
-export interface CompareView {
-  proposalId: string;
-  baseVersion: number;
-  nextVersion: number;
-  candidateDigest: string;
-  /** The server's validated lineage from `baseVersion` to this candidate; null never infers. */
-  lineage: unknown;
-  before: MotionScene;
-  after: SceneCheck;
-  frames: [number, number][];
-  layers: string[];
-}
-
 export interface MotionRevise {
   /** Editors on a motion film may ask; everyone else never sees the controls. */
   available: boolean;
@@ -94,6 +62,12 @@ export interface MotionRevise {
   compare: CompareView | null;
   /** True once this candidate's exact After frame is the visible picture on screen. */
   afterVerified: boolean;
+  /** Whether the Before/After comparison currently replaces the player. */
+  comparing: boolean;
+  /** Leaves the comparison without accepting or discarding the candidate. */
+  leaveCompare: () => void;
+  /** Reopens the comparison for the still-active candidate. */
+  showCompare: () => void;
   toggle: (rootId: string) => void;
   clear: () => void;
   /** The drawer's filter: the selection is cut to what it shows; an open confirmation closes. */
@@ -109,8 +83,8 @@ export interface MotionRevise {
   toggleResolve: (rootId: string) => void;
   /** Records the visible exact After presentation; mismatched or stale proofs are ignored. */
   acknowledgeAfter: (proof: AfterAcknowledgement) => void;
-  /** Clears the acknowledgement when the comparison invalidates its presentation. */
-  invalidateAfter: (proposalId?: string) => void;
+  /** Clears the acknowledgement and raises the minimum load generation on invalidation. */
+  invalidateAfter: (proposalId?: string, generation?: number) => void;
   accept: () => Promise<void>;
   /** After a newer version appeared: drop this preview and start from the latest version. */
   restart: () => Promise<void>;
@@ -144,10 +118,6 @@ export interface ReviseDeps {
   schedule: (run: () => void, ms: number) => () => void;
 }
 
-const POLL_MIN = 500;
-const POLL_MAX = 10_000;
-const POLL_DEFAULT = 1500;
-
 interface State {
   stage: ReviseStage;
   chosen: string[];
@@ -162,6 +132,9 @@ interface State {
   confirmed: MotionProposalThreadRef[] | null;
   /** The visible exact After slot a person already inspected for this candidate. */
   after: AfterAcknowledgement | null;
+  /** Loads older than this generation are stale; raised when a candidate reloads/unmounts. */
+  afterMin: number;
+  comparing: boolean;
 }
 
 const INITIAL: State = {
@@ -176,23 +149,9 @@ const INITIAL: State = {
   resolve: new Set(),
   problem: null,
   after: null,
+  afterMin: 0,
+  comparing: false,
 };
-
-function problemOf(err: unknown): ReviseProblem {
-  if (pausedBy(err, "proposals")) return { kind: "paused" };
-  if (!(err instanceof ApiRequestError)) return { kind: "offline" };
-  if (err.code === "prism_conflict") return { kind: "newer" };
-  if (err.status === 409) return { kind: "changed" };
-  if (err.status === 401 || err.status === 403 || err.status === 404) return { kind: "denied" };
-  if (err.status === 400) return { kind: "invalid" };
-  return { kind: "offline" };
-}
-
-/** A retried click reuses its key only for the identical request, so the server replays it. */
-function keyFor(slot: { key: string; body: string } | null, body: unknown) {
-  const text = JSON.stringify(body);
-  return slot?.body === text ? slot : { key: newKey(), body: text };
-}
 
 export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInputs) {
   let s: State = INITIAL;
@@ -257,23 +216,13 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     proof: AfterAcknowledgement,
     p: MotionProposalDto | null,
     current: ReviseInputs = inputs,
-  ): boolean => {
-    if (!p || !p.candidateDigest || p.state !== "ready") return false;
-    if (current.version !== p.baseVersion) return false;
-    return (
-      proof.proposalId === p.id &&
-      proof.candidateDigest === p.candidateDigest &&
-      proof.baseVersion === p.baseVersion &&
-      proof.nextVersion === p.baseVersion + 1 &&
-      proof.buildKey === proposalCompareBuildKey(deps().prismId, p.id) &&
-      proof.exact === true &&
-      proof.visible === true &&
-      Number.isSafeInteger(proof.generation) &&
-      proof.generation > 0 &&
-      Number.isSafeInteger(proof.frame) &&
-      proof.frame >= 0
-    );
-  };
+  ): boolean =>
+    afterProofMatches(proof, p, {
+      prismId: deps().prismId,
+      version: current.version,
+      minGeneration: s.afterMin,
+      check: current.check,
+    });
   const verifiedFor = (
     p: MotionProposalDto | null,
     current: ReviseInputs = inputs,
@@ -287,7 +236,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
 
   const settle = (proposal: MotionProposalDto) => {
     if (isWorking(proposal.state)) {
-      set({ proposal, stage: "working", after: null });
+      set({ proposal, stage: "working", after: null, afterMin: 0, comparing: false });
       return true;
     }
     if (proposal.state === "ready") {
@@ -300,6 +249,8 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
         resolve: new Set(addressed),
         problem: null,
         after: null,
+        afterMin: 0,
+        comparing: true,
       });
       deps().announce("Preview ready. Compare Before and After.");
     } else if (proposal.state === "accepted" && proposal.acceptedVersion) {
@@ -311,6 +262,8 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
         proposal: { ...proposal, outcomes: endedOutcomes(proposal) },
         stage: "ended",
         after: null,
+        afterMin: 0,
+        comparing: false,
       });
     }
     return false;
@@ -373,6 +326,8 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       set({
         stage: "working",
         after: null,
+        afterMin: 0,
+        comparing: false,
         proposal: {
           id: created.id,
           state: created.state,
@@ -395,7 +350,15 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
   const drop = async (announce: string) => {
     const id = s.proposal?.id;
     stopPolling();
-    set({ stage: "select", proposal: null, problem: null, resolve: new Set(), after: null });
+    set({
+      stage: "select",
+      proposal: null,
+      problem: null,
+      resolve: new Set(),
+      after: null,
+      afterMin: 0,
+      comparing: false,
+    });
     deps().announce(announce);
     // The local view is already back on the saved cut; the server only forgets the candidate.
     if (id)
@@ -495,22 +458,44 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       }
       set({ after: proof });
     },
-    invalidateAfter: (proposalId?: string) => {
-      if (!s.after) return;
+    invalidateAfter: (proposalId?: string, generation?: number) => {
       if (
         proposalId !== undefined &&
-        s.after.proposalId !== proposalId &&
+        s.after?.proposalId !== proposalId &&
         s.proposal?.id !== proposalId
       ) {
         return;
       }
-      set({ after: null });
+      const min =
+        generation !== undefined && Number.isSafeInteger(generation) && generation > 0
+          ? Math.max(s.afterMin, generation)
+          : s.afterMin;
+      if (!s.after && min === s.afterMin) return;
+      set({ after: null, afterMin: min });
+    },
+    leaveCompare: () => {
+      if (!s.comparing || (s.stage !== "ready" && s.stage !== "accepting")) return;
+      set({ comparing: false });
+      deps().announce("Preview kept. Compare again when you're ready.");
+    },
+    showCompare: () => {
+      if (s.comparing || !s.proposal || (s.stage !== "ready" && s.stage !== "accepting")) return;
+      if (!compareView()) return;
+      set({ comparing: true });
     },
     accept,
     restart: async () => {
       const id = s.proposal?.id;
       stopPolling();
-      set({ stage: "select", proposal: null, problem: null, resolve: new Set(), after: null });
+      set({
+        stage: "select",
+        proposal: null,
+        problem: null,
+        resolve: new Set(),
+        after: null,
+        afterMin: 0,
+        comparing: false,
+      });
       deps().showLatest();
       if (id)
         await deps()
@@ -519,7 +504,15 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     },
     backToSelection: () => {
       stopPolling();
-      set({ stage: "select", proposal: null, problem: null, resolve: new Set(), after: null });
+      set({
+        stage: "select",
+        proposal: null,
+        problem: null,
+        resolve: new Set(),
+        after: null,
+        afterMin: 0,
+        comparing: false,
+      });
     },
   };
 
@@ -557,6 +550,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       problem: s.problem,
       compare: compareView(),
       afterVerified: verifiedFor(s.proposal),
+      comparing: s.comparing,
     };
   }
 

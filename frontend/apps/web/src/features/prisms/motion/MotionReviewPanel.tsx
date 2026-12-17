@@ -39,7 +39,8 @@ export function MotionReviewPanel({
   const locked = revise.stage !== "select" || editor.ops.length > 0;
   const unplaced = needsReviewCount(review.views);
   const fps = draft ? (review.sceneFor(draft.version)?.fps ?? 30) : 30;
-  const proofReady = review.proof !== null && review.proof.version === version;
+  const proofReady =
+    review.proof !== null && review.proof.version === version && review.editor.ops.length === 0;
   const canComment =
     review.switches.review &&
     (proofReady ||
@@ -179,7 +180,7 @@ export function MotionReviewPanel({
 /** Why pins are limited: the engine is still loading, failed, or refused this version. */
 function GeometryNote({ review }: { review: MotionReview }) {
   const { geometry, engine } = review;
-  if (review.proof && review.proof.version === review.version) {
+  if (review.proof && review.proof.version === review.version && review.editor.ops.length === 0) {
     return (
       <output className="mr-panel__note">
         {`Showing a confirmed still of frame ${review.proof.frame}. New comments attach to this frame only.`}

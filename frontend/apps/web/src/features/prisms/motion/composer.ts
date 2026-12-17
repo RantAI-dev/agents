@@ -28,6 +28,8 @@ export interface MotionDraft {
   choices: TargetChoice[];
   choiceId: string;
   text: string;
+  /** A proof-origin draft: permanently frame-only across proof loss, refresh and retry. */
+  frameOnly: boolean;
   /** Re-pinning a root on `version` instead of starting a thread. */
   repin: { rootId: string; expectedRevision: number } | null;
 }
@@ -49,10 +51,16 @@ export function newDraft(init: {
   buildKey: string;
   frame: number;
   choices: readonly TargetChoice[];
+  frameOnly?: boolean;
   repin?: MotionDraft["repin"];
   key?: string;
 }): MotionDraft {
-  const choices = init.choices.length > 0 ? [...init.choices] : [FRAME_CHOICE];
+  const frameOnly = init.frameOnly === true;
+  const choices = frameOnly
+    ? [FRAME_CHOICE]
+    : init.choices.length > 0
+      ? [...init.choices]
+      : [FRAME_CHOICE];
   return {
     key: init.key ?? newKey(),
     prismId: init.prismId,
@@ -60,10 +68,31 @@ export function newDraft(init: {
     buildKey: init.buildKey,
     range: { start: init.frame, endExclusive: init.frame + 1, reference: init.frame },
     choices,
-    choiceId: (choices[0] as TargetChoice).id,
+    choiceId: frameOnly ? FRAME_CHOICE.id : (choices[0] as TargetChoice).id,
     text: "",
+    frameOnly,
     repin: init.repin ?? null,
   };
+}
+
+/** A frame-only draft can never carry a wider range or a geometry target. */
+export function frameOnlyDraft(d: MotionDraft): MotionDraft {
+  if (!d.frameOnly) return d;
+  const reference = d.range.reference;
+  const same =
+    d.range.start === reference &&
+    d.range.endExclusive === reference + 1 &&
+    d.choices.length === 1 &&
+    d.choices[0]?.id === FRAME_CHOICE.id &&
+    d.choiceId === FRAME_CHOICE.id;
+  return same
+    ? d
+    : {
+        ...d,
+        range: { start: reference, endExclusive: reference + 1, reference },
+        choices: [FRAME_CHOICE],
+        choiceId: FRAME_CHOICE.id,
+      };
 }
 
 export function draftChoice(d: MotionDraft): TargetChoice {
@@ -80,6 +109,7 @@ export function shotEnd(scene: MotionScene, frame: number): number {
 
 /** Turns the range on (1.5 s or up to the cut) or back to the one pinned frame. */
 export function withRange(scene: MotionScene, d: MotionDraft, on: boolean): MotionDraft {
+  if (d.frameOnly) return d;
   const { reference } = d.range;
   const endExclusive = on
     ? Math.min(reference + Math.round(scene.fps * 1.5), shotEnd(scene, reference))
@@ -112,8 +142,9 @@ export type DraftCheck =
 export function checkDraft(
   scene: MotionScene,
   geometry: MotionGeometry,
-  d: MotionDraft,
+  input: MotionDraft,
 ): DraftCheck {
+  const d = frameOnlyDraft(input);
   const problem = rangeProblem(scene, d.range);
   if (problem) return { ok: false, problem };
   if (!d.repin && !d.text.trim()) return { ok: false, problem: { reason: "empty" } };
@@ -279,7 +310,7 @@ function isDraft(v: unknown, prismId: string): v is MotionDraft {
 export const drafts = {
   load(store: DraftStore | null, prismId: string): MotionDraft | null {
     const d = read<unknown>(store, draftSlot(prismId));
-    return isDraft(d, prismId) ? d : null;
+    return isDraft(d, prismId) ? { ...d, frameOnly: d.frameOnly === true } : null;
   },
   save(store: DraftStore | null, d: MotionDraft | null, prismId: string) {
     write(store, draftSlot(prismId), d && !d.repin && d.text.trim() ? d : null);

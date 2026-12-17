@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type AdapterEvent, type AdapterHost, createMotionAdapter } from "./adapter";
 import { reviewFilm } from "./testScenes";
-import { overlaysAllowed, presentationBelongsTo } from "./useMotionStage";
+import { overlaysAllowed, presentationBelongsTo, shouldRepaintForResize } from "./useMotionStage";
 import type { PaintMode } from "./workerProtocol";
 
 // F06: a pin binds to the picture actually on screen. The host here paints only when the test
@@ -10,7 +10,9 @@ import type { PaintMode } from "./workerProtocol";
 interface Paint {
   frame: number;
   mode: PaintMode;
+  token: number | undefined;
   open: boolean;
+  cancelled: boolean;
   land: (exact?: boolean) => void;
   fail: () => void;
 }
@@ -29,14 +31,21 @@ function slowHost(options: { holdPrepare?: boolean } = {}) {
   const prepareResolvers: (() => void)[] = [];
   const canvas = { frame: -1 };
   const host: AdapterHost = {
-    paint: (_s, frame, mode) =>
+    paint: (_s, frame, mode, token) =>
       new Promise((resolve, reject) => {
         const p: Paint = {
           frame,
           mode,
+          token,
           open: true,
+          cancelled: false,
           land: (exact = true) => {
             p.open = false;
+            // A superseded paint never reaches the canvas, even if its host promise settles late.
+            if (p.cancelled) {
+              resolve({ exact });
+              return;
+            }
             canvas.frame = frame;
             resolve({ exact });
           },
@@ -51,6 +60,14 @@ function slowHost(options: { holdPrepare?: boolean } = {}) {
       options.holdPrepare
         ? new Promise<void>((resolve) => prepareResolvers.push(resolve))
         : Promise.resolve(),
+    discardPaint: (token) => {
+      for (const p of paints) {
+        if (p.open && p.token === token) {
+          p.cancelled = true;
+          p.open = false;
+        }
+      }
+    },
     dropped: (frame, mode) => dropped.push({ frame, mode }),
     now: () => now,
     requestFrame: (cb) => {
@@ -59,7 +76,7 @@ function slowHost(options: { holdPrepare?: boolean } = {}) {
     },
     cancelFrame: (h) => ticks.delete(h),
   };
-  const open = () => paints.filter((p) => p.open);
+  const open = () => paints.filter((p) => p.open && !p.cancelled);
   return {
     host,
     canvas,
@@ -116,10 +133,8 @@ describe("F06 a pin binds to the frame on screen", () => {
     void h.adapter.whenSettled().then((p) => {
       bound = p;
     });
-    await h.landOldest();
-    // 159 reached the screen, but 212 is queued behind it: still nothing to pin.
-    expect(h.canvas.frame).toBe(159);
-    expect(h.adapter.settled()).toBeNull();
+    // 159 was superseded before it reached the canvas: only 212 paints and settles.
+    expect(h.open().map((p) => p.frame)).toEqual([212]);
     expect(h.adapter.freeze(5)).toBeNull();
     expect(bound).toBe("waiting");
     await h.landOldest();
@@ -276,6 +291,92 @@ describe("N04 pending seek playback and settled presentation", () => {
     expect(settled.adapter.freeze(3)).toMatchObject({ frame: 72, exact: true });
   });
 
+  test("live playback publishes every landed current-generation paint while ticks queue", async () => {
+    const h = await paused(72);
+    const presented: number[] = [];
+    h.adapter.subscribe((e) => {
+      if (e.type === "presented") presented.push(e.frame);
+    });
+    h.adapter.play(1);
+    h.tick(40);
+    const shown: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      h.tick(40);
+      await h.landOldest();
+      shown.push(h.canvas.frame);
+    }
+    // The reported reproduction: painted and presented frames move with the canvas, never all 72.
+    expect(shown.every((f) => f > 72)).toBe(true);
+    expect(presented).toEqual(shown);
+    expect(h.adapter.settled()).toBeNull();
+    // Pausing then repaints the actually visible frame exactly; the stale scheduled tick is dropped.
+    h.tick(40);
+    const pending = h.open().map((p) => p.frame);
+    h.adapter.pause();
+    expect(h.adapter.freeze(900)).toBeNull();
+    expect(h.open().map((p) => p.frame)).toEqual([h.canvas.frame]);
+    expect(pending).not.toContain(999);
+    await h.landOldest();
+    expect(h.adapter.settled()).toMatchObject({ frame: h.canvas.frame, exact: true });
+    expect(h.canvas.frame).toBe(shown.at(-1) as number);
+  });
+
+  test("a slow pause cancels a superseded live paint and keeps the visible frame", async () => {
+    const h = await paused(0);
+    h.adapter.play(1);
+    h.tick(100);
+    await h.landOldest();
+    const visible = h.canvas.frame;
+    expect(visible).toBe(3);
+    h.tick(100);
+    expect(h.open().map((p) => [p.frame, p.mode])).toEqual([[6, "live"]]);
+    expect(h.adapter.freeze(10)).toBeNull();
+    // The unshown 6 is cancelled, and the exact repaint targets the frame that was visible.
+    expect(h.open().map((p) => [p.frame, p.mode])).toEqual([[3, "exact"]]);
+    await h.landOldest();
+    expect(h.canvas.frame).toBe(visible);
+    expect(h.adapter.settled()).toMatchObject({ frame: 3, exact: true });
+  });
+
+  test("resize repaints only a paused exact picture and keeps live playback's frame", () => {
+    const exact = { token: 1, seq: 1, frame: 72, geometryRevision: 1, exact: true };
+    expect(shouldRepaintForResize(exact, false)).toBe(72);
+    expect(shouldRepaintForResize({ ...exact, exact: false }, false)).toBeNull();
+    expect(shouldRepaintForResize(exact, true)).toBeNull();
+    expect(shouldRepaintForResize(null, false)).toBeNull();
+  });
+
+  test("a new build keeps the prior complete picture until it is ready", async () => {
+    const h = slowHost({ holdPrepare: true });
+    const adapter = createMotionAdapter(h.host);
+    const events: AdapterEvent[] = [];
+    adapter.subscribe((e) => events.push(e));
+    adapter.load({ buildKey: "p:1", version: 1, generation: 1, scene: film });
+    h.releasePrepare();
+    await flush();
+    await h.landOldest();
+    adapter.seek(72, 1);
+    await h.landOldest();
+    const before = events.filter((e) => e.type === "presented").length;
+    adapter.seek(159, 2);
+    adapter.load({ buildKey: "p:2", version: 2, generation: 2, scene: film });
+    expect(h.canvas.frame).toBe(72);
+    expect(h.open()).toHaveLength(0);
+    expect(events.filter((e) => e.type === "presented")).toHaveLength(before);
+    // The old requested paint never reaches display; the new build paints its own pending frame.
+    await h.landOldest();
+    expect(h.canvas.frame).toBe(72);
+    h.releasePrepare();
+    await flush();
+    await h.landOldest();
+    expect(h.canvas.frame).toBe(72);
+    expect(events.filter((e) => e.type === "presented").at(-1)).toMatchObject({
+      frame: 72,
+      geometryRevision: 2,
+      exact: true,
+    });
+  });
+
   test("an old build's paint is suppressed before the new build is ready", async () => {
     const h = slowHost({ holdPrepare: true });
     const adapter = createMotionAdapter(h.host);
@@ -289,34 +390,43 @@ describe("N04 pending seek playback and settled presentation", () => {
 
     adapter.seek(10, 2);
     adapter.load({ buildKey: "p:2", version: 2, generation: 2, scene: film });
-    await h.landOldest();
-    expect(h.canvas.frame).toBe(10);
+    // The old build's in-flight seek is suppressed at display, not merely hidden from events.
+    expect(h.open()).toHaveLength(0);
+    expect(h.canvas.frame).toBe(0);
     expect(events.filter((e) => e.type === "presented")).toHaveLength(before);
     expect(adapter.settled()).toBeNull();
 
     h.releasePrepare();
     await flush();
     await h.landOldest();
+    expect(h.canvas.frame).toBe(0);
     expect(events.filter((e) => e.type === "presented").at(-1)).toMatchObject({
       frame: 0,
       geometryRevision: 2,
     });
   });
 
-  test("a superseded slow seek is not presented and stale overlays are suppressed", async () => {
+  test("a superseded slow seek is suppressed at display and never presented", async () => {
     const h = await paused(72);
     const before = h.events.filter((e) => e.type === "presented").length;
     h.adapter.seek(159, 2);
     h.adapter.seek(212, 3);
+    // The superseded seek is cancelled before it paints; only the newest target is queued.
+    expect(h.open().map((p) => p.frame)).toEqual([212]);
     await h.landOldest();
-    expect(h.canvas.frame).toBe(159);
-    expect(h.events.filter((e) => e.type === "presented")).toHaveLength(before);
-    expect(h.adapter.settled()).toBeNull();
-    await h.landOldest();
+    expect(h.canvas.frame).toBe(212);
+    expect(h.adapter.settled()).toMatchObject({ frame: 212, exact: true });
+    expect(h.events.filter((e) => e.type === "presented")).toHaveLength(before + 1);
     expect(h.events.filter((e) => e.type === "presented").at(-1)).toMatchObject({
       frame: 212,
       exact: true,
     });
+    // A positive control: a lone slow seek still paints and settles at 159.
+    const one = await paused(72);
+    one.adapter.seek(159, 2);
+    await one.landOldest();
+    expect(one.canvas.frame).toBe(159);
+    expect(one.adapter.settled()).toMatchObject({ frame: 159, exact: true });
 
     const exact = {
       status: "ready" as const,
@@ -327,6 +437,7 @@ describe("N04 pending seek playback and settled presentation", () => {
       pending: false,
       buildKey: "p:1",
       version: 1,
+      slotKey: "p:1:1",
       generation: 1,
     };
     expect(overlaysAllowed(exact, "p:1", 1)).toBe(true);
@@ -347,8 +458,11 @@ describe("N12 adapter frame accounting", () => {
     h.adapter.seek(10, 2);
     h.adapter.seek(20, 3);
     h.adapter.seek(30, 4);
-    expect(h.dropped).toEqual([{ frame: 20, mode: "exact" }]);
-    await h.landOldest();
+    expect(h.dropped).toEqual([
+      { frame: 10, mode: "exact" },
+      { frame: 20, mode: "exact" },
+    ]);
+    expect(h.open().map((p) => p.frame)).toEqual([30]);
     await h.landOldest();
     expect(h.adapter.settled()?.frame).toBe(30);
     h.adapter.seek(159, 5);

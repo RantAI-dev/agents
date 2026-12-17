@@ -3,6 +3,7 @@ import {
   FLUSH_MS,
   MAX_BATCH,
   type MotionMetric,
+  OPERATIONAL_HISTORY_LIMIT,
   PIN_VISIBLE_BUDGET_MS,
   SLOW_FRAME_MS,
   TELEMETRY_PATH,
@@ -122,6 +123,39 @@ describe("motion telemetry", () => {
     over.frame(33.3001);
     expect(over.summary().slowFrames).toBe(1);
     expect(over.summary().overBudgetFrames).toBe(1);
+  });
+
+  test("operational history is bounded; a controlled run starts/resets with every frame", () => {
+    const h = harness();
+    const total = OPERATIONAL_HISTORY_LIMIT + 250;
+    for (let i = 0; i < total; i++) h.telemetry.liveFrame(i);
+    const operational = h.telemetry.trial();
+    expect(operational.frames).toBe(OPERATIONAL_HISTORY_LIMIT);
+    expect(operational.maxMs).toBe(total - 1);
+    expect(operational.p50Ms).not.toBeNull();
+    // An explicit controlled run keeps every frame beyond the operational bound, then resets.
+    h.telemetry.startTrial();
+    for (let i = 0; i < total; i++) h.telemetry.liveFrame(i);
+    h.telemetry.droppedFrame();
+    h.telemetry.failedFrame();
+    h.telemetry.pinVisible(PIN_VISIBLE_BUDGET_MS + 1);
+    const trial = h.telemetry.trial();
+    expect(trial.frames).toBe(total);
+    expect(trial.maxMs).toBe(total - 1);
+    expect(trial.dropped).toBe(1);
+    expect(trial.failed).toBe(1);
+    expect(trial.pinVisible).toMatchObject({ count: 1, overBudget: 1 });
+    h.telemetry.resetTrial();
+    expect(h.telemetry.trial()).toMatchObject({
+      frames: 0,
+      dropped: 0,
+      failed: 0,
+      pinVisible: { count: 0 },
+    });
+    // The explicit `complete` sampling option is also a controlled run with every frame.
+    const complete = harness({}, { sampling: "complete" });
+    for (let i = 0; i < total; i++) complete.telemetry.liveFrame(i);
+    expect(complete.telemetry.trial().frames).toBe(total);
   });
 
   test("trial counts dropped, failed and confirmed-pause-to-visible-pin timings", () => {

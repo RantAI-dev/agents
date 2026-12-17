@@ -39,8 +39,9 @@ export function MotionPreview({
   const [opening] = useState<{ at: number | null }>(() => ({ at: nowMs() }));
   const r = review && review.version === version ? review : undefined;
   const player = useRef<HTMLElement>(null);
+  const comparing = Boolean(r?.revise.compare && r.revise.comparing);
   // Leaving the comparison puts focus back on the film, not on the page.
-  useFocusReturn(Boolean(r?.revise.compare), () => player.current);
+  useFocusReturn(comparing, () => player.current);
   // Unsaved inspector edits play here first; the engine checks them like any other body.
   const shown = r?.editor.draftBody ?? body;
   const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
@@ -59,7 +60,7 @@ export function MotionPreview({
   }
   const checked = engine.check(shown);
   if (!checked.ok) return <MotionInvalid result={checked} />;
-  if (r?.revise.compare) {
+  if (r?.revise.compare && r.revise.comparing) {
     return (
       <MotionCompare
         compare={r.revise.compare}
@@ -69,6 +70,7 @@ export function MotionPreview({
         media={media}
         onAfterVerified={r.revise.acknowledgeAfter}
         onAfterInvalidated={r.revise.invalidateAfter}
+        onLeave={r.revise.leaveCompare}
       />
     );
   }

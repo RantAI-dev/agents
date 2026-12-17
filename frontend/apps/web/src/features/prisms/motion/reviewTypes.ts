@@ -100,6 +100,8 @@ export interface ReviewInputs {
   canEdit: boolean;
   /** The page's engine: it answers geometry for every version. */
   engine: EngineState;
+  /** Unsaved inspector edits alter the shown cut, so a saved-cut proof cannot stand in for it. */
+  unsavedEdits?: boolean;
 }
 
 /** What the store asks the page to do. */

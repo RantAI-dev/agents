@@ -6,9 +6,11 @@ import "./motionRevise.css";
 import {
   type CompareSide,
   type CompareSync,
+  afterSlotKey,
   afterSlotReady,
   changeRange,
   changedOutlines,
+  compareEscapeDecision,
   createCompareSync,
   createLineageMaps,
   firstChanged,
@@ -32,8 +34,12 @@ export interface MotionCompareProps {
   prismId: string;
   version: number;
   media?: MotionMedia | undefined;
+  beforeMedia?: MotionMedia | undefined;
+  afterMedia?: MotionMedia | undefined;
   onAfterVerified?: ((proof: AfterAcknowledgement) => void) | undefined;
-  onAfterInvalidated?: ((proposalId?: string) => void) | undefined;
+  onAfterInvalidated?: ((proposalId?: string, generation?: number) => void) | undefined;
+  /** Leaves the comparison without accepting or discarding; focus returns to the film. */
+  onLeave?: (() => void) | undefined;
 }
 
 /**
@@ -70,8 +76,11 @@ export function MotionCompare({
   prismId,
   version,
   media,
+  beforeMedia,
+  afterMedia,
   onAfterVerified,
   onAfterInvalidated,
+  onLeave,
 }: MotionCompareProps) {
   const after = compare.after.ok ? compare.after.scene : null;
   const before = compare.before;
@@ -79,6 +88,7 @@ export function MotionCompare({
   const opening: CompareSide = after ? "after" : "before";
   const maps = useMemo(() => {
     if (!after) return null;
+    if (compare.lineageMaps !== undefined) return compare.lineageMaps;
     return createLineageMaps(compare.baseVersion, compare.nextVersion, [
       {
         fromVersion: compare.baseVersion,
@@ -88,7 +98,14 @@ export function MotionCompare({
         lineage: compare.lineage,
       },
     ]);
-  }, [after, before, compare.baseVersion, compare.nextVersion, compare.lineage]);
+  }, [
+    after,
+    before,
+    compare.baseVersion,
+    compare.nextVersion,
+    compare.lineage,
+    compare.lineageMaps,
+  ]);
   const sync = useMemo(
     () =>
       createCompareSync(opening, (frame, from) => {
@@ -162,6 +179,22 @@ export function MotionCompare({
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === "Escape") {
+      const target = e.target;
+      const nestedPicker =
+        target instanceof Element &&
+        target.closest('select, [role="listbox"], [role="menu"]') !== null;
+      if (
+        compareEscapeDecision({ defaultPrevented: e.defaultPrevented, nestedPicker }) === "ignore"
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      sync.pause();
+      onLeave?.();
+      return;
+    }
     if (e.target instanceof HTMLInputElement && e.key !== " ") return;
     const action = keyAction(e.key, e.shiftKey);
     if (!action) return;
@@ -221,7 +254,7 @@ export function MotionCompare({
             label={`Before, v${version}`}
             buildKey={`${prismId}:${version}`}
             version={version}
-            media={media}
+            media={beforeMedia ?? media}
             visible={side === "before"}
             sync={sync}
             onChange={redraw}
@@ -233,7 +266,7 @@ export function MotionCompare({
               label={`After, preview of v${compare.nextVersion}`}
               buildKey={proposalCompareBuildKey(prismId, compare.proposalId)}
               version={compare.nextVersion}
-              media={media}
+              media={afterMedia ?? media}
               visible={side === "after"}
               sync={sync}
               onChange={redraw}
@@ -409,37 +442,68 @@ function CompareStage({
     nextVersion: number;
   };
   onVerified?: ((proof: AfterAcknowledgement) => void) | undefined;
-  onInvalidated?: ((proposalId?: string) => void) | undefined;
+  onInvalidated?: ((proposalId?: string, generation?: number) => void) | undefined;
 }) {
-  const stage = useMotionStage(scene, { buildKey, version, media });
+  const expectedSlot = acknowledgement
+    ? afterSlotKey(buildKey, version, acknowledgement.candidateDigest)
+    : undefined;
+  const stage = useMotionStage(scene, { buildKey, version, media, contentKey: expectedSlot });
   const { frame, playing, status } = stage.state;
   const ready = status === "ready";
   const { adapter } = stage;
   const seekRef = useRef(stage.seek);
   seekRef.current = stage.seek;
+  const generationRef = useRef(stage.state.generation);
+  generationRef.current = stage.state.generation;
 
-  // Only the visible exact paint of this candidate's current build can verify After.
+  // Only the visible, requested, settled exact paint of this candidate's current load can verify.
   useEffect(() => {
-    if (side !== "after" || !acknowledgement) return;
-    if (!visible) {
-      onInvalidated?.(acknowledgement.proposalId);
+    if (!acknowledgement) return;
+    if (side !== "after" || !visible) {
+      onInvalidated?.(acknowledgement.proposalId, generationRef.current);
       return;
     }
     const state = stage.state;
-    const matches = afterSlotReady(state, { buildKey, version });
+    const matches = afterSlotReady(state, {
+      buildKey,
+      version,
+      ...(expectedSlot !== undefined ? { slotKey: expectedSlot } : {}),
+      targetFrame: sync.frame,
+      durationFrames: scene.durationFrames,
+    });
     if (matches) {
       onVerified?.({
         ...acknowledgement,
         buildKey,
+        ...(expectedSlot !== undefined ? { slotKey: expectedSlot } : {}),
         generation: state.generation,
         frame: state.frame,
         exact: true,
         visible: true,
       });
     } else {
-      onInvalidated?.(acknowledgement.proposalId);
+      onInvalidated?.(acknowledgement.proposalId, state.generation);
     }
-  }, [side, acknowledgement, visible, stage.state, buildKey, version, onVerified, onInvalidated]);
+  }, [
+    side,
+    acknowledgement,
+    visible,
+    stage.state,
+    buildKey,
+    version,
+    scene.durationFrames,
+    expectedSlot,
+    sync,
+    onVerified,
+    onInvalidated,
+  ]);
+
+  // Unmounting or replacing the candidate drops any acknowledgement from this slot.
+  useEffect(() => {
+    const proposalId = acknowledgement?.proposalId;
+    if (!proposalId) return;
+    return () => onInvalidated?.(proposalId, generationRef.current);
+  }, [acknowledgement?.proposalId, onInvalidated]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a handle per adapter, once it has a picture
   useEffect(() => {

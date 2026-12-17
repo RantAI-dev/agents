@@ -7,6 +7,7 @@ import {
   type SideHandle,
   changeRange,
   changedOutlines,
+  compareEscapeDecision,
   createCompareSync,
   firstChanged,
   inFrames,
@@ -132,6 +133,52 @@ describe("M07 the comparison on screen", () => {
     expect(html).not.toContain("mc-layer--hidden");
     expect(html).toContain("The preview can&#x27;t play");
     expect(html).toContain("invalid_color");
+  });
+
+  test("escape_leaves_compare_without_destroying_work", async () => {
+    // Nested picker consumes Escape; only a second, unhandled Escape leaves the comparison.
+    expect(compareEscapeDecision({ defaultPrevented: false, nestedPicker: true })).toBe("ignore");
+    expect(compareEscapeDecision({ defaultPrevented: true, nestedPicker: false })).toBe("ignore");
+    expect(compareEscapeDecision({ defaultPrevented: false, nestedPicker: false })).toBe("leave");
+
+    const h = reviewHarness({
+      versions: [versionOf(1), versionOf(2)],
+      version: 2,
+      route: proposalRoute({ polls: [proposalOf("ready")] }),
+    });
+    h.state.comments = [placedRoot("r1", "Say it warmer", { version: 2 })];
+    const off = h.store.attach();
+    h.snap().revise.toggle("r1");
+    h.snap().revise.review();
+    await h.snap().revise.submit();
+    await h.tick();
+    off();
+    const body = JSON.stringify(reviewFilm());
+    const before = renderToStaticMarkup(
+      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+    );
+    expect(before).toContain("compare v2 with the preview");
+
+    const proposal = h.snap().revise.proposal;
+    h.snap().revise.leaveCompare();
+    expect(h.snap().revise.comparing).toBe(false);
+    expect(h.snap().revise.stage).toBe("ready");
+    expect(h.snap().revise.proposal).toBe(proposal);
+    expect(h.snap().revise.compare).not.toBeNull();
+    expect(h.state.comments).toHaveLength(1);
+    expect(h.seen.filter((r) => r.method === "POST" || r.method === "DELETE")).toHaveLength(1);
+    const left = renderToStaticMarkup(
+      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+    );
+    expect(left).not.toContain("compare v2 with the preview");
+    expect(left).toContain("Sola player");
+
+    h.snap().revise.showCompare();
+    expect(h.snap().revise.comparing).toBe(true);
+    const reopened = renderToStaticMarkup(
+      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+    );
+    expect(reopened).toContain("compare v2 with the preview");
   });
 
   test("a ready proposal replaces the player with the comparison on its base version", async () => {

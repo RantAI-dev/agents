@@ -52,6 +52,47 @@ export interface ProofLoaderSource {
   onConfirmed: (proof: DisplayedProof | null) => void;
 }
 
+/** The slot a proof image is actually displayed in; a stale or edited slot cannot bind. */
+export interface ProofSlot {
+  epoch: number;
+  version: number;
+  frame: number;
+  buildKey: string;
+  unsavedEdits: boolean;
+}
+
+/**
+ * Binds a proof only from the currently displayed image element: same epoch, version, frame,
+ * build and no unsaved inspector edits. Returns false (and binds nothing) for stale events.
+ */
+export function confirmDisplayedProof(
+  shown: DisplayedProof,
+  slot: ProofSlot,
+  current: ProofSlot,
+  bind: (proof: ConfirmedProof | null) => void,
+): boolean {
+  if (
+    slot.unsavedEdits ||
+    current.unsavedEdits ||
+    slot.epoch !== current.epoch ||
+    slot.version !== current.version ||
+    slot.frame !== current.frame ||
+    slot.buildKey !== current.buildKey ||
+    shown.version !== current.version ||
+    shown.frame !== current.frame ||
+    shown.buildKey !== current.buildKey
+  ) {
+    return false;
+  }
+  bind({
+    version: shown.version,
+    frame: shown.frame,
+    buildKey: shown.buildKey,
+    engineFingerprint: shown.engineFingerprint,
+  });
+  return true;
+}
+
 export interface ProofLoader {
   /** Starts a fresh request; any earlier request, decode or displayed proof is invalidated. */
   request: (frame: number) => Promise<DisplayedProof | null>;

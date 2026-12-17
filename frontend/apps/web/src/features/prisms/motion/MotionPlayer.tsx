@@ -150,19 +150,33 @@ export function MotionPlayer({
   const describedBy = useId();
   const ran = useRef(0);
   const pinAsked = useRef<number | null>(null);
+  const pinFrames = useRef<number[]>([]);
   const draftPin = r?.pins.some((p) => p.draft) ?? false;
+  const draftOpen = draft !== null;
   const overlays = overlaysAllowed(stage.state, buildKey, version);
-  // `pin_visible`: from the confirmed pause to the frame that shows the draft's pin.
+  // `pin_visible`: from the confirmed pause to the rendered pin's actual visible paint.
   useEffect(() => {
     const asked = pinAsked.current;
-    if (!draft) {
+    if (!draftOpen) {
       pinAsked.current = null;
       return;
     }
-    if (asked === null || !draftPin) return;
+    // The overlay must be allowed for this settled exact frame, not merely present in the store.
+    if (asked === null || !draftPin || !overlays) return;
     pinAsked.current = null;
-    requestAnimationFrame(() => motionTelemetry().pinVisible(nowMs() - asked));
-  }, [draftPin, draft?.key, draft]);
+    const first = requestAnimationFrame(() => {
+      const second = requestAnimationFrame(() => {
+        pinFrames.current = pinFrames.current.filter((h) => h !== second);
+        motionTelemetry().pinVisible(nowMs() - asked);
+      });
+      pinFrames.current.push(second);
+    });
+    pinFrames.current.push(first);
+    return () => {
+      for (const handle of pinFrames.current) cancelAnimationFrame(handle);
+      pinFrames.current = [];
+    };
+  }, [draftPin, draftOpen, overlays]);
 
   const freeze = () => {
     const shown = ready ? stage.freeze() : null;
