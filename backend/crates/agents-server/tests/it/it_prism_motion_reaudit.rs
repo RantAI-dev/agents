@@ -17,7 +17,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-fn integration_scene_with_asset() -> Value {
+pub(crate) fn integration_scene_with_asset() -> Value {
     json!({
         "schema": 1, "width": 1920, "height": 1080, "fps": 30,
         "durationFrames": 90, "background": "#ffd382", "seed": 819,
@@ -38,7 +38,7 @@ fn integration_scene_with_asset() -> Value {
     })
 }
 
-fn photo_anchor() -> Value {
+pub(crate) fn photo_anchor() -> Value {
     layer_anchor(
         "reveal",
         "photo",
@@ -50,7 +50,7 @@ fn photo_anchor() -> Value {
     )
 }
 
-fn rotation_op(scene_id: &str, layer_id: &str, value: f64) -> Value {
+pub(crate) fn rotation_op(scene_id: &str, layer_id: &str, value: f64) -> Value {
     json!({
         "op": "replaceKeys",
         "sceneId": scene_id,
@@ -68,7 +68,7 @@ async fn maintenance_pool() -> Option<DbPool> {
     DbPool::connect(&url, 8).await.ok()
 }
 
-async fn seed_stale_queued(
+pub(crate) async fn seed_stale_queued(
     fx: &Fx,
     prism_id: Uuid,
     root: &agents_server::routes_prisms_billing::dto::PrismCommentDto,
@@ -78,7 +78,7 @@ async fn seed_stale_queued(
         .await
 }
 
-async fn proposal_state(fx: &Fx, proposal_id: Uuid) -> Result<String, Box<dyn Error>> {
+pub(crate) async fn proposal_state(fx: &Fx, proposal_id: Uuid) -> Result<String, Box<dyn Error>> {
     let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
     let state: String = sqlx::query_scalar(
         "SELECT state FROM prism_motion_proposals WHERE tenant_id = $1 AND id = $2",
@@ -152,11 +152,8 @@ async fn spawn_dispatch_child(
     let mut command = tokio::process::Command::new(exe);
     command
         .args([test_name, "--nocapture"])
-        .env("REAUDIT_DISPATCH_CHILD", mode)
-        .env("MOTION_AUTHORING", "on")
-        .env("MOTION_REVIEW", "on")
-        .env("MOTION_PROPOSALS", "on")
-        .env("MOTION_EXPORT", "on");
+        .env("REAUDIT_DISPATCH_CHILD", mode);
+    crate::common::motion_pilots_on(&mut command);
     for (key, value) in envs {
         command.env(key, value);
     }

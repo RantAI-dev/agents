@@ -224,7 +224,9 @@ pub(crate) async fn rebuild_dispatch_context(
     .await
     {
         Ok(_) => {}
-        Err(DispatchFileError::Expired | DispatchFileError::Denied) => {
+        Err(
+            DispatchFileError::Expired | DispatchFileError::Denied | DispatchFileError::Mismatch,
+        ) => {
             return Err(RebuildError::Stale(
                 "An approved asset is no longer authorized. Request a new proposal.",
             ));

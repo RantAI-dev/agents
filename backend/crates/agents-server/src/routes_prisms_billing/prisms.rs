@@ -256,7 +256,19 @@ async fn create_prism(
                 Err(err) => return err.into_response(&req_id),
             };
             match idempotency::begin(tx.conn(), tenant_uuid, &scope).await {
-                Ok(Some(replay)) => return idempotency::replay_response(replay),
+                Ok(Some(replay)) => {
+                    if let Err(err) = super::prism_save_helpers::reauthorize_creation_replay(
+                        &mut tx,
+                        &principal,
+                        body.kind,
+                        &replay.body,
+                    )
+                    .await
+                    {
+                        return err.into_response(&req_id);
+                    }
+                    return idempotency::replay_response(replay);
+                }
                 Ok(None) => Some(scope),
                 Err(err) => return err.into_response(&req_id),
             }

@@ -109,6 +109,9 @@ fn child_binary() -> Option<PathBuf> {
 
 impl Fx {
     async fn child(storage_root: PathBuf) -> Result<Option<Self>, Box<dyn Error>> {
+        if !crate::common::enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),
@@ -323,7 +326,8 @@ async fn motion_post_commit_renders_poster_and_normalized_still() -> Result<(), 
         std::fs::create_dir_all(&dir)?;
         let ffmpeg = fake_ffmpeg(&dir)?;
         let exe = std::env::current_exe()?;
-        let output = tokio::process::Command::new(exe)
+        let mut command = tokio::process::Command::new(exe);
+        command
             .args([
                 "motion_post_commit_renders_poster_and_normalized_still",
                 "--nocapture",
@@ -332,9 +336,9 @@ async fn motion_post_commit_renders_poster_and_normalized_still() -> Result<(), 
             .env("MOTION_RENDER_BIN", &binary)
             .env("MOTION_RENDER_FFMPEG", &ffmpeg)
             .env("MOTION_RENDER_SKIP_SELFTEST", "1")
-            .env("MOTION_RENDER_TIMEOUT_MS", "30000")
-            .output()
-            .await?;
+            .env("MOTION_RENDER_TIMEOUT_MS", "30000");
+        motion_pilots_on(&mut command);
+        let output = command.output().await?;
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             output.status.success(),
@@ -456,7 +460,8 @@ async fn motion_artifacts_mark_unavailable_instead_of_success() -> Result<(), Bo
             std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755))?;
         }
         let exe = std::env::current_exe()?;
-        let output = tokio::process::Command::new(exe)
+        let mut command = tokio::process::Command::new(exe);
+        command
             .args([
                 "motion_artifacts_mark_unavailable_instead_of_success",
                 "--nocapture",
@@ -464,9 +469,9 @@ async fn motion_artifacts_mark_unavailable_instead_of_success() -> Result<(), Bo
             .env("MOTION_ARTIFACT_FAIL_CHILD", "1")
             .env("MOTION_RENDER_BIN", &failing)
             .env_remove("MOTION_RENDER_SKIP_SELFTEST")
-            .env("MOTION_RENDER_TIMEOUT_MS", "10000")
-            .output()
-            .await?;
+            .env("MOTION_RENDER_TIMEOUT_MS", "10000");
+        motion_pilots_on(&mut command);
+        let output = command.output().await?;
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             output.status.success(),

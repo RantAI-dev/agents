@@ -531,27 +531,35 @@ async fn proposal_corrupt_and_missing_media_never_become_ready_or_resolve()
         [400.0 / 1920.0, 300.0 / 1080.0],
         0,
     );
+    let file_id = Uuid::parse_str("00000000-0000-4000-8000-000000000009")?;
     for corrupt in [false, true] {
-        fx.seed_attachment_meta(
-            Uuid::parse_str("00000000-0000-4000-8000-000000000009")?,
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "image/png",
-            20480,
-        )
-        .await?;
-        let prism = fx.create_motion_prism(&missing_scene).await?;
-        if corrupt {
+        let scene = if corrupt {
             use base64::Engine as _;
             let png = base64::engine::general_purpose::STANDARD
                 .decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=")?;
-            let _ = fx
-                .seed_attachment_bytes(
-                    Uuid::parse_str("00000000-0000-4000-8000-000000000009")?,
-                    "source.png",
-                    "image/png",
-                    &png,
-                )
+            let hash = fx
+                .seed_attachment_bytes(file_id, "source.png", "image/png", &png)
                 .await?;
+            let mut scene = missing_scene.clone();
+            let asset = scene
+                .pointer_mut("/assets/0")
+                .and_then(Value::as_object_mut)
+                .ok_or("missing test asset")?;
+            asset.insert("hash".to_owned(), json!(format!("sha256:{hash}")));
+            asset.insert("bytes".to_owned(), json!(u64::try_from(png.len())?));
+            scene
+        } else {
+            fx.seed_attachment_meta(
+                file_id,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "image/png",
+                20480,
+            )
+            .await?;
+            missing_scene.clone()
+        };
+        let prism = fx.create_motion_prism(&scene).await?;
+        if corrupt {
             agents_storage::ObjectStore::default()
                 .put(
                     &format!(
@@ -567,7 +575,7 @@ async fn proposal_corrupt_and_missing_media_never_become_ready_or_resolve()
             let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
             sqlx::query("DELETE FROM chat_attachments WHERE tenant_id = $1 AND id = $2")
                 .bind(fx.tenant_a.as_uuid())
-                .bind(Uuid::parse_str("00000000-0000-4000-8000-000000000009")?)
+                .bind(file_id)
                 .execute(tx.conn())
                 .await?;
             tx.commit().await?;

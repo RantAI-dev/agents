@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{BoxError, seed_tenant, test_urls};
+use super::{BoxError, enter_motion_enabled_test, seed_tenant, test_urls};
 
 fn scene() -> Value {
     json!({
@@ -55,6 +55,9 @@ struct ProposalRow {
 
 impl Fx {
     async fn new(suffix: &str) -> Result<Option<Self>, BoxError> {
+        if !enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url, maint_url)) = test_urls()? else {
             return Ok(None);
         };

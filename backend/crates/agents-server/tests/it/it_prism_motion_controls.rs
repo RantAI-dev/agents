@@ -26,17 +26,18 @@ async fn enter(test_name: &str, env_var: &str) -> TestResult<Option<Fx>> {
         std::env::temp_dir().join(format!("motion-controls-render-{}", Uuid::now_v7()));
     let renderer = crate::common::fake_motion_renderer(&renderer_dir)?;
     let exe = std::env::current_exe()?;
-    let output = tokio::process::Command::new(exe)
+    let mut command = tokio::process::Command::new(exe);
+    command
         .args([test_name, "--nocapture"])
         .env("MOTION_CONTROLS_CHILD", test_name)
         .env("MOTION_TEST_TENANT_A", tenant_a.to_string())
         .env("MOTION_TEST_TENANT_B", tenant_b.to_string())
-        .env(env_var, tenant_b.to_string())
         .env("MOTION_RENDER_BIN", &renderer)
         .env("MOTION_RENDER_SKIP_SELFTEST", "1")
-        .env("MOTION_RENDER_TIMEOUT_MS", "30000")
-        .output()
-        .await?;
+        .env("MOTION_RENDER_TIMEOUT_MS", "30000");
+    crate::common::motion_pilots_on(&mut command);
+    command.env(env_var, tenant_b.to_string());
+    let output = command.output().await?;
     let _ = std::fs::remove_dir_all(&renderer_dir);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();

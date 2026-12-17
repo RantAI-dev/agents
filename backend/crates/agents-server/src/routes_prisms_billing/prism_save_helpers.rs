@@ -2,7 +2,7 @@
 
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
-use agents_db::rbac::{AccessLevel, AuthzRequest};
+use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, FieldError, UserId};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::patching::apply_data_rid_patches;
@@ -41,6 +41,50 @@ pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
         "motion" => Some(PrismKind::Motion),
         _ => None,
     }
+}
+
+/// Reauthorizes the live Prism named by a committed creation replay before returning it.
+pub(super) async fn reauthorize_creation_replay(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    kind: PrismKind,
+    replay_body: &Value,
+) -> Result<(), ApiError> {
+    let created_id = replay_body
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    let live: Option<String> = sqlx::query_scalar(
+        "SELECT kind FROM prisms \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(created_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    if live.as_deref() != Some(prism_kind_str(kind)) {
+        return Err(ApiError::new(ErrorCode::NotFound));
+    }
+    let allowed = RbacStore::allowed(
+        tx,
+        &AuthzRequest {
+            user_id: principal.user_id,
+            feature_key: "prisms".to_owned(),
+            permission: "prism.view".to_owned(),
+            resource_kind: "prism".to_owned(),
+            resource_id: created_id,
+            required_level: AccessLevel::View,
+            target_org_unit_id: None,
+        },
+    )
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    if !allowed {
+        return Err(ApiError::new(ErrorCode::NotFound));
+    }
+    Ok(())
 }
 
 /// `MOTION_MAX_SCHEMA`: 1 (default) or 2; schema-2 writes stay off until every reader ships.

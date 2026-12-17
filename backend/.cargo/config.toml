@@ -1,6 +1,0 @@
-# Local dev/test opt-in for Motion pilots. Production binaries read the deployment environment.
-[env]
-MOTION_AUTHORING = { value = "on", force = false }
-MOTION_REVIEW = { value = "on", force = false }
-MOTION_PROPOSALS = { value = "on", force = false }
-MOTION_EXPORT = { value = "on", force = false }

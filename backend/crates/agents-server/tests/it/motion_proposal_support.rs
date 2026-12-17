@@ -120,6 +120,12 @@ impl Stub {
         Ok(())
     }
 
+    pub(crate) fn clear_replies(&self) -> TestResult<()> {
+        let mut queue = self.replies.lock().map_err(|_| "reply queue lock")?;
+        queue.clear();
+        Ok(())
+    }
+
     pub(crate) fn bodies(&self) -> Vec<String> {
         self.captured
             .lock()
@@ -300,6 +306,9 @@ pub(crate) struct Fx {
 
 impl Fx {
     pub(crate) async fn new() -> TestResult<Option<Self>> {
+        if !super::common::enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url)) = super::common::pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),

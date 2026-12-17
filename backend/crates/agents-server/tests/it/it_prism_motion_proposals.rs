@@ -507,10 +507,11 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
         }
         out
     };
+    let replacement_file = Uuid::parse_str("00000000-0000-4000-8000-000000000002")?;
     let asset_op = json!({
         "op": "replaceApprovedAsset",
         "assetId": "pack",
-        "fileId": "00000000-0000-4000-8000-000000000001",
+        "fileId": replacement_file.to_string(),
         "hash": format!("sha256:{asset_sha}"),
         "mime": "image/webp",
         "bytes": png.len(),
@@ -571,13 +572,8 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
             .any(|text| text.contains("asset_unsupported")),
         "asset authorization diagnostic: {no_file}"
     );
-    fx.seed_attachment_bytes(
-        Uuid::parse_str("00000000-0000-4000-8000-000000000001")?,
-        "source.png",
-        "image/webp",
-        &png,
-    )
-    .await?;
+    fx.seed_attachment_bytes(replacement_file, "source.webp", "image/webp", &png)
+        .await?;
     fx.stub.enqueue(&motion_reply(
         vec![asset_op],
         vec![(asset_root.id, "addressed", "Replaced pack.")],

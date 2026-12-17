@@ -173,582 +173,48 @@ fn state_body(state: &Value, path: &str) -> Result<Value, Box<dyn Error>> {
         .ok_or_else(|| format!("missing state {path}").into())
 }
 
-async fn run_replay_child() -> Result<(), Box<dyn Error>> {
-    let state: Value = serde_json::from_str(&std::fs::read_to_string(std::env::var(
-        "REAUDIT_REPLAY_STATE",
-    )?)?)?;
-    let db_url = std::env::var("DATABASE_URL")?;
-    let pool = DbPool::connect(&db_url, 16).await?;
-    let tenant = TenantId::from_uuid(state_uuid(&state, "/tenant_a")?);
-    let owner = UserId::from_uuid(state_uuid(&state, "/owner")?);
-    let app_state = AppState {
-        db: Some(pool.clone()),
-        ..AppState::default()
-    };
-    let (app, _) = build_router_and_openapi(app_state);
-    let owner_token = state_str(&state, "/tokens/owner")?;
-    let viewer_token = state_str(&state, "/tokens/viewer")?;
-
-    // Creation: replay before switch; fresh refused; changed payload conflicts; workspace feature
-    // revocation denies cached content.
-    {
-        let key = state_str(&state, "/creation/key")?;
-        let body = state_body(&state, "/creation/body")?;
-        let prism = state_uuid(&state, "/creation/prism_id")?;
-        let (status, value) = child_call(
-            &app,
+async fn create_keyed_motion(
+    fx: &Fx,
+    token: &str,
+    title: &str,
+) -> Result<(String, Value, Uuid, Value), Box<dyn Error>> {
+    let body = json!({
+        "kind": "motion",
+        "title": title,
+        "entryFile": "motion.json",
+        "bodyContent": scene_multi().to_string(),
+        "files": [],
+    });
+    let key = format!("create-{}", Uuid::now_v7());
+    let (status, value) = fx
+        .call(
             Method::POST,
             "/v1/prisms",
-            Some(viewer_token),
-            Some(&body),
-            Some(key),
+            Some(token),
+            Some(body.clone()),
+            Some(&key),
         )
         .await?;
-        assert_eq!(status, StatusCode::OK, "{value}");
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(prism.to_string().as_str())
-        );
-        let fresh = format!("fresh-{}", Uuid::now_v7());
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            "/v1/prisms",
-            Some(viewer_token),
-            Some(&body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let mut changed = body.clone();
-        if let Some(map) = changed.as_object_mut() {
-            map.insert("title".to_owned(), json!("Changed payload"));
-        }
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            "/v1/prisms",
-            Some(viewer_token),
-            Some(&changed),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query(
-            "INSERT INTO tenant_feature_policies \
-               (tenant_id, allow_member_prisms_page, updated_at) \
-             VALUES ($1, false, now()) \
-             ON CONFLICT (tenant_id) DO UPDATE SET \
-               allow_member_prisms_page = false, updated_at = now()",
-        )
-        .bind(tenant.as_uuid())
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            "/v1/prisms",
-            Some(viewer_token),
-            Some(&body),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "permission_denied");
-        assert!(
-            value.get("id").is_none(),
-            "revoked feature returned cached identity"
-        );
-    }
-
-    // Draft: replay before revision and switch; fresh refused; changed payload conflicts; deleted
-    // chat returns no cached content.
-    {
-        let key = state_str(&state, "/draft/key")?;
-        let body = state_body(&state, "/draft/body")?;
-        let path = state_str(&state, "/draft/path")?;
-        let chat = state_uuid(&state, "/draft/chat_id")?;
-        let storyboard = state_uuid(&state, "/draft/storyboard_id")?;
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query(
-            "UPDATE prism_motion_storyboards SET revision = revision + 1 \
-             WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(tenant.as_uuid())
-        .bind(storyboard)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::ACCEPTED, "{value}");
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(storyboard.to_string().as_str())
-        );
-        let fresh = format!("fresh-{}", Uuid::now_v7());
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let changed = json!({"expectedRevision": 999});
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&changed),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query(
-            "UPDATE chat_sessions SET deleted_at = now() \
-             WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(tenant.as_uuid())
-        .bind(chat)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-    }
-
-    // Member review: replay survives advanced root revision and pause; fresh refused; changed
-    // payload conflicts; revoked grant returns no cached content.
-    {
-        let prism = state_uuid(&state, "/member/prism_id")?;
-        let root_key = state_str(&state, "/member/root_key")?;
-        let root_body = state_body(&state, "/member/root_body")?;
-        let root_id = state_uuid(&state, "/member/root_id")?;
-        let reply_key = state_str(&state, "/member/reply_key")?;
-        let reply_body = state_body(&state, "/member/reply_body")?;
-        let reply_id = state_uuid(&state, "/member/reply_id")?;
-        let path = format!("/v1/prisms/{prism}/comments");
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query(
-            "UPDATE prism_comments SET revision = revision + 1 \
-             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3",
-        )
-        .bind(tenant.as_uuid())
-        .bind(prism)
-        .bind(root_id)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&root_body),
-            Some(root_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CREATED, "{value}");
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(root_id.to_string().as_str())
-        );
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&reply_body),
-            Some(reply_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CREATED, "{value}");
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(reply_id.to_string().as_str())
-        );
-        let fresh = format!("fresh-{}", Uuid::now_v7());
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&root_body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&reply_body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let mut changed_root = root_body.clone();
-        if let Some(map) = changed_root.as_object_mut() {
-            map.insert("body".to_owned(), json!("changed root"));
-        }
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&changed_root),
-            Some(root_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut changed_reply = reply_body.clone();
-        if let Some(map) = changed_reply.as_object_mut() {
-            map.insert("body".to_owned(), json!("changed reply"));
-        }
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&changed_reply),
-            Some(reply_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query(
-            "DELETE FROM resource_grants \
-             WHERE tenant_id = $1 AND resource_kind = 'prism' AND resource_id = $2",
-        )
-        .bind(tenant.as_uuid())
-        .bind(prism)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&root_body),
-            Some(root_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            &path,
-            Some(owner_token),
-            Some(&reply_body),
-            Some(reply_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-    }
-
-    // Invite review: replay survives pause; fresh refused; changed payload conflicts; revoked
-    // invite returns no cached content.
-    {
-        let prism = state_uuid(&state, "/invite/prism_id")?;
-        let path = state_str(&state, "/invite/path")?;
-        let root_key = state_str(&state, "/invite/root_key")?;
-        let root_body = state_body(&state, "/invite/root_body")?;
-        let root_id = state_uuid(&state, "/invite/root_id")?;
-        let reply_key = state_str(&state, "/invite/reply_key")?;
-        let reply_body = state_body(&state, "/invite/reply_body")?;
-        let reply_id = state_uuid(&state, "/invite/reply_id")?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&root_body),
-            Some(root_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CREATED, "{value}");
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(root_id.to_string().as_str())
-        );
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&reply_body),
-            Some(reply_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CREATED, "{value}");
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(reply_id.to_string().as_str())
-        );
-        let fresh = format!("fresh-{}", Uuid::now_v7());
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&root_body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&reply_body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let mut changed_root = root_body.clone();
-        if let Some(map) = changed_root.as_object_mut() {
-            map.insert("body".to_owned(), json!("changed guest root"));
-        }
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&changed_root),
-            Some(root_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut changed_reply = reply_body.clone();
-        if let Some(map) = changed_reply.as_object_mut() {
-            map.insert("body".to_owned(), json!("changed guest reply"));
-        }
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&changed_reply),
-            Some(reply_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query(
-            "UPDATE prism_email_invites SET status = 'revoked', updated_at = now() \
-             WHERE tenant_id = $1 AND prism_id = $2",
-        )
-        .bind(tenant.as_uuid())
-        .bind(prism)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&root_body),
-            Some(root_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            None,
-            Some(&reply_body),
-            Some(reply_key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-    }
-
-    // Proposal creation: replay survives pause and advanced head; fresh refused; changed payload
-    // conflicts; revoked grant returns no cached content.
-    {
-        let prism = state_uuid(&state, "/proposal_create/prism_id")?;
-        let path = state_str(&state, "/proposal_create/path")?;
-        let key = state_str(&state, "/proposal_create/key")?;
-        let body = state_body(&state, "/proposal_create/body")?;
-        let proposal = state_uuid(&state, "/proposal_create/proposal_id")?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::ACCEPTED, "{value}");
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(proposal.to_string().as_str())
-        );
-        let fresh = format!("fresh-{}", Uuid::now_v7());
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let mut changed = body.clone();
-        if let Some(map) = changed.as_object_mut() {
-            map.insert("instruction".to_owned(), json!("Changed instruction"));
-        }
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&changed),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query(
-            "DELETE FROM resource_grants \
-             WHERE tenant_id = $1 AND resource_kind = 'prism' AND resource_id = $2",
-        )
-        .bind(tenant.as_uuid())
-        .bind(prism)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-    }
-
-    // Acceptance: replay survives pause and advanced head; fresh refused; changed payload
-    // conflicts; deleted target returns no cached content.
-    {
-        let prism = state_uuid(&state, "/proposal_accept/prism_id")?;
-        let path = state_str(&state, "/proposal_accept/path")?;
-        let key = state_str(&state, "/proposal_accept/key")?;
-        let body = state_body(&state, "/proposal_accept/body")?;
-        let version_id = state_uuid(&state, "/proposal_accept/version_id")?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CREATED, "{value}");
-        assert_eq!(value.get("version").and_then(Value::as_i64), Some(2));
-        assert_eq!(
-            value.get("id").and_then(Value::as_str),
-            Some(version_id.to_string().as_str())
-        );
-        let fresh = format!("fresh-{}", Uuid::now_v7());
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(&fresh),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        assert_eq!(error_code(&value), "motion_disabled");
-        let mut changed = body.clone();
-        if let Some(map) = changed.as_object_mut() {
-            map.insert("resolveRootIds".to_owned(), json!([]));
-        }
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&changed),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(error_code(&value), "idempotency_conflict");
-        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
-        sqlx::query("UPDATE prisms SET deleted_at = now() WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant.as_uuid())
-            .bind(prism)
-            .execute(tx.conn())
-            .await?;
-        tx.commit().await?;
-        let (status, value) = child_call(
-            &app,
-            Method::POST,
-            path,
-            Some(owner_token),
-            Some(&body),
-            Some(key),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
-    }
-    Ok(())
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let id = Uuid::parse_str(
+        value
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("missing created id")?,
+    )?;
+    Ok((key, body, id, value))
 }
+
+mod child;
+mod creation;
+mod proposals;
+mod review;
 
 #[tokio::test]
 async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box<dyn Error>> {
     const NAME: &str = "authorized_replay_survives_pause_but_not_revocation";
     if std::env::var("REAUDIT_REPLAY_CHILD").ok().as_deref() == Some(NAME) {
-        return run_replay_child().await;
+        return child::run_replay_child().await;
     }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
@@ -786,9 +252,15 @@ async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box
     }
     let creation_results = join_all(creation_futures).await;
     let mut creation_ids = std::collections::BTreeSet::new();
+    let mut creation_dto = Value::Null;
     for result in creation_results {
         let (status, value) = result?;
         assert_eq!(status, StatusCode::OK, "{value}");
+        if creation_dto.is_null() {
+            creation_dto = value.clone();
+        } else {
+            assert_eq!(value, creation_dto, "creation replay changed its response");
+        }
         creation_ids.insert(
             value
                 .get("id")
@@ -814,6 +286,42 @@ async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box
         before_prisms + 1,
         "creation side effect count"
     );
+    // Advance the live head after commit; paused replay still returns the original identity.
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query(
+            "INSERT INTO prism_versions \
+               (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, \
+                body_content, design_snapshot_json, entry_file, language, saved_by_person, \
+                validation_status, origin) \
+             SELECT $1, tenant_id, prism_id, 2, $4, content_sha256, body_content, \
+                    design_snapshot_json, entry_file, language, saved_by_person, \
+                    validation_status, origin \
+             FROM prism_versions \
+             WHERE tenant_id = $2 AND prism_id = $3 AND version = 1",
+        )
+        .bind(Uuid::now_v7())
+        .bind(fx.tenant_a.as_uuid())
+        .bind(creation_prism)
+        .bind(format!(
+            "tenants/{}/prisms/{creation_prism}/versions/2/manifest.json",
+            fx.tenant_a.as_uuid()
+        ))
+        .execute(tx.conn())
+        .await?;
+        sqlx::query("UPDATE prisms SET latest_version = 2 WHERE tenant_id = $1 AND id = $2")
+            .bind(fx.tenant_a.as_uuid())
+            .bind(creation_prism)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+    let (deleted_key, deleted_body, deleted_prism, deleted_response) =
+        create_keyed_motion(&fx, &fx.tok_viewer, "Reaudit deleted replay").await?;
+    let (revoked_key, revoked_body, revoked_prism, revoked_response) =
+        create_keyed_motion(&fx, &fx.tok_viewer, "Reaudit revoked replay").await?;
+    let (concurrent_key, concurrent_body, concurrent_prism, concurrent_response) =
+        create_keyed_motion(&fx, &fx.tok_viewer, "Reaudit concurrent replay").await?;
 
     // Draft concurrency: same key claims one build and replays one response.
     let (draft_chat, draft_storyboard) =
@@ -1168,7 +676,26 @@ async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box
         "creation": {
             "key": creation_key,
             "body": creation_body,
+            "response": creation_dto,
             "prism_id": creation_prism.to_string(),
+        },
+        "creation_deleted": {
+            "key": deleted_key,
+            "body": deleted_body,
+            "response": deleted_response,
+            "prism_id": deleted_prism.to_string(),
+        },
+        "creation_revoked": {
+            "key": revoked_key,
+            "body": revoked_body,
+            "response": revoked_response,
+            "prism_id": revoked_prism.to_string(),
+        },
+        "creation_concurrent": {
+            "key": concurrent_key,
+            "body": concurrent_body,
+            "response": concurrent_response,
+            "prism_id": concurrent_prism.to_string(),
         },
         "draft": {
             "key": draft_key,

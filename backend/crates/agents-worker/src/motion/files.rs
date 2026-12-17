@@ -55,6 +55,7 @@ pub(crate) enum DispatchFileError {
     NotFound,
     Expired,
     Denied,
+    Mismatch,
     Internal,
 }
 
@@ -62,7 +63,9 @@ impl DispatchFileError {
     fn as_motion(self) -> MotionFileError {
         match self {
             Self::Internal => MotionFileError::Internal,
-            Self::NotFound | Self::Expired | Self::Denied => MotionFileError::NotFound,
+            Self::NotFound | Self::Expired | Self::Denied | Self::Mismatch => {
+                MotionFileError::NotFound
+            }
         }
     }
 }
@@ -271,7 +274,7 @@ async fn project_viewable(
                   JOIN org_unit_closure c \
                     ON c.tenant_id = m.tenant_id AND c.descendant_id = m.org_unit_id \
                   WHERE m.tenant_id = $1 AND m.user_id = $3 AND c.ancestor_id = g.principal_id \
-                )))",
+                ))))",
     )
     .bind(tenant_id)
     .bind(project_id)
@@ -479,6 +482,52 @@ pub async fn store_version_file_grants(
     Ok(())
 }
 
+async fn revalidate_version_files_detail(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+    version: i32,
+    scene: &Scene,
+) -> Result<HashMap<String, AuthorizedMotionFile>, DispatchFileError> {
+    let grants = load_version_file_grants(conn, tenant_id, prism_id, version)
+        .await
+        .map_err(|error| match error {
+            MotionFileError::NotFound => DispatchFileError::NotFound,
+            MotionFileError::Internal => DispatchFileError::Internal,
+        })?;
+    let mut out = HashMap::new();
+    for asset in &scene.assets {
+        let file_id =
+            Uuid::parse_str(asset.file_id.trim()).map_err(|_| DispatchFileError::NotFound)?;
+        let grant = grants.get(&asset.id).ok_or(DispatchFileError::NotFound)?;
+        if grant.file_id != file_id {
+            return Err(DispatchFileError::NotFound);
+        }
+        let expected_hash = normalize_sha256(&asset.hash).ok_or(DispatchFileError::NotFound)?;
+        let grant_hash = normalize_sha256(&grant.sha256).ok_or(DispatchFileError::NotFound)?;
+        if grant_hash != expected_hash
+            || !asset.mime.eq_ignore_ascii_case(&grant.mime)
+            || i64::try_from(asset.bytes).ok() != Some(grant.byte_size)
+        {
+            return Err(DispatchFileError::NotFound);
+        }
+        let file = authorize_file_for_actor_detail(
+            conn,
+            tenant_id,
+            grant.authorized_user_id,
+            file_id,
+            MotionFileUse::Image,
+        )
+        .await?;
+        if file.source_kind != grant.source_kind {
+            return Err(DispatchFileError::Denied);
+        }
+        scene_asset_matches(asset, &file).map_err(|_| DispatchFileError::Mismatch)?;
+        out.insert(asset.id.clone(), file);
+    }
+    Ok(out)
+}
+
 /// Revalidates every scene asset of a version against its frozen grant and live file rights.
 pub async fn revalidate_version_files(
     conn: &mut PgConnection,
@@ -487,37 +536,9 @@ pub async fn revalidate_version_files(
     version: i32,
     scene: &Scene,
 ) -> Result<HashMap<String, AuthorizedMotionFile>, MotionFileError> {
-    let grants = load_version_file_grants(conn, tenant_id, prism_id, version).await?;
-    let mut out = HashMap::new();
-    for asset in &scene.assets {
-        let file_id =
-            Uuid::parse_str(asset.file_id.trim()).map_err(|_| MotionFileError::NotFound)?;
-        let grant = grants.get(&asset.id).ok_or(MotionFileError::NotFound)?;
-        if grant.file_id != file_id {
-            return Err(MotionFileError::NotFound);
-        }
-        let expected_hash = normalize_sha256(&asset.hash).ok_or(MotionFileError::NotFound)?;
-        let grant_hash = normalize_sha256(&grant.sha256).ok_or(MotionFileError::NotFound)?;
-        if grant_hash != expected_hash
-            || !asset.mime.eq_ignore_ascii_case(&grant.mime)
-            || i64::try_from(asset.bytes).ok() != Some(grant.byte_size)
-        {
-            return Err(MotionFileError::NotFound);
-        }
-        let file = authorize_file_for_actor(
-            conn,
-            tenant_id,
-            grant.authorized_user_id,
-            file_id,
-            MotionFileUse::Image,
-        )
-        .await?;
-        if file.source_kind != grant.source_kind || !scene_asset_matches(asset, &file).is_ok() {
-            return Err(MotionFileError::NotFound);
-        }
-        out.insert(asset.id.clone(), file);
-    }
-    Ok(out)
+    revalidate_version_files_detail(conn, tenant_id, prism_id, version, scene)
+        .await
+        .map_err(DispatchFileError::as_motion)
 }
 
 /// Revalidates candidate assets of a proposal: unchanged base assets reuse the base version's
@@ -598,7 +619,7 @@ pub async fn authorize_replacement_asset(
 }
 
 /// Rechecks frozen version grants and live file authorization before a proposal model dispatch.
-/// Expired or revoked live access is drift; a vanished frozen file row is an unavailable asset.
+/// Expired, revoked or changed live files are drift; a vanished frozen file row is unavailable.
 pub(crate) async fn revalidate_dispatch_version_files(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -606,38 +627,7 @@ pub(crate) async fn revalidate_dispatch_version_files(
     version: i32,
     scene: &Scene,
 ) -> Result<(), DispatchFileError> {
-    let grants = load_version_file_grants(conn, tenant_id, prism_id, version)
+    revalidate_version_files_detail(conn, tenant_id, prism_id, version, scene)
         .await
-        .map_err(|error| match error {
-            MotionFileError::NotFound => DispatchFileError::NotFound,
-            MotionFileError::Internal => DispatchFileError::Internal,
-        })?;
-    for asset in &scene.assets {
-        let file_id =
-            Uuid::parse_str(asset.file_id.trim()).map_err(|_| DispatchFileError::NotFound)?;
-        let grant = grants.get(&asset.id).ok_or(DispatchFileError::NotFound)?;
-        if grant.file_id != file_id {
-            return Err(DispatchFileError::NotFound);
-        }
-        let expected_hash = normalize_sha256(&asset.hash).ok_or(DispatchFileError::NotFound)?;
-        let grant_hash = normalize_sha256(&grant.sha256).ok_or(DispatchFileError::NotFound)?;
-        if grant_hash != expected_hash
-            || !asset.mime.eq_ignore_ascii_case(&grant.mime)
-            || i64::try_from(asset.bytes).ok() != Some(grant.byte_size)
-        {
-            return Err(DispatchFileError::NotFound);
-        }
-        let file = authorize_file_for_actor_detail(
-            conn,
-            tenant_id,
-            grant.authorized_user_id,
-            file_id,
-            MotionFileUse::Image,
-        )
-        .await?;
-        if file.source_kind != grant.source_kind {
-            return Err(DispatchFileError::Denied);
-        }
-    }
-    Ok(())
+        .map(|_| ())
 }

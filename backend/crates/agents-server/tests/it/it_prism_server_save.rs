@@ -67,6 +67,9 @@ async fn text_of(response: Response) -> Result<String, Box<dyn Error>> {
 
 impl Fx {
     async fn new() -> Result<Option<Self>, Box<dyn Error>> {
+        if !enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),
