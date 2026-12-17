@@ -1110,6 +1110,10 @@ async fn storyboard_unavailable_renderer_creates_no_version() -> Result<(), Box<
 #[tokio::test]
 async fn storyboard_asset_refs_require_actor_rights_before_metadata_or_model()
 -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "storyboard_asset_refs_require_actor_rights_before_metadata_or_model";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
@@ -1299,6 +1303,10 @@ async fn storyboard_asset_refs_require_actor_rights_before_metadata_or_model()
 
 #[tokio::test]
 async fn storyboard_draft_requires_idempotency_key_before_claiming() -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "storyboard_draft_requires_idempotency_key_before_claiming";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
@@ -1356,6 +1364,10 @@ async fn storyboard_draft_requires_idempotency_key_before_claiming() -> Result<(
 #[tokio::test]
 async fn storyboard_draft_idempotency_conflict_and_typed_json_limits() -> Result<(), Box<dyn Error>>
 {
+    const NAME: &str = "storyboard_draft_idempotency_conflict_and_typed_json_limits";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };

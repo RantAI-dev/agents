@@ -1781,6 +1781,22 @@ async fn motion_export_and_share_require_eligible_version_and_typed_json_413()
         .await?;
     assert_eq!(status, StatusCode::CONFLICT, "{value}");
     assert_eq!(error_code(&value), "conflict");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/grants"),
+            Some(&fx.tok_owner),
+            Some(&json!({
+                "principalKind": "user",
+                "email": "eligible-guest@external.example",
+                "accessLevel": "view",
+                "version": 1
+            })),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(error_code(&value), "conflict");
     {
         let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
         sqlx::query(
@@ -1803,6 +1819,21 @@ async fn motion_export_and_share_require_eligible_version_and_typed_json_413()
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+    let (status, invite, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/grants"),
+            Some(&fx.tok_owner),
+            Some(&json!({
+                "principalKind": "user",
+                "email": "eligible-guest@external.example",
+                "accessLevel": "view",
+                "version": 1
+            })),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{invite}");
     let (status, link, _) = fx
         .call(
             Method::POST,
@@ -1812,7 +1843,13 @@ async fn motion_export_and_share_require_eligible_version_and_typed_json_413()
             None,
         )
         .await?;
-    assert_eq!(status, StatusCode::OK, "{link}");
+    assert_eq!(status, StatusCode::CONFLICT, "{link}");
+    assert_eq!(error_code(&link), "conflict");
+    assert_eq!(
+        link.pointer("/error/message").and_then(Value::as_str),
+        Some("Public links aren't available for Motion yet. Invite people instead."),
+        "{link}"
+    );
 
     let oversized = json!({
         "format": "mp4", "profile": "proof720", "extra": "x".repeat(1_100_000)
