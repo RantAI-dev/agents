@@ -217,6 +217,45 @@ fn configured_image(engine_fingerprint: &str) -> Result<Option<String>, RenderFa
     resolve_image_for_fingerprint(engine_fingerprint, map, legacy)
 }
 
+/// Whether this worker configuration can currently route `engine_fingerprint` to a renderer, plus
+/// a stable key for that availability. Mirrors [`render_command`] without starting a container.
+pub(crate) fn renderer_availability(engine_fingerprint: &str) -> (bool, String) {
+    match render_image_map_from_env() {
+        Ok(Some(map)) => match map.resolve(engine_fingerprint) {
+            Some(image) if is_digest_pinned(image) => (true, format!("image:{image}")),
+            _ => (false, format!("absent:{engine_fingerprint}")),
+        },
+        Err(_) => (false, "invalid-map".to_owned()),
+        Ok(None) => {
+            if engine_fingerprint != ENGINE_FINGERPRINT {
+                return (false, format!("absent:{engine_fingerprint}"));
+            }
+            if let Some(image) = std::env::var("MOTION_RENDER_IMAGE")
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+            {
+                return if is_digest_pinned(&image) {
+                    (true, format!("legacy:{image}"))
+                } else {
+                    (false, "invalid-legacy-image".to_owned())
+                };
+            }
+            if DEV_RENDER_MODES {
+                let explicit_bin = std::env::var("MOTION_RENDER_BIN")
+                    .ok()
+                    .is_some_and(|value| !value.trim().is_empty());
+                let skip_selftest =
+                    std::env::var("MOTION_RENDER_SKIP_SELFTEST").ok().as_deref() == Some("1");
+                if (explicit_bin || skip_selftest) && direct_child_binary().is_some() {
+                    return (true, "direct".to_owned());
+                }
+            }
+            (false, format!("absent:{engine_fingerprint}"))
+        }
+    }
+}
+
 fn prepare_input(
     root: &Path,
     scene_bytes: &[u8],

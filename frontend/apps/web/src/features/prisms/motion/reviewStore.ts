@@ -35,6 +35,7 @@ import {
   scenesByVersion,
 } from "./reviewModel";
 import type { MotionScene } from "./scene";
+import { checkSavedVersion } from "./versionIdentity";
 
 type CommandBody =
   | { version: number; kind: "seek"; frame: number }
@@ -190,7 +191,14 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   const deps = depsOf;
   const sceneFor = (v: number) => sceneOf(scenes, v);
   const forget = () => geometries.forget();
-  const geometryFor = (v: number) => geometries.get(inputs.engine, v, sceneFor(v));
+  const geometryFor = (v: number) => {
+    const scene = sceneFor(v);
+    const version = inputs.versions.find((item) => item.version === v);
+    const allowObjects =
+      inputs.engine.status !== "ready" ||
+      (version !== undefined && checkSavedVersion(version, inputs.engine).ok);
+    return geometries.get(inputs.engine, v, scene, allowObjects);
+  };
 
   const set = (patch: Partial<State>) => {
     s = { ...s, ...patch };

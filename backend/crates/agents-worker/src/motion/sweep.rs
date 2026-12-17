@@ -10,10 +10,11 @@ use uuid::Uuid;
 
 use super::artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
-    render_motion_artifacts, render_motion_proposal_artifacts,
+    render_motion_proposal_artifacts,
 };
 use super::due::motion_tenants;
 use super::mapping::map_motion_placements;
+use super::version_artifacts::render_motion_artifacts;
 use crate::WorkerError;
 
 /// Versions considered per tenant and tick for each half of the sweep.
@@ -77,22 +78,12 @@ pub async fn sweep_motion_tenant(
     }
     let mut report = MotionSweepReport::default();
     let candidates = artifact_candidates(pool, tenant, batch_limit).await?;
-    for (prism_id, version) in candidates {
-        match render_motion_artifacts(pool, store, tenant, prism_id, version).await {
-            Ok(RenderOutcome::Rendered) => report.rendered += 1,
-            Ok(RenderOutcome::Skipped | RenderOutcome::Superseded) => report.skipped += 1,
-            Err(code) => {
-                report.failed += 1;
-                tracing::warn!(
-                    tenant_id = %tenant,
-                    prism_id = %prism_id,
-                    version,
-                    code,
-                    "motion artifact recovery failed; it will be retried"
-                );
-            }
-        }
-    }
+    render_version_candidates(pool, store, tenant, candidates, &mut report).await;
+    // Re-arm only after ordinary due work ran, so a freshly recovered peer for the same retained
+    // engine can prove availability to exhausted rows in this same tick.
+    let rearmed =
+        super::rearm::rearm_unavailable_artifacts(pool, store, tenant, batch_limit).await?;
+    render_version_candidates(pool, store, tenant, rearmed, &mut report).await;
     for (prism_id, version) in mapping_candidates(pool, tenant, batch_limit).await? {
         match map_motion_placements(pool, tenant, prism_id, version).await {
             Ok(mapped) => report.mapped += mapped,
@@ -204,6 +195,31 @@ pub async fn sweep_motion_mapping_tenant(
     Ok(report)
 }
 
+async fn render_version_candidates(
+    pool: &DbPool,
+    store: &ObjectStore,
+    tenant: TenantId,
+    candidates: Vec<(Uuid, i32)>,
+    report: &mut MotionSweepReport,
+) {
+    for (prism_id, version) in candidates {
+        match render_motion_artifacts(pool, store, tenant, prism_id, version).await {
+            Ok(RenderOutcome::Rendered) => report.rendered += 1,
+            Ok(RenderOutcome::Skipped | RenderOutcome::Superseded) => report.skipped += 1,
+            Err(code) => {
+                report.failed += 1;
+                tracing::warn!(
+                    tenant_id = %tenant,
+                    prism_id = %prism_id,
+                    version,
+                    code,
+                    "motion artifact recovery failed; it will be retried"
+                );
+            }
+        }
+    }
+}
+
 async fn artifact_candidates(
     pool: &DbPool,
     tenant: TenantId,
@@ -224,9 +240,9 @@ async fn artifact_candidates(
              OR (a.state = 'rendering' \
                  AND (a.claimed_at IS NULL \
                       OR a.claimed_at < now() - make_interval(secs => $2))) \
-             OR (a.state = 'failed' AND a.attempts < $3 \
-                 AND a.updated_at < now() - make_interval(secs => $4)) \
-             OR a.state = 'unavailable' \
+             OR (a.state IN ('failed', 'unavailable') AND a.attempts < $3 \
+                 AND a.updated_at < now() - make_interval(secs => $4) \
+                 AND COALESCE(a.error_code, '') <> 'identity_unavailable') \
              OR (a.state = 'ready' \
                  AND a.source_sha256 <> v.content_sha256) \
            ) \

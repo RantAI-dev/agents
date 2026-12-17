@@ -22,6 +22,8 @@ export interface InviteMotionDto {
   /** The saved scene JSON of the invited version. */
   body: string;
   invitedEmail: string;
+  /** The invited version's trustworthy saved-build identity. */
+  motionIdentity: components["schemas"]["MotionVersionIdentityDto"];
 }
 
 /** The file name the server put in `Content-Disposition`, or a safe default. */

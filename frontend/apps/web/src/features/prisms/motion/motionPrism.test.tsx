@@ -12,7 +12,7 @@ import { BLANK_FORMATS, HUMAN_KIND_LABELS, PRISM_TEMPLATES } from "../prismTempl
 import { MotionInvalid, MotionPreview } from "./MotionPreview";
 import { provideEngine } from "./engine";
 import { MOTION_DEFAULTS, motionBrief, starterScene } from "./starter";
-import { testEngine } from "./testScenes";
+import { readyIdentity, testEngine } from "./testScenes";
 
 const BODY = JSON.stringify(fixture.validation[0]?.scene);
 const two = fixture.validation.find((c) => c.name === "two contiguous scenes")?.scene;
@@ -58,6 +58,8 @@ describe("opening a Motion Prism", () => {
         body={JSON.stringify(two)}
         version={2}
         prismId="p"
+        motionIdentity={readyIdentity(2)}
+        contentSha256={readyIdentity(2).sourceSha256}
       />,
     );
     expect(html).toContain('aria-label="Sola player"');
@@ -100,7 +102,15 @@ describe("opening a Motion Prism", () => {
   test("a schema-2 film plays: the engine's validator is the only one", () => {
     expect(engine.check(SOLA).ok).toBe(true);
     const html = renderToStaticMarkup(
-      <PrismPreview kind="motion" title="Sola" body={SOLA} version={3} prismId="p" />,
+      <PrismPreview
+        kind="motion"
+        title="Sola"
+        body={SOLA}
+        version={3}
+        prismId="p"
+        motionIdentity={readyIdentity(3)}
+        contentSha256={readyIdentity(3).sourceSha256}
+      />,
     );
     expect(html).toContain('aria-label="Sola player"');
     expect(html).toContain("<canvas");

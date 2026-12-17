@@ -4,7 +4,7 @@ import { PlayerFailure } from "./MotionPlayer";
 import { MotionPreview } from "./MotionPreview";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 import { type EngineState, provideEngine } from "./engine";
-import { reviewFilm, reviewHarness, testEngine } from "./testScenes";
+import { readyIdentity, reviewFilm, reviewHarness, testEngine } from "./testScenes";
 import type { MotionMedia } from "./useMotionStage";
 
 // F18 (web): after a failed engine start nothing else draws the film and nothing offers to pin a
@@ -64,7 +64,15 @@ describe("F18 a failed engine start is shown as it is", () => {
   test("positive control: a started engine plays the film and takes comments", () => {
     provideEngine(testEngine());
     const html = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={1} media={media} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={1}
+        media={media}
+        motionIdentity={readyIdentity(1)}
+        contentSha256={readyIdentity(1).sourceSha256}
+      />,
     );
     expect(html).toContain("<canvas");
     expect(html).not.toContain("can&#x27;t play");

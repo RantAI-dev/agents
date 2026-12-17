@@ -485,12 +485,22 @@ async fn finish_ready(
     )
     .await
     .map_err(|_| "internal")?;
+    let mut still_hashes = BTreeMap::new();
+    for (asset_id, _source_sha, sha, _, _, _) in &media.still_rows {
+        still_hashes.insert(asset_id.clone(), sha.clone());
+    }
+    let font_manifest = agents_motion::font_manifest_hash();
+    let media_manifest = agents_prism::motion_media_manifest_sha256(&still_hashes);
+    let design_revision =
+        agents_prism::motion_design_revision(snapshot.design_snapshot_json.as_ref());
     sqlx::query(
         "INSERT INTO prism_motion_artifacts \
            (tenant_id, prism_id, version, state, source_sha256, build_key, poster_sha256, \
             poster_width, poster_height, engine_fingerprint, attempts, claimed_at, \
-            created_at, updated_at) \
-         VALUES ($1, $2, 1, 'ready', $3, $4, $5, $6, $7, $8, 1, now(), now(), now())",
+            created_at, updated_at, font_manifest_hash, normalized_media_sha256, \
+            design_revision, approved_at) \
+         VALUES ($1, $2, 1, 'ready', $3, $4, $5, $6, $7, $8, 1, now(), now(), now(), \
+                 $9, $10, $11, now())",
     )
     .bind(tenant_uuid)
     .bind(prism_id)
@@ -500,6 +510,9 @@ async fn finish_ready(
     .bind(i64::from(media.poster_width))
     .bind(i64::from(media.poster_height))
     .bind(agents_motion::ENGINE_FINGERPRINT)
+    .bind(&font_manifest)
+    .bind(&media_manifest)
+    .bind(&design_revision)
     .execute(tx.conn())
     .await
     .map_err(|_| "internal")?;

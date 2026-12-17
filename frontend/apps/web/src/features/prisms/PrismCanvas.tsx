@@ -16,6 +16,7 @@ import { CanvasGlyph } from "./canvasGlyphs";
 import { useFocusReturn } from "./focusReturn";
 import { MotionReviewPanel } from "./motion/MotionReviewPanel";
 import { MotionExportPanel } from "./motion/export/MotionExportPanel";
+import type { IdentityRefreshControl } from "./motion/identityRefresh";
 import { filterCounts } from "./motion/reviewModel";
 import { loadMotionSwitches } from "./motion/switches";
 import { useMotionReview } from "./motion/useMotionReview";
@@ -41,14 +42,11 @@ import {
 import { usePrismComments } from "./usePrismComments";
 
 export type CanvasTab = "preview" | "code" | "diff";
-
 const PRIMARY_TABS: readonly { id: CanvasTab; label: string }[] = [
   { id: "preview", label: "Preview" },
   { id: "code", label: "Code" },
 ];
-
 const VIEWPORT_GLYPH = { desktop: "monitor", tablet: "tablet", mobile: "phone" } as const;
-
 export interface PrismCanvasProps {
   api: RantaiApi;
   detail: PrismDetailDto;
@@ -67,18 +65,18 @@ export interface PrismCanvasProps {
   actions?: ReactNode;
   /** A film's review drawer opened or closed, so the studio can give the film the room. */
   onReviewOpenChange?: ((open: boolean) => void) | undefined;
+  /** Bounded identity refresh state for the displayed Motion version, when pending. */
+  identityRefresh?: IdentityRefreshControl | undefined;
   /**
    * The Prism changed on the server (a version saved here, or a newer one found): fetch it again
    * and show `select`, or the latest version when it is null.
    */
   onVersionsChanged?: ((select: number | null) => void) | undefined;
 }
-
 /** Ascending versions, so the stepper and Diff can find neighbours. */
 export function sortedVersions(detail: PrismDetailDto): PrismVersionDto[] {
   return [...detail.versions].sort((a, b) => a.version - b.version);
 }
-
 export function previousVersion(
   versions: readonly PrismVersionDto[],
   version: number,
@@ -88,7 +86,6 @@ export function previousVersion(
     if (v.version < version && (!best || v.version > best.version)) best = v;
   return best;
 }
-
 /** The unified Prism surface: toolbar, live preview, source and diff for one exact version. */
 export function PrismCanvas({
   api,
@@ -104,6 +101,7 @@ export function PrismCanvas({
   fileUrl,
   actions,
   onReviewOpenChange,
+  identityRefresh,
   onVersionsChanged,
 }: PrismCanvasProps) {
   const [tab, setTab] = useState<CanvasTab>(initialTab);
@@ -517,6 +515,9 @@ export function PrismCanvas({
                     onCancelPick={() => setCommentMode(false)}
                     onErrorsChange={setConsoleErrors}
                     motionReview={motion ? review : undefined}
+                    motionIdentity={current?.motionIdentity}
+                    contentSha256={current?.contentSha256}
+                    identityRefresh={identityRefresh}
                   />
                 </div>
               ) : null}

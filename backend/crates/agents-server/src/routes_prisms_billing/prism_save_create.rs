@@ -111,7 +111,7 @@ pub(super) async fn create_prism_for_artifact(
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
     .bind(&artifact.body)
-    .bind(design_snapshot)
+    .bind(design_snapshot.as_ref())
     .bind(&entry_file)
     .bind(language.map(|l| l.as_str()))
     .bind(created)
@@ -119,6 +119,16 @@ pub(super) async fn create_prism_for_artifact(
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
+    super::motion_version_identity::persist_version_identity(
+        tx.conn(),
+        artifact.kind == PrismKind::Motion,
+        principal.tenant_id.as_uuid(),
+        prism_id,
+        1,
+        &manifest.content_sha256,
+        design_snapshot.as_ref(),
+    )
+    .await?;
     if artifact.kind == PrismKind::Motion {
         agents_worker::motion::store_version_file_grants(
             tx.conn(),

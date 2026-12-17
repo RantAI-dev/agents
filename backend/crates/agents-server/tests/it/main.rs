@@ -49,6 +49,7 @@ mod it_prism_motion_dispatch_files;
 mod it_prism_motion_export_reaudit;
 mod it_prism_motion_export_regeneration;
 mod it_prism_motion_exports;
+mod it_prism_motion_identity;
 mod it_prism_motion_lineage;
 mod it_prism_motion_lineage_edges;
 mod it_prism_motion_proposal_recovery;

@@ -149,7 +149,15 @@ describe("M07 the comparison on screen", () => {
     off();
     const body = JSON.stringify(reviewFilm());
     const html = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={versionOf(2).motionIdentity}
+        contentSha256={versionOf(2).contentSha256}
+      />,
     );
     expect(html).toContain("After · v3");
     expect(html).toContain("compare v2 with the preview");
@@ -157,7 +165,15 @@ describe("M07 the comparison on screen", () => {
     // Another version on screen never shows this preview.
     h.state.version = 1;
     const other = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={1} review={h.snap()} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={1}
+        review={h.snap()}
+        motionIdentity={versionOf(1).motionIdentity}
+        contentSha256={versionOf(1).contentSha256}
+      />,
     );
     expect(other).not.toContain("After · v3");
   });

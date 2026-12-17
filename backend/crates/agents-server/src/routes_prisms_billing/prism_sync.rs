@@ -301,7 +301,7 @@ async fn duplicate_prism(
         .bind(manifest.s3_object_key())
         .bind(&manifest.content_sha256)
         .bind(&body_content)
-        .bind(design_snapshot)
+        .bind(design_snapshot.as_ref())
         .bind(created)
         .bind(&entry_file)
         .bind(source_language)
@@ -313,6 +313,16 @@ async fn duplicate_prism(
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        super::motion_version_identity::persist_version_identity(
+            tx.conn(),
+            kind == PrismKind::Motion,
+            principal.tenant_id.as_uuid(),
+            new_id,
+            1,
+            &manifest.content_sha256,
+            design_snapshot.as_ref(),
+        )
+        .await?;
         if kind == PrismKind::Motion {
             agents_worker::motion::store_version_file_grants(
                 tx.conn(),

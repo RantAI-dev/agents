@@ -5,6 +5,7 @@ type Schemas = components["schemas"];
 export type PrismDto = Schemas["PrismDto"];
 export type PrismDetailDto = Schemas["PrismDetailDto"];
 export type PrismVersionDto = Schemas["PrismVersionDto"];
+export type MotionVersionIdentityDto = Schemas["MotionVersionIdentityDto"];
 export type PrismKind = Schemas["PrismKind"];
 export type PrismsPage = Schemas["PrismsPage"];
 export type CreatePrismRequest = Schemas["CreatePrismRequest"];
