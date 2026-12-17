@@ -592,7 +592,28 @@ impl Fx {
 }
 
 fn mapping_docker_script() -> &'static str {
-    "#!/bin/sh\n[ -e \"$MOTION_TEST_DOCKER_GATE\" ] || exit 125\nprintf '%s\\n' \"$*\" >> \"$MOTION_TEST_DOCKER_LOG\"\nin=''; out=''; prev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"-v\" ]; then\n    case \"$a\" in\n      *:/in:ro) in=\"${a%:/in:ro}\" ;;\n      *:/out:rw) out=\"${a%:/out:rw}\" ;;\n    esac\n  fi\n  prev=\"$a\"\ndone\n[ -n \"$in\" ] && [ -n \"$out\" ] || exit 125\nMOTION_RENDER_IN=\"$in\" MOTION_RENDER_OUT=\"$out\" exec \"$MOTION_TEST_REAL_BIN\"\n"
+    r#"#!/bin/sh
+set -u
+[ -e "$MOTION_TEST_DOCKER_GATE" ] || exit 125
+printf '%s\n' "$*" >> "$MOTION_TEST_DOCKER_LOG"
+in=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = "-v" ]; then
+    case "$a" in
+      *:/in:ro) in="${a%:/in:ro}" ;;
+    esac
+  fi
+  prev="$a"
+done
+[ -n "$in" ] || exit 125
+out=$(mktemp -d "${TMPDIR:-/tmp}/motion-identity-out.XXXXXX") || exit 125
+chmod 700 "$out"
+MOTION_RENDER_IN="$in" MOTION_RENDER_OUT="$out" MOTION_RENDER_STDOUT_TRANSFER=1 "$MOTION_TEST_REAL_BIN"
+status=$?
+rm -rf "$out"
+exit $status
+"#
 }
 
 async fn run_map_phase_child(

@@ -145,6 +145,7 @@ async fn aggregate_output_is_bounded_by_production_transfer_boundary() -> Result
 
     // Positive transfer: prepare and export both traverse the framed stdout protocol.
     let (prism_id, _, _) = fx.create_prism(90).await?;
+    fx.reset_artifact_for_render(prism_id).await?;
     assert_eq!(
         render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, prism_id, 1).await,
         Ok(RenderOutcome::Rendered)

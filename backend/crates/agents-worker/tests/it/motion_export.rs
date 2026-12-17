@@ -377,6 +377,23 @@ impl Fx {
         Ok((prism_id, content_sha, build))
     }
 
+    async fn reset_artifact_for_render(&self, prism_id: Uuid) -> Result<(), BoxError> {
+        let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
+        sqlx::query(
+            "UPDATE prism_motion_artifacts \
+             SET state = 'pending', build_key = NULL, poster_sha256 = NULL, \
+                 poster_width = NULL, poster_height = NULL, approved_at = NULL, \
+                 attempts = 0, error_code = NULL, updated_at = now() \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "one parameter per seeded export column under test"
@@ -1475,25 +1492,55 @@ async fn seed_audio_export(
         .seed_export(prism_id, manifest, build, "proof720", 90, "queued", 0, None)
         .await?;
     let raw = b"raw-audio-bytes";
-    let audio_key = format!("tenants/{}/motion/audio/{job}.wav", fx.tenant.as_uuid());
+    let project_id = Uuid::now_v7();
+    let file_id = Uuid::now_v7();
+    let audio_key = format!(
+        "tenants/{}/projects/{project_id}/files/{file_id}/bed.wav",
+        fx.tenant.as_uuid()
+    );
     fx.store
         .put(&audio_key, raw, "audio/wav")
         .await
         .map_err(|_| "put raw audio")?;
-    let audio_sha = sha256_hex(raw);
+    let size = i64::try_from(raw.len()).unwrap_or(0);
     let mut tx = fx.app.begin_tenant(fx.tenant, Some(fx.user)).await?;
     sqlx::query(
+        "INSERT INTO projects (id, tenant_id, owner_user_id, name, created_at, updated_at) \
+         VALUES ($1, $2, $3, 'Worker audio', now(), now())",
+    )
+    .bind(project_id)
+    .bind(fx.tenant.as_uuid())
+    .bind(fx.user.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO project_files \
+           (id, tenant_id, project_id, filename, content_type, size_bytes, object_key, \
+            uploaded_by_user_id, source_kind) \
+         VALUES ($1, $2, $3, 'bed.wav', 'audio/wav', $4, $5, $6, 'file')",
+    )
+    .bind(file_id)
+    .bind(fx.tenant.as_uuid())
+    .bind(project_id)
+    .bind(size)
+    .bind(&audio_key)
+    .bind(fx.user.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
         "UPDATE prism_motion_exports \
-         SET audio_config = $3, audio_object_key = $4, audio_byte_size = $5, \
-             audio_sha256 = $6 \
+         SET audio_config = $3, audio_object_key = $4, audio_mime = 'audio/wav', \
+             audio_byte_size = $5, audio_sha256 = NULL, audio_file_id = $6, \
+             audio_source_kind = 'project_file', audio_authorized_user_id = $7 \
          WHERE tenant_id = $1 AND id = $2",
     )
     .bind(fx.tenant.as_uuid())
     .bind(job)
-    .bind(format!("sha256:{audio_sha}"))
+    .bind(format!("object:{audio_key}:{size}"))
     .bind(&audio_key)
-    .bind(i64::try_from(raw.len()).unwrap_or(0))
-    .bind(&audio_sha)
+    .bind(size)
+    .bind(file_id)
+    .bind(fx.user.as_uuid())
     .execute(tx.conn())
     .await?;
     tx.commit().await?;
@@ -1549,6 +1596,7 @@ async fn aggregate_output_is_bounded_during_render() -> Result<(), BoxError> {
     // Preparation: individually legal files summing over 2 GiB are killed while still writing.
     set_quota_scenario(&stub_dir, Some("prepare"))?;
     let (prism_id, _, _) = fx.create_prism(90).await?;
+    fx.reset_artifact_for_render(prism_id).await?;
     let started = std::time::Instant::now();
     let result = render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, prism_id, 1).await;
     assert_eq!(result.err(), Some("verify_failed"));
@@ -1560,6 +1608,7 @@ async fn aggregate_output_is_bounded_during_render() -> Result<(), BoxError> {
     assert_scenario_teardown(&stub_dir, &tmp).await?;
     set_quota_scenario(&stub_dir, None)?;
     let (positive, _, _) = fx.create_prism(90).await?;
+    fx.reset_artifact_for_render(positive).await?;
     assert_eq!(
         render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, positive, 1).await,
         Ok(RenderOutcome::Rendered)
