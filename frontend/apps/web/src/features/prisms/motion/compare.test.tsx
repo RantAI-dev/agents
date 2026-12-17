@@ -31,7 +31,7 @@ function fakeSide() {
 
 describe("M07 Before and After stay on one frame", () => {
   test("a seek moves both cuts; a swap keeps the frame; only the visible cut plays", () => {
-    const sync = createCompareSync("after");
+    const sync = createCompareSync("after", (f) => f);
     const before = fakeSide();
     const after = fakeSide();
     sync.register("before", before.handle);
@@ -57,7 +57,7 @@ describe("M07 Before and After stay on one frame", () => {
   });
 
   test("the hidden cut's reports never move the shared frame", () => {
-    const sync = createCompareSync("after");
+    const sync = createCompareSync("after", (f) => f);
     sync.seek(10);
     sync.report("before", { frame: 99, playing: false, ready: true });
     expect(sync.frame).toBe(10);
