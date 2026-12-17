@@ -854,6 +854,8 @@ async fn seed_controls_prism(
     .execute(tx.conn())
     .await?;
     tx.commit().await?;
+    crate::motion_export_fixture::seed_ready_source_artifact(&fx.pool, tenant, owner, prism_id, 1)
+        .await?;
     Ok(prism_id)
 }
 

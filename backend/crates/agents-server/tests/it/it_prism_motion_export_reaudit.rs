@@ -453,31 +453,11 @@ async fn insert_artifact(
     build_key: Option<&str>,
     engine: &str,
 ) -> Result<(), BoxError> {
-    let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
-    sqlx::query(
-        "INSERT INTO prism_motion_artifacts \
-           (tenant_id, prism_id, version, state, source_sha256, font_manifest_hash, \
-            normalized_media_sha256, build_key, poster_sha256, poster_width, poster_height, \
-            engine_fingerprint, attempts, approved_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
-                 CASE WHEN $4 = 'ready' THEN 'poster-sha' ELSE NULL END, \
-                 CASE WHEN $4 = 'ready' THEN 720 ELSE NULL END, \
-                 CASE WHEN $4 = 'ready' THEN 405 ELSE NULL END, \
-                 $9, 1, CASE WHEN $4 = 'ready' THEN now() ELSE NULL END, now())",
+    crate::motion_export_fixture::insert_artifact(
+        &fx.pool, fx.tenant, fx.owner, prism_id, version, manifest, state, font_hash, media_hash,
+        build_key, engine,
     )
-    .bind(fx.tenant.as_uuid())
-    .bind(prism_id)
-    .bind(version)
-    .bind(state)
-    .bind(manifest)
-    .bind(font_hash)
-    .bind(media_hash)
-    .bind(build_key)
-    .bind(engine)
-    .execute(tx.conn())
-    .await?;
-    tx.commit().await?;
-    Ok(())
+    .await
 }
 
 fn computed_build(
@@ -759,6 +739,10 @@ async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box
     let scene = plain_scene();
     let (prism_id, _) = create_prism_with_scene(&fx, &scene, 1).await?;
     fx.grant(prism_id, fx.editor, "edit").await?;
+    crate::motion_export_fixture::seed_ready_source_artifact(
+        &fx.pool, fx.tenant, fx.owner, prism_id, 1,
+    )
+    .await?;
     let path = format!("/v1/prisms/{prism_id}/versions/1/exports");
     let body = job_body("proof720");
     let (status, created, _) = fx
@@ -897,6 +881,10 @@ async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box
     // Concurrent identical requests produce one row and one request.
     let (prism2, _) = create_prism_with_scene(&fx, &scene, 1).await?;
     fx.grant(prism2, fx.editor, "edit").await?;
+    crate::motion_export_fixture::seed_ready_source_artifact(
+        &fx.pool, fx.tenant, fx.owner, prism2, 1,
+    )
+    .await?;
     let path2 = format!("/v1/prisms/{prism2}/versions/1/exports");
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
     let first = {
@@ -949,4 +937,5 @@ async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box
 
 mod access;
 mod identity;
+mod missing_artifact;
 mod regeneration;

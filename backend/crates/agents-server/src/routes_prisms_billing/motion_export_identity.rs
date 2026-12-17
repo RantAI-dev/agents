@@ -25,9 +25,9 @@ type ArtifactIdentity = (
     String,
 );
 
-/// Reads the saved artifact row and verifies the export build identity. A non-ready or
-/// inconsistent saved build is refused rather than replaced with the running engine; only a fresh
-/// source-only version with no artifact row uses the current engine identity.
+/// Reads the saved artifact row and verifies the export build identity. A missing, non-ready or
+/// inconsistent saved build is refused rather than replaced with the running engine, including
+/// source-only versions with no assets.
 ///
 /// # Errors
 /// Returns a typed conflict when the version's saved build or media is unavailable.
@@ -83,8 +83,7 @@ pub(super) async fn resolve_export_identity(
 }
 
 /// Verifies that a stored export's saved manifest, build key and engine all match the version's
-/// actual immutable source, media and saved artifact identity. Source-only versions follow the
-/// same rule and have no shorthand fallback.
+/// actual immutable source, media and saved artifact identity. A missing artifact row fails closed.
 ///
 /// # Errors
 /// Returns not found for any unknown, inconsistent, malformed or mismatched identity.

@@ -397,6 +397,14 @@ impl Fx {
         .execute(tx.conn())
         .await?;
         tx.commit().await?;
+        crate::motion_export_fixture::seed_ready_source_artifacts(
+            &self.pool,
+            self.tenant,
+            self.owner,
+            prism_id,
+            versions,
+        )
+        .await?;
         Ok(prism_id)
     }
 

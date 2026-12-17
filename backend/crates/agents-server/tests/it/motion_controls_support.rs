@@ -206,9 +206,20 @@ impl Fx {
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
-        Ok(serde_json::from_value(
-            value.get("id").cloned().unwrap_or(Value::Null),
-        )?)
+        let prism_id =
+            serde_json::from_value::<Uuid>(value.get("id").cloned().unwrap_or(Value::Null))?;
+        let (tenant, actor) = if token == self.tok_a {
+            (self.tenant_a, self.owner_a)
+        } else if token == self.tok_b {
+            (self.tenant_b, self.owner_b)
+        } else {
+            return Err("create_motion_prism called with an unknown token".into());
+        };
+        crate::motion_export_fixture::seed_ready_source_artifact(
+            &self.pool, tenant, actor, prism_id, 1,
+        )
+        .await?;
+        Ok(prism_id)
     }
 
     pub(crate) async fn add_root(

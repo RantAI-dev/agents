@@ -120,23 +120,52 @@ async fn unavailable_cut_never_uses_running_build() -> Result<(), BoxError> {
     assert_eq!(status, StatusCode::CONFLICT, "{denied}");
     assert_eq!(count_exports(&fx, prism_bad).await?, 0);
 
-    // A fresh source-only version with no artifact row is the legitimate current-engine control.
-    let (fresh, _) = create_prism_with_scene(&fx, &scene, 1).await?;
+    // A source-only version with no artifact row is explicitly unavailable, never current engine.
+    let (fresh, fresh_manifest) = create_prism_with_scene(&fx, &scene, 1).await?;
     fx.grant(fresh, fx.editor, "edit").await?;
     let fresh_path = format!("/v1/prisms/{fresh}/versions/1/exports");
+    let (status, missing, _) = fx
+        .call(
+            Method::POST,
+            &fresh_path,
+            Some(&fx.tok_owner),
+            Some(&job_body("proof720")),
+            Some("k-fresh-source-missing"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{missing}");
+    assert_eq!(count_exports(&fx, fresh).await?, 0);
+
+    // Positive control: a verified ready artifact matching the derived build uses saved identity.
+    insert_artifact(
+        &fx,
+        fresh,
+        1,
+        &fresh_manifest,
+        "ready",
+        &font,
+        Some(&media),
+        Some(&current_build),
+        ENGINE_FINGERPRINT,
+    )
+    .await?;
     let (status, fresh_job, _) = fx
         .call(
             Method::POST,
             &fresh_path,
             Some(&fx.tok_owner),
             Some(&job_body("proof720")),
-            Some("k-fresh-source"),
+            Some("k-fresh-source-ready"),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{fresh_job}");
     assert_eq!(
         fresh_job.get("engineFingerprint").and_then(Value::as_str),
         Some(ENGINE_FINGERPRINT)
+    );
+    assert_eq!(
+        fresh_job.get("buildKey").and_then(Value::as_str),
+        Some(current_build.as_str())
     );
     assert_eq!(count_exports(&fx, fresh).await?, 1);
     Ok(())
@@ -439,6 +468,15 @@ async fn cached_download_requires_verified_identity_for_every_source() -> Result
     // Unknown or inconsistent saved artifacts fail closed; a matching ready artifact succeeds.
     let font = font_manifest_hash();
     let media = motion_media_manifest_sha256(&BTreeMap::new());
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query("DELETE FROM prism_motion_artifacts WHERE tenant_id = $1 AND prism_id = $2")
+            .bind(fx.tenant.as_uuid())
+            .bind(prism_id)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
     insert_artifact(
         &fx,
         prism_id,
@@ -526,6 +564,19 @@ async fn cached_download_requires_verified_identity_for_every_source() -> Result
             .await?;
         tx.commit().await?;
     }
+    expect_download_denied(&fx, &path, output).await?;
+    insert_artifact(
+        &fx,
+        prism_id,
+        1,
+        &original_manifest,
+        "ready",
+        &font,
+        Some(&media),
+        Some(&original_build),
+        &original_engine,
+    )
+    .await?;
     expect_download_ok(&fx, &path, output).await?;
     Ok(())
 }

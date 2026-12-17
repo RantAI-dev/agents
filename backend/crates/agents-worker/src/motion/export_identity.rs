@@ -1,14 +1,14 @@
 //! Verifies the persisted build identity of a Motion version for export admission, load,
 //! publication and delivery (re-audit N09).
 //!
-//! A saved artifact is authoritative. A non-ready artifact row is an explicit unavailable build
-//! and never falls back to the running engine. Only a fresh source-only version with no artifact
-//! row and no normalized media may use the current engine identity.
+//! A saved artifact is authoritative. Every new Motion write persists an artifact row, so a
+//! missing row, a non-ready row or an inconsistent row is an explicit unavailable build and never
+//! falls back to the running engine.
 
 use std::collections::BTreeMap;
 
 use agents_motion::schema::Scene;
-use agents_prism::{motion_build_key, motion_media_manifest_sha256, scene_build_key};
+use agents_prism::{motion_build_key, motion_media_manifest_sha256};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ fn is_lower_hex_sha256(value: &str) -> bool {
 ///
 /// # Errors
 /// Returns [`ExportIdentityError::Unavailable`] when the saved build is missing, not ready,
-/// inconsistent with its stored inputs, or when a non-source version has no saved artifact.
+/// inconsistent with its stored inputs, or when the version has no saved artifact row.
 pub fn resolve_saved_export_identity(
     artifact: Option<&ExportArtifactRow>,
     manifest_sha256: &str,
@@ -99,14 +99,6 @@ pub fn resolve_saved_export_identity(
                 engine_fingerprint: row.engine_fingerprint.clone(),
             })
         }
-        None => {
-            if !scene.assets.is_empty() || !still_hashes.is_empty() {
-                return Err(ExportIdentityError::Unavailable);
-            }
-            Ok(ResolvedExportIdentity {
-                build_key: scene_build_key(scene, body.as_bytes(), still_hashes, design_snapshot),
-                engine_fingerprint: agents_motion::ENGINE_FINGERPRINT.to_owned(),
-            })
-        }
+        None => Err(ExportIdentityError::Unavailable),
     }
 }

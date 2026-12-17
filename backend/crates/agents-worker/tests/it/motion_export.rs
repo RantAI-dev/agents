@@ -327,6 +327,7 @@ impl Fx {
         .execute(tx.conn())
         .await?;
         tx.commit().await?;
+        reaudit::seed_ready_source_artifact(self, prism_id, &content_sha, &build).await?;
         Ok((prism_id, content_sha, build))
     }
 

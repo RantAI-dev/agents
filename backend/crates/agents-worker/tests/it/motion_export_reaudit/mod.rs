@@ -452,6 +452,28 @@ async fn seed_asset_export(
     Ok((prism_id, image_id, manifest, build, audio))
 }
 
+pub(super) async fn seed_ready_source_artifact(
+    fx: &Fx,
+    prism_id: Uuid,
+    manifest: &str,
+    build: &str,
+) -> Result<(), BoxError> {
+    let font = font_manifest_hash();
+    let media = motion_media_manifest_sha256(&BTreeMap::new());
+    seed_worker_artifact(
+        fx,
+        prism_id,
+        manifest,
+        "ready",
+        &font,
+        Some(&media),
+        Some(build),
+        ENGINE_FINGERPRINT,
+    )
+    .await
+}
+
 mod access;
 mod identity;
 mod leases;
+mod missing_artifact;
