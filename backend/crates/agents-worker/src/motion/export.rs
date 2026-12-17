@@ -224,10 +224,10 @@ async fn load_export_inputs(
 ) -> Result<Result<LoadedExport, JobFailure>, WorkerError> {
     let tenant_uuid = claim.tenant_id.as_uuid();
     let tenant_text = tenant_uuid.to_string();
-    let row: Option<(String, String, String)> = {
+    let row: Option<(String, String, String, String)> = {
         let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
         let row = sqlx::query_as(
-            "SELECT p.kind, v.body_content, v.content_sha256 \
+            "SELECT p.kind, v.body_content, v.content_sha256, v.validation_status \
              FROM prisms p \
              JOIN prism_versions v \
                ON v.tenant_id = p.tenant_id AND v.prism_id = p.id AND v.version = $3 \
@@ -241,14 +241,14 @@ async fn load_export_inputs(
         tx.commit().await?;
         row
     };
-    let Some((kind, body, content_sha)) = row else {
+    let Some((kind, body, content_sha, validation_status)) = row else {
         return Ok(Err(JobFailure::new(
             "motion_invalid",
             "motion_invalid",
             false,
         )));
     };
-    if kind != "motion" || content_sha != claim.manifest_sha256 {
+    if kind != "motion" || content_sha != claim.manifest_sha256 || validation_status != "ok" {
         return Ok(Err(JobFailure::new(
             "motion_invalid",
             "motion_invalid",

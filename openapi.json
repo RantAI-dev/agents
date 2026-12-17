@@ -21523,7 +21523,9 @@
           "device",
           "unit",
           "count",
-          "errors"
+          "errors",
+          "overBudgetCount",
+          "slowFrameCount"
         ],
         "properties": {
           "count": {
@@ -21541,6 +21543,10 @@
           "metric": {
             "type": "string"
           },
+          "overBudgetCount": {
+            "type": "integer",
+            "format": "int64"
+          },
           "p50": {
             "type": [
               "integer",
@@ -21556,6 +21562,10 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "slowFrameCount": {
+            "type": "integer",
+            "format": "int64"
           },
           "unit": {
             "type": "string"

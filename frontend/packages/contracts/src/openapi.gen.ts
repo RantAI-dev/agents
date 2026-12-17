@@ -5621,9 +5621,13 @@ export interface components {
             errors: number;
             metric: string;
             /** Format: int64 */
+            overBudgetCount: number;
+            /** Format: int64 */
             p50?: number | null;
             /** Format: int64 */
             p95?: number | null;
+            /** Format: int64 */
+            slowFrameCount: number;
             unit: string;
         };
         MotionStoryboardAudio: {

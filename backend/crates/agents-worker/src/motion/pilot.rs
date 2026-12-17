@@ -11,12 +11,17 @@ use crate::WorkerError;
 pub const PILOT_BUCKET_COUNT: usize = 24;
 
 /// Upper bounds for millisecond metrics. The last edge covers values up to the policy maximum.
+/// Every §9 budget (100/120/200/250/750 ms, 2/4 s and 90 s) is an exact upper edge.
 pub const LATENCY_EDGES_MS: [u64; PILOT_BUCKET_COUNT] = [
-    5, 10, 16, 25, 33, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1_000, 1_500, 2_000,
-    3_000, 5_000, 10_000, 60_000, 600_000,
+    5, 10, 16, 25, 33, 50, 75, 100, 120, 150, 200, 250, 300, 400, 500, 750, 1_000, 1_500, 2_000,
+    4_000, 5_000, 10_000, 90_000, 600_000,
 ];
 
+/// Live playback frames slower than this count toward the slow-frame fraction.
+pub const SLOW_FRAME_MS: f64 = 33.3;
+
 const MIB: u64 = 1024 * 1024;
+const SIX_GIB_BYTES: u64 = 6 * 1024 * MIB;
 /// Upper bounds for peak RSS metrics in bytes.
 pub const RSS_EDGES_BYTES: [u64; PILOT_BUCKET_COUNT] = [
     128 * MIB,
@@ -109,6 +114,41 @@ impl PilotMetric {
         }
     }
 
+    /// The §9 pilot budget for one metric and dimension, in the metric unit.
+    #[must_use]
+    pub const fn budget(self, dimension: PilotDimension) -> Option<u64> {
+        match (self, dimension) {
+            (Self::FirstPreview, PilotDimension::Desktop) => Some(2_000),
+            (Self::FirstPreview, PilotDimension::Phone) => Some(4_000),
+            (Self::WarmSeek, PilotDimension::Desktop) => Some(120),
+            (Self::WarmSeek, PilotDimension::Phone) => Some(250),
+            (Self::LiveFrame, PilotDimension::Desktop | PilotDimension::Phone) => Some(25),
+            (Self::PinVisible, PilotDimension::Desktop | PilotDimension::Phone) => Some(100),
+            (Self::CommentAck, PilotDimension::Desktop | PilotDimension::Phone) => Some(750),
+            (Self::CompareToggle, PilotDimension::Desktop | PilotDimension::Phone) => Some(200),
+            (Self::ExportRenderMs, PilotDimension::Proof720 | PilotDimension::Delivery1080) => {
+                Some(90_000)
+            }
+            (Self::ExportPeakRssBytes, PilotDimension::Proof720 | PilotDimension::Delivery1080) => {
+                Some(SIX_GIB_BYTES)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a sample in the metric's unit exceeds its pilot budget.
+    #[must_use]
+    pub fn over_budget(self, dimension: PilotDimension, value: f64) -> bool {
+        self.budget(dimension)
+            .is_some_and(|budget| value > budget as f64)
+    }
+
+    /// Whether a live-frame sample is above the slow-frame threshold.
+    #[must_use]
+    pub fn is_slow_frame(self, value: f64) -> bool {
+        matches!(self, Self::LiveFrame) && value > SLOW_FRAME_MS
+    }
+
     /// Client-facing metrics accept `valueMs` up to 600000 ms.
     #[must_use]
     pub const fn is_client_metric(self) -> bool {
@@ -179,6 +219,17 @@ impl PilotSample {
     pub fn bucket(self) -> Option<usize> {
         bucket_index(self.metric, self.value_ms as f64)
     }
+
+    #[must_use]
+    pub fn is_over_budget(self) -> bool {
+        self.metric
+            .over_budget(self.dimension, self.value_ms as f64)
+    }
+
+    #[must_use]
+    pub fn is_slow_frame(self) -> bool {
+        self.metric.is_slow_frame(self.value_ms as f64)
+    }
 }
 
 /// Maps a non-negative finite value to the first fixed bucket whose upper edge includes it.
@@ -231,6 +282,8 @@ pub struct PilotScorecardRow {
     pub dimension: PilotDimension,
     pub count: i64,
     pub errors: i64,
+    pub over_budget_count: i64,
+    pub slow_frame_count: i64,
     pub p50: Option<u64>,
     pub p95: Option<u64>,
 }
@@ -243,6 +296,18 @@ impl PilotScorecardRow {
         bucket_counts: &[i64],
         errors: i64,
     ) -> Self {
+        Self::from_aggregate_with_counts(metric, dimension, bucket_counts, errors, 0, 0)
+    }
+
+    #[must_use]
+    pub fn from_aggregate_with_counts(
+        metric: PilotMetric,
+        dimension: PilotDimension,
+        bucket_counts: &[i64],
+        errors: i64,
+        over_budget_count: i64,
+        slow_frame_count: i64,
+    ) -> Self {
         let count = bucket_counts
             .iter()
             .filter(|value| **value > 0)
@@ -252,6 +317,8 @@ impl PilotScorecardRow {
             dimension,
             count,
             errors,
+            over_budget_count,
+            slow_frame_count,
             p50: percentile_from_buckets(metric, bucket_counts, 50),
             p95: percentile_from_buckets(metric, bucket_counts, 95),
         }
@@ -296,6 +363,8 @@ pub async fn record_export_pilot_histograms(
     let mut buckets: Vec<i32> = Vec::new();
     let mut deltas: Vec<i64> = Vec::new();
     let mut errors: Vec<i64> = Vec::new();
+    let mut over_budget: Vec<i64> = Vec::new();
+    let mut slow_frames: Vec<i64> = Vec::new();
     let mut push = |metric: PilotMetric, value: f64| {
         if let Some(index) = bucket_index(metric, value)
             && let Ok(index) = i32::try_from(index)
@@ -305,6 +374,8 @@ pub async fn record_export_pilot_histograms(
             buckets.push(index);
             deltas.push(1);
             errors.push(error);
+            over_budget.push(i64::from(metric.over_budget(dimension, value)));
+            slow_frames.push(i64::from(metric.is_slow_frame(value)));
         }
     };
     push(PilotMetric::ExportQueueMs, queue_ms as f64);
@@ -315,13 +386,15 @@ pub async fn record_export_pilot_histograms(
     if metrics.is_empty() {
         return Ok(());
     }
-    sqlx::query("SELECT record_motion_pilot_worker_histograms($1, $2, $3, $4, $5, $6)")
+    sqlx::query("SELECT record_motion_pilot_worker_histograms($1, $2, $3, $4, $5, $6, $7, $8)")
         .bind(Utc::now().date_naive())
         .bind(&metrics)
         .bind(&dimensions)
         .bind(&buckets)
         .bind(&deltas)
         .bind(&errors)
+        .bind(&over_budget)
+        .bind(&slow_frames)
         .execute(pool.raw_pool())
         .await?;
     Ok(())
@@ -352,6 +425,41 @@ mod tests {
             bucket_index(PilotMetric::ExportPeakRssBytes, 6144.0 * MIB as f64),
             Some(20)
         );
+    }
+
+    #[test]
+    fn budget_thresholds_are_exact_edges_and_counters_are_explicit() {
+        for (metric, dimension, budget) in [
+            (PilotMetric::PinVisible, PilotDimension::Desktop, 100),
+            (PilotMetric::WarmSeek, PilotDimension::Desktop, 120),
+            (PilotMetric::CompareToggle, PilotDimension::Desktop, 200),
+            (PilotMetric::WarmSeek, PilotDimension::Phone, 250),
+            (PilotMetric::CommentAck, PilotDimension::Desktop, 750),
+            (PilotMetric::FirstPreview, PilotDimension::Desktop, 2_000),
+            (PilotMetric::FirstPreview, PilotDimension::Phone, 4_000),
+            (
+                PilotMetric::ExportRenderMs,
+                PilotDimension::Delivery1080,
+                90_000,
+            ),
+        ] {
+            assert_eq!(metric.budget(dimension), Some(budget));
+            let at = bucket_index(metric, budget as f64);
+            let over = bucket_index(metric, budget as f64 + 1.0);
+            assert!(
+                matches!((at, over), (Some(_), Some(_))),
+                "{metric:?} budget buckets"
+            );
+            if let (Some(at), Some(over)) = (at, over) {
+                assert_eq!(metric.edges().get(at), Some(&budget), "{metric:?}");
+                assert!(over > at, "{metric:?} {dimension:?}");
+            }
+            assert!(!metric.over_budget(dimension, budget as f64));
+            assert!(metric.over_budget(dimension, budget as f64 + 0.1));
+        }
+        assert!(!PilotMetric::LiveFrame.is_slow_frame(33.3));
+        assert!(PilotMetric::LiveFrame.is_slow_frame(33.4));
+        assert!(!PilotMetric::WarmSeek.is_slow_frame(999.0));
     }
 
     #[test]

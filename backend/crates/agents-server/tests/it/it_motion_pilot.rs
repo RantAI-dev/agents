@@ -255,7 +255,14 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
     for (metric, dimension, day) in [
         ("warm_seek", "phone", today),
         ("warm_seek", "desktop", yesterday),
+        ("warm_seek", "desktop", today),
         ("compare_toggle", "desktop", today),
+        ("first_preview", "desktop", today),
+        ("first_preview", "phone", today),
+        ("pin_visible", "desktop", today),
+        ("comment_ack", "desktop", today),
+        ("live_frame", "desktop", today),
+        ("export_render_ms", "delivery1080", today),
     ] {
         sqlx::query(
             "DELETE FROM motion_pilot_histograms \
@@ -397,6 +404,200 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
         assert_eq!(count, expected, "{from}..{to}: {value}");
     }
 
+    // Exact budget edges, explicit over-budget counts and live slow-frame counts.
+    let edge_rows = [
+        ("first_preview", "desktop", 2000.0),
+        ("first_preview", "phone", 4000.0),
+        ("warm_seek", "desktop", 120.0),
+        ("warm_seek", "phone", 250.0),
+        ("pin_visible", "desktop", 100.0),
+        ("compare_toggle", "desktop", 200.0),
+        ("comment_ack", "desktop", 750.0),
+        ("live_frame", "desktop", 25.0),
+    ];
+    for (metric, dimension, _) in edge_rows {
+        sqlx::query(
+            "DELETE FROM motion_pilot_histograms WHERE day = $1 AND metric = $2 AND dimension = $3",
+        )
+        .bind(today)
+        .bind(metric)
+        .bind(dimension)
+        .execute(fx.migrator.raw_pool())
+        .await?;
+    }
+    let scorecard = format!("/v1/admin/motion/scorecard?from={today}&to={today}");
+    for (metric, dimension, threshold) in edge_rows {
+        let (status, value) = fx
+            .post_samples(
+                &fx.tok_admin,
+                json!({"samples": [sample(metric, threshold, dimension)]}),
+            )
+            .await?;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "{metric}/{dimension}: {value}"
+        );
+    }
+    let (status, _, page) =
+        call_json(&fx.app, Method::GET, &scorecard, Some(&fx.tok_admin), None).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let row_for = |page: &Value, metric: &str, dimension: &str| {
+        page.get("data")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("metric").and_then(Value::as_str) == Some(metric)
+                        && row.get("device").and_then(Value::as_str) == Some(dimension)
+                })
+            })
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    for (metric, dimension, threshold) in edge_rows {
+        let row = row_for(&page, metric, dimension);
+        assert_eq!(
+            row.get("p95").and_then(Value::as_u64),
+            Some(u64::from(threshold as u32)),
+            "{metric}/{dimension} p95 must equal the exact budget edge: {row}"
+        );
+        assert_eq!(
+            row.get("overBudgetCount").and_then(Value::as_i64),
+            Some(0),
+            "{metric}/{dimension} exact threshold is not over budget: {row}"
+        );
+    }
+    // One value strictly over each budget increments the explicit count.
+    let over_samples: Vec<Value> = edge_rows
+        .iter()
+        .map(|(metric, dimension, threshold)| sample(metric, threshold + 1.0, dimension))
+        .collect();
+    let (status, value) = fx
+        .post_samples(&fx.tok_admin, json!({"samples": over_samples}))
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
+    let (status, _, page) =
+        call_json(&fx.app, Method::GET, &scorecard, Some(&fx.tok_admin), None).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    for (metric, dimension, _) in edge_rows {
+        let row = row_for(&page, metric, dimension);
+        assert_eq!(
+            row.get("overBudgetCount").and_then(Value::as_i64),
+            Some(1),
+            "{metric}/{dimension} over-budget count: {row}"
+        );
+    }
+    // Slow-frame counter counts values strictly above 33.3 ms, including 33.4 and 40.0.
+    let (status, value) = fx
+        .post_samples(
+            &fx.tok_admin,
+            json!({"samples": [
+                sample("live_frame", 33.0, "desktop"),
+                sample("live_frame", 33.3, "desktop"),
+                sample("live_frame", 33.4, "desktop"),
+                sample("live_frame", 40.0, "desktop"),
+            ]}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
+    let (status, _, page) =
+        call_json(&fx.app, Method::GET, &scorecard, Some(&fx.tok_admin), None).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let live_row = row_for(&page, "live_frame", "desktop");
+    assert_eq!(
+        live_row.get("slowFrameCount").and_then(Value::as_i64),
+        Some(2),
+        "{live_row}"
+    );
+    assert_eq!(
+        live_row.get("overBudgetCount").and_then(Value::as_i64),
+        Some(5),
+        "25ms live budget exceeded by all five over-budget samples: {live_row}"
+    );
+
+    // Each SECURITY DEFINER writer rejects the other namespace's metric/dimension pairs.
+    let app_worker_metric = sqlx::query(
+        "SELECT record_motion_pilot_client_samples($1, ARRAY['export_render_ms'], \
+         ARRAY['delivery1080'], ARRAY[0], ARRAY[1], ARRAY[0], ARRAY[0])",
+    )
+    .bind(today)
+    .execute(fx.pool.raw_pool())
+    .await;
+    assert!(
+        app_worker_metric.is_err(),
+        "client writer accepted a worker metric"
+    );
+    let app_worker_dimension = sqlx::query(
+        "SELECT record_motion_pilot_client_samples($1, ARRAY['first_preview'], \
+         ARRAY['proof720'], ARRAY[0], ARRAY[1], ARRAY[0], ARRAY[0])",
+    )
+    .bind(today)
+    .execute(fx.pool.raw_pool())
+    .await;
+    assert!(
+        app_worker_dimension.is_err(),
+        "client writer accepted a worker dimension"
+    );
+    let app_slow_other = sqlx::query(
+        "SELECT record_motion_pilot_client_samples($1, ARRAY['pin_visible'], \
+         ARRAY['desktop'], ARRAY[0], ARRAY[1], ARRAY[0], ARRAY[1])",
+    )
+    .bind(today)
+    .execute(fx.pool.raw_pool())
+    .await;
+    assert!(
+        app_slow_other.is_err(),
+        "slow-frame counter accepted a non-live metric"
+    );
+    if let Some(maint) = fx.maint.as_ref() {
+        let maint_client_metric = sqlx::query(
+            "SELECT record_motion_pilot_worker_histograms($1, ARRAY['first_preview'], \
+             ARRAY['desktop'], ARRAY[0], ARRAY[1], ARRAY[0], ARRAY[0], ARRAY[0])",
+        )
+        .bind(today)
+        .execute(maint.raw_pool())
+        .await;
+        assert!(
+            maint_client_metric.is_err(),
+            "worker writer accepted a client metric"
+        );
+        let maint_client_dimension = sqlx::query(
+            "SELECT record_motion_pilot_worker_histograms($1, ARRAY['export_render_ms'], \
+             ARRAY['desktop'], ARRAY[0], ARRAY[1], ARRAY[0], ARRAY[0], ARRAY[0])",
+        )
+        .bind(today)
+        .execute(maint.raw_pool())
+        .await;
+        assert!(
+            maint_client_dimension.is_err(),
+            "worker writer accepted a client dimension"
+        );
+        sqlx::query(
+            "DELETE FROM motion_pilot_histograms \
+             WHERE day = $1 AND metric = 'export_render_ms' AND dimension = 'delivery1080'",
+        )
+        .bind(today)
+        .execute(fx.migrator.raw_pool())
+        .await?;
+        let called = sqlx::query(
+            "SELECT record_motion_pilot_worker_histograms($1, ARRAY['export_render_ms'], \
+             ARRAY['delivery1080'], ARRAY[22], ARRAY[1], ARRAY[0], ARRAY[0], ARRAY[0])",
+        )
+        .bind(today)
+        .execute(maint.raw_pool())
+        .await;
+        assert!(called.is_ok(), "worker writer positive control: {called:?}");
+        let (status, _, page) =
+            call_json(&fx.app, Method::GET, &scorecard, Some(&fx.tok_admin), None).await?;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let render_row = row_for(&page, "export_render_ms", "delivery1080");
+        assert_eq!(
+            render_row.get("p95").and_then(Value::as_u64),
+            Some(90_000),
+            "{render_row}"
+        );
+    }
+
     // Per-user request limiter: 60 requests per window then 429 with Retry-After.
     for _ in 0..60 {
         let (status, value) = fx
@@ -435,7 +636,9 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
             "bucket_counts",
             "error_count",
             "created_at",
-            "updated_at"
+            "updated_at",
+            "over_budget_count",
+            "slow_frame_count"
         ]
     );
     let app_select = sqlx::query("SELECT 1 FROM motion_pilot_histograms LIMIT 1")

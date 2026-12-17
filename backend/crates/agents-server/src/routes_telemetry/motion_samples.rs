@@ -115,8 +115,12 @@ async fn record_motion_samples(
 ) -> Response {
     let req_id = request_id::current();
     let result: ApiResult = async {
-        let Ok(Json(body)) = payload else {
-            return Err(invalid());
+        let body = match payload {
+            Ok(Json(body)) => body,
+            Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                return Err(ApiError::new(ErrorCode::PayloadTooLarge));
+            }
+            Err(_) => return Err(invalid()),
         };
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         if let Err(retry_after) = motion_rate_limit::check(principal.user_id.as_uuid()) {
@@ -126,34 +130,47 @@ async fn record_motion_samples(
         if body.samples.is_empty() {
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
-        let mut aggregates: BTreeMap<(PilotMetric, PilotDimension, usize), i64> = BTreeMap::new();
+        type Aggregate = (i64, i64, i64);
+        let mut aggregates: BTreeMap<(PilotMetric, PilotDimension, usize), Aggregate> =
+            BTreeMap::new();
         for sample in &body.samples {
             let metric = sample.metric.pilot();
             let dimension = sample.device.pilot();
             let Some(bucket) = bucket_index(metric, sample.value_ms) else {
                 return Err(invalid());
             };
-            *aggregates.entry((metric, dimension, bucket)).or_insert(0) += 1;
+            let entry = aggregates
+                .entry((metric, dimension, bucket))
+                .or_insert((0, 0, 0));
+            entry.0 += 1;
+            entry.1 += i64::from(metric.over_budget(dimension, sample.value_ms));
+            entry.2 += i64::from(metric.is_slow_frame(sample.value_ms));
         }
         let mut metrics = Vec::with_capacity(aggregates.len());
         let mut dimensions = Vec::with_capacity(aggregates.len());
         let mut buckets = Vec::with_capacity(aggregates.len());
         let mut deltas = Vec::with_capacity(aggregates.len());
-        for ((metric, dimension, bucket), count) in aggregates {
+        let mut over_budget = Vec::with_capacity(aggregates.len());
+        let mut slow_frames = Vec::with_capacity(aggregates.len());
+        for ((metric, dimension, bucket), (count, over, slow)) in aggregates {
             metrics.push(metric.as_str().to_owned());
             dimensions.push(dimension.as_str().to_owned());
             buckets.push(i32::try_from(bucket).map_err(|_| internal())?);
             deltas.push(count);
+            over_budget.push(over);
+            slow_frames.push(slow);
         }
         let Some(pool) = &state.db else {
             return Err(ApiError::new(ErrorCode::Unavailable));
         };
-        sqlx::query("SELECT record_motion_pilot_client_samples($1, $2, $3, $4, $5)")
+        sqlx::query("SELECT record_motion_pilot_client_samples($1, $2, $3, $4, $5, $6, $7)")
             .bind(Utc::now().date_naive())
             .bind(&metrics)
             .bind(&dimensions)
             .bind(&buckets)
             .bind(&deltas)
+            .bind(&over_budget)
+            .bind(&slow_frames)
             .execute(pool.raw_pool())
             .await
             .map_err(|_| internal())?;
@@ -164,5 +181,9 @@ async fn record_motion_samples(
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(record_motion_samples))
+    OpenApiRouter::new()
+        .routes(routes!(record_motion_samples))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            crate::routes_prisms_billing::motion_body::MOTION_JSON_BODY_LIMIT,
+        ))
 }
