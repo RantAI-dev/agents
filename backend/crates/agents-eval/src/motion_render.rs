@@ -10,6 +10,9 @@ use crate::motion_render_child::{ChildRunner, run_command};
 use agents_motion::{
     ENGINE_FINGERPRINT, Film, Fonts, RenderTarget, Stills, ValidateOptions, validate_scene,
 };
+use agents_sandbox::motion_boundary::{
+    prepare_private_dir, prepare_private_root, write_input_file,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -246,7 +249,7 @@ fn verify_decode_and_extremes(
     Ok((first_psnr, last_psnr, total_bytes))
 }
 
-fn sine_wav(samples: u64, rate: u32) -> Vec<u8> {
+fn noise_wav(samples: u64, rate: u32) -> Vec<u8> {
     let data_bytes = samples.saturating_mul(4).min(u64::from(u32::MAX));
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
     out.extend_from_slice(b"RIFF");
@@ -261,10 +264,13 @@ fn sine_wav(samples: u64, rate: u32) -> Vec<u8> {
     out.extend_from_slice(&16_u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
-    for index in 0..samples {
-        let t = index as f64 / f64::from(rate);
-        let left = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 8_000.0).round() as i16;
-        let right = ((2.0 * std::f64::consts::PI * 660.0 * t).sin() * 8_000.0).round() as i16;
+    let mut state = 0x2468_ace1_u32;
+    for _ in 0..samples {
+        // Deterministic noise, not a tone: a periodic bed's offset can't be measured (§7.9).
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let left = (((state >> 16) as u16 as i32 - 32_768) * 8_000 / 32_768) as i16;
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let right = (((state >> 16) as u16 as i32 - 32_768) * 8_000 / 32_768) as i16;
         out.extend_from_slice(&left.to_le_bytes());
         out.extend_from_slice(&right.to_le_bytes());
     }
@@ -298,12 +304,11 @@ fn decode_audio_pcm(ffmpeg: &str, path: &Path) -> Result<Vec<u8>, String> {
     Ok(stdout)
 }
 
-fn mono_48k(bytes: &[u8]) -> Vec<i32> {
+fn mono_samples(bytes: &[u8]) -> Vec<i32> {
     bytes
         .as_chunks::<4>()
         .0
         .iter()
-        .take(48_000)
         .map(|chunk| {
             let left = i16::from_le_bytes([
                 chunk.first().copied().unwrap_or(0),
@@ -318,8 +323,99 @@ fn mono_48k(bytes: &[u8]) -> Vec<i32> {
         .collect()
 }
 
+/// Peaks closer than this are one peak (a correlation peak spans several samples).
+const RIVAL_MIN_DISTANCE: i64 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AudioLag {
+    Clear(i64),
+    Ambiguous,
+}
+
+/// Rule: correlate over an informative 48,000-sample window starting at the first non-silent
+/// reference sample. All-zero/silent reference is ambiguous and accepts lag 0 only when decoded
+/// and reference stream timestamps agree (§7.9, audit F18).
+fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<AudioLag, String> {
+    let Some(start) = reference.iter().position(|sample| *sample != 0) else {
+        return Ok(AudioLag::Ambiguous);
+    };
+    let end = start.saturating_add(48_000).min(reference.len());
+    let window_len = end.saturating_sub(start);
+    let step = if window_len < 8_192 { 1 } else { 4 };
+    let mut best_lag = 0_i64;
+    let mut best_score = i128::MIN;
+    let mut scores = Vec::with_capacity(4_801);
+    for lag in -2_400_i64..=2_400 {
+        let mut score = 0_i128;
+        let mut index = start;
+        while index < end {
+            if let Some(reference_sample) = reference.get(index) {
+                let target = index as i64 + lag;
+                if target >= 0
+                    && let Some(decoded_sample) = decoded.get(target as usize)
+                {
+                    score += i128::from(*reference_sample) * i128::from(*decoded_sample);
+                }
+            }
+            index = index.saturating_add(step);
+        }
+        scores.push((lag, score));
+        if score > best_score {
+            best_score = score;
+            best_lag = lag;
+        }
+    }
+    if best_score <= 0 {
+        return Err("verify_failed".into());
+    }
+    // A periodic bed (a steady tone) peaks once per period with near-equal scores, so its offset
+    // can't be read from the samples: treat a rival peak away from the best one as ambiguous.
+    if scores.iter().any(|(lag, score)| {
+        (lag - best_lag).abs() > RIVAL_MIN_DISTANCE
+            && score.saturating_mul(100) >= best_score.saturating_mul(99)
+    }) {
+        return Ok(AudioLag::Ambiguous);
+    }
+    Ok(AudioLag::Clear(best_lag))
+}
+
+fn timestamps_agree(encoded: Option<f64>, reference: Option<f64>) -> bool {
+    match (encoded, reference) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a - b).abs() <= 0.5 / 48_000.0,
+        _ => false,
+    }
+}
+
+fn probe_audio_start_time(ffprobe: &str, path: &Path) -> Result<Option<f64>, String> {
+    let (ok, _code, stdout, _stderr) = run_command(Command::new(ffprobe).args([
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=start_time",
+        "-of",
+        "default=nw=1:nk=1",
+        &path.to_string_lossy(),
+    ]))?;
+    if !ok {
+        return Err("ffprobe audio start_time failed".into());
+    }
+    let text = String::from_utf8_lossy(&stdout);
+    let value = text.lines().next().map(str::trim).unwrap_or("");
+    if value.is_empty() || value == "N/A" {
+        return Ok(None);
+    }
+    value
+        .parse::<f64>()
+        .map(Some)
+        .map_err(|_| "invalid audio start_time".into())
+}
+
 fn verify_audio_alignment(
     ffmpeg: &str,
+    ffprobe: &str,
     video: &Path,
     reference_wav: &Path,
     frames: u32,
@@ -338,25 +434,18 @@ fn verify_audio_alignment(
             "decoded audio samples {samples} != expected {expected} within one frame"
         ));
     }
-    let reference_mono = mono_48k(&reference);
-    let decoded_mono = mono_48k(&decoded);
-    let mut best_lag = 0_i64;
-    let mut best_score = i128::MIN;
-    for lag in -2_400_i64..=2_400 {
-        let mut score = 0_i128;
-        for (index, reference_sample) in reference_mono.iter().enumerate().step_by(4) {
-            let target = index as i64 + lag;
-            if target >= 0
-                && let Some(decoded_sample) = decoded_mono.get(target as usize)
-            {
-                score += i128::from(*reference_sample) * i128::from(*decoded_sample);
+    let lag = best_audio_lag(&mono_samples(&reference), &mono_samples(&decoded))?;
+    let best_lag = match lag {
+        AudioLag::Clear(value) => value,
+        AudioLag::Ambiguous => {
+            let encoded_start = probe_audio_start_time(ffprobe, video)?;
+            let reference_start = probe_audio_start_time(ffprobe, reference_wav)?;
+            if !timestamps_agree(encoded_start, reference_start) {
+                return Err("ambiguous silent audio alignment with mismatched timestamps".into());
             }
+            0
         }
-        if score > best_score {
-            best_score = score;
-            best_lag = lag;
-        }
-    }
+    };
     if best_lag.abs() > 1_600 {
         return Err(format!(
             "audio offset {best_lag} samples exceeds one frame (1600)"
@@ -421,13 +510,11 @@ fn write_render_inputs(
     scene_bytes: &[u8],
     job: &Value,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(in_dir.join("stills"))
-        .map_err(|err| format!("create input dir: {err}"))?;
-    std::fs::create_dir_all(out_dir).map_err(|err| format!("create output dir: {err}"))?;
-    std::fs::write(in_dir.join("scene.json"), scene_bytes)
-        .map_err(|err| format!("write scene.json: {err}"))?;
-    std::fs::write(in_dir.join("job.json"), job.to_string())
-        .map_err(|err| format!("write job.json: {err}"))?;
+    prepare_private_dir(in_dir)?;
+    prepare_private_dir(&in_dir.join("stills"))?;
+    prepare_private_dir(out_dir)?;
+    write_input_file(&in_dir.join("scene.json"), scene_bytes)?;
+    write_input_file(&in_dir.join("job.json"), job.to_string().as_bytes())?;
     Ok(())
 }
 
@@ -452,16 +539,17 @@ fn run_negative(
 ) -> Result<Value, String> {
     let in_dir = work.join("negatives").join(format!("{name}-in"));
     let out_dir = work.join("negatives").join(format!("{name}-out"));
-    std::fs::create_dir_all(in_dir.join("stills"))
-        .map_err(|err| format!("create negative input: {err}"))?;
-    std::fs::create_dir_all(&out_dir).map_err(|err| format!("create negative output: {err}"))?;
-    std::fs::write(in_dir.join("scene.json"), scene_bytes)
-        .map_err(|err| format!("write negative scene: {err}"))?;
-    std::fs::write(in_dir.join("job.json"), job_json)
-        .map_err(|err| format!("write negative job: {err}"))?;
+    prepare_private_dir(&in_dir).map_err(|code| format!("negative input {name}: {code}"))?;
+    prepare_private_dir(&in_dir.join("stills"))
+        .map_err(|code| format!("negative stills {name}: {code}"))?;
+    prepare_private_dir(&out_dir).map_err(|code| format!("negative output {name}: {code}"))?;
+    write_input_file(&in_dir.join("scene.json"), scene_bytes)?;
+    write_input_file(&in_dir.join("job.json"), job_json.as_bytes())?;
     for (asset_id, bytes) in stills {
-        std::fs::write(in_dir.join("stills").join(format!("{asset_id}.png")), bytes)
-            .map_err(|err| format!("write negative still: {err}"))?;
+        write_input_file(
+            &in_dir.join("stills").join(format!("{asset_id}.png")),
+            bytes,
+        )?;
     }
     // The image passes its self-test; a host binary on a networked machine needs the skip.
     let skip_selftest = matches!(runner, ChildRunner::Host { .. });
@@ -521,6 +609,18 @@ fn run_negative_checks(
     let asset_json = serde_json::to_vec(&asset_scene)
         .map_err(|_| "asset scene serialization failed".to_owned())?;
     let bad_job = r#"{"profile":"bogus","frames":[0,1],"audio":false,"outputs":["film.mp4"]}"#;
+    let forbidden_job = json!({
+        "profile": "proof720",
+        "frames": [0, 1],
+        "audio": false,
+        "outputs": ["film.mp4", "extra.bin"],
+    });
+    let forbidden_prepare_job = json!({
+        "profile": "prepare",
+        "frames": [0, 1],
+        "audio": false,
+        "outputs": ["poster.png", "film.mp4"],
+    });
     let checks = vec![
         run_negative(
             runner,
@@ -558,6 +658,24 @@ fn run_negative_checks(
             &[],
             "asset_unavailable",
         )?,
+        run_negative(
+            runner,
+            work,
+            "forbidden-output",
+            &forbidden_job.to_string(),
+            &scene_json,
+            &[],
+            "invalid_request",
+        )?,
+        run_negative(
+            runner,
+            work,
+            "forbidden-prepare-output",
+            &forbidden_prepare_job.to_string(),
+            &scene_json,
+            &[],
+            "invalid_request",
+        )?,
     ];
     Ok(checks)
 }
@@ -578,6 +696,7 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
     let work =
         std::env::temp_dir().join(format!("agents-motion-render-suite-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
+    prepare_private_root(&work).map_err(|code| format!("suite work root: {code}"))?;
     let scene_json = serde_json::to_vec_pretty(&scene_value)
         .map_err(|_| "scene serialization failed".to_owned())?;
     let suite_start = Instant::now();
@@ -609,6 +728,14 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
         || report.get("pixFmt").and_then(Value::as_str) != Some("yuv420p")
         || !report.get("audioOffsetSamples").is_some_and(Value::is_null)
         || report.get("verified").and_then(Value::as_bool) != Some(true)
+        || report.get("decodedFrames").and_then(Value::as_u64) != Some(360)
+        || report.get("decodedBytes").and_then(Value::as_u64) != Some(360 * 1920 * 1080 * 4)
+        || !report
+            .get("decodedAudioSamples")
+            .is_some_and(Value::is_null)
+        || report.get("audioStreamCount").and_then(Value::as_u64) != Some(0)
+        || report.get("unexpectedStreams").and_then(Value::as_u64) != Some(0)
+        || report.get("blankFrames").and_then(Value::as_u64) != Some(0)
     {
         return Err("child report does not confirm 360 verified silent frames".into());
     }
@@ -623,16 +750,20 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
         "outputs": ["film.mp4", "report.json"],
     });
     write_render_inputs(&audio_in, &audio_out, &scene_json, &audio_job)?;
-    let audio_wav = sine_wav(360 * 1_600, 48_000);
-    std::fs::write(audio_in.join("audio.wav"), &audio_wav)
-        .map_err(|err| format!("write audio.wav: {err}"))?;
+    let audio_wav = noise_wav(360 * 1_600, 48_000);
+    write_input_file(&audio_in.join("audio.wav"), &audio_wav)?;
     let (audio_isolation_exit, audio_child_wall_ms) = runner.render(&audio_in, &audio_out)?;
     let audio_video = audio_out.join("film.mp4");
     verify_video_streams(&ffprobe, &audio_video, 1280, 720, true)?;
     let (_, audio_last_psnr, audio_decoded_bytes) =
         verify_decode_and_extremes(&ffmpeg, &audio_video, &scene_value, 1280, 720, 360, 34.0)?;
-    let (audio_offset, audio_samples) =
-        verify_audio_alignment(&ffmpeg, &audio_video, &audio_in.join("audio.wav"), 360)?;
+    let (audio_offset, audio_samples) = verify_audio_alignment(
+        &ffmpeg,
+        &ffprobe,
+        &audio_video,
+        &audio_in.join("audio.wav"),
+        360,
+    )?;
     let audio_report = child_report(&audio_out)?;
     let audio_min_psnr = audio_report
         .get("minPsnr")
@@ -649,12 +780,25 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
             .get("audioOffsetSamples")
             .and_then(Value::as_i64)
             .is_none_or(|offset| offset.abs() > 1_600)
+        || audio_report.get("decodedFrames").and_then(Value::as_u64) != Some(360)
+        || audio_report.get("decodedBytes").and_then(Value::as_u64) != Some(360 * 1280 * 720 * 4)
+        || audio_report
+            .get("decodedAudioSamples")
+            .and_then(Value::as_u64)
+            .is_none_or(|samples| samples.abs_diff(360 * 1_600) > 1_600)
+        || audio_report.get("audioStreamCount").and_then(Value::as_u64) != Some(1)
+        || audio_report
+            .get("unexpectedStreams")
+            .and_then(Value::as_u64)
+            != Some(0)
+        || audio_report.get("blankFrames").and_then(Value::as_u64) != Some(0)
     {
         return Err("child report does not confirm verified 360 audio frames".into());
     }
 
-    // M11 negatives: malformed job, oversized scene, corrupt and missing stills.
+    // M11 negatives: malformed job, oversized scene, corrupt/missing stills and forbidden outputs.
     let negatives = run_negative_checks(&runner, &work, &scene_value)?;
+    let supervisor = runner.supervisor_checks(&work)?;
     // E07: weakened boundaries must fail closed; the hardened control is the Sola render above.
     let isolation = runner.isolation_checks(&work, &scene_json)?;
 
@@ -687,6 +831,7 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
                 "audioDecodedBytes": audio_decoded_bytes,
                 "audioVideoBytes": audio_video_bytes,
                 "negativeChecks": negatives,
+                "supervisorChecks": supervisor,
                 "isolationChecks": isolation,
                 "child": runner.describe(),
                 "suitePeakRssKiB": peak_rss_kib(),
@@ -726,5 +871,86 @@ pub fn run_motion_render_suite() -> MotionRenderSummary {
             report_path: String::new(),
             details: json!({ "error": detail }),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::panic, reason = "test assertions fail explicitly")]
+    use super::*;
+
+    /// Deterministic noise: aperiodic, so its correlation has one clear peak.
+    fn tone(start: usize, length: usize, total: usize) -> Vec<i32> {
+        let mut out = vec![0_i32; total];
+        let end = start.saturating_add(length).min(total);
+        let mut state = 0x1234_5678_u32;
+        for slot in out.iter_mut().take(end).skip(start) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *slot = (i32::from((state >> 16) as u16) - 32_768) * 8_000 / 32_768;
+        }
+        out
+    }
+
+    /// A steady tone peaks once per period with near-equal scores: its offset is unreadable.
+    fn sine(start: usize, length: usize, total: usize) -> Vec<i32> {
+        let mut out = vec![0_i32; total];
+        let end = start.saturating_add(length).min(total);
+        for (index, slot) in out.iter_mut().enumerate().take(end).skip(start) {
+            let t = index as f64 / 48_000.0;
+            *slot = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 8_000.0).round() as i32;
+        }
+        out
+    }
+
+    #[test]
+    fn periodic_bed_is_ambiguous_not_a_guessed_lag() {
+        let reference = sine(0, 96_000, 96_000);
+        assert_eq!(
+            best_audio_lag(&reference, &reference),
+            Ok(AudioLag::Ambiguous)
+        );
+    }
+
+    #[test]
+    fn silent_intro_uses_informative_window() {
+        let reference = tone(48_000, 24_000, 96_000);
+        assert_eq!(
+            best_audio_lag(&reference, &reference),
+            Ok(AudioLag::Clear(0))
+        );
+    }
+
+    #[test]
+    fn very_short_bed_aligns_at_zero() {
+        let reference = tone(0, 100, 1_600);
+        assert_eq!(
+            best_audio_lag(&reference, &reference),
+            Ok(AudioLag::Clear(0))
+        );
+    }
+
+    #[test]
+    fn offset_beyond_one_frame_is_clear_and_rejected_by_caller() {
+        let reference = tone(4_800, 24_000, 96_000);
+        let mut decoded = vec![0_i32; 96_000];
+        for (index, sample) in reference.iter().copied().enumerate() {
+            if let Some(slot) = decoded.get_mut(index + 2_000) {
+                *slot = sample;
+            }
+        }
+        match best_audio_lag(&reference, &decoded) {
+            Ok(AudioLag::Clear(lag)) => assert!(lag.abs() > 1_600, "lag {lag} must exceed frame"),
+            other => panic!("unexpected lag outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn silent_reference_is_ambiguous_and_requires_matching_timestamps() {
+        let silent = vec![0_i32; 1_600];
+        assert_eq!(best_audio_lag(&silent, &silent), Ok(AudioLag::Ambiguous));
+        assert!(timestamps_agree(Some(0.0), Some(0.0)));
+        assert!(timestamps_agree(None, None));
+        assert!(!timestamps_agree(Some(0.0), Some(0.01)));
+        assert!(!timestamps_agree(Some(0.0), None));
     }
 }

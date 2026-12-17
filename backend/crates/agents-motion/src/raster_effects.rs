@@ -8,9 +8,25 @@ use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, Paint, Pixmap, PixmapPaint, Shader, Transform,
 };
 
-use crate::drawlist::{Affine, DrawPaint, DrawShadow, GlyphOutline, Rgba8};
+use crate::drawlist::{
+    Affine, DrawList, DrawNode, DrawPaint, DrawShadow, GlyphOutline, MaskNode, Rgba8,
+};
+use crate::error::EngineError;
 use crate::path::{PathCommand, to_skia};
-use crate::raster::{RenderCtx, blend_mode, device_transform, raster_path};
+use crate::raster::{RenderCtx, RenderTarget, Stills, blend_mode, device_transform, raster_path};
+
+pub(crate) fn all_normal_blend(nodes: &[DrawNode]) -> bool {
+    nodes.iter().all(|node| match node {
+        DrawNode::Group {
+            blend, children, ..
+        } => blend == "normal" && all_normal_blend(children),
+        DrawNode::Fill { blend, .. }
+        | DrawNode::Stroke { blend, .. }
+        | DrawNode::Glyphs { blend, .. }
+        | DrawNode::Image { blend, .. } => blend == "normal",
+        DrawNode::Transition { .. } => false,
+    })
+}
 
 fn box_to_stage(box_rect: [f64; 4]) -> Affine {
     Affine {
@@ -661,4 +677,152 @@ pub(crate) fn apply_shadow(surface: Pixmap, shadow: &DrawShadow, k: f64) -> Pixm
         None,
     );
     combined
+}
+
+/// Upper bound on simultaneous RGBA8 surfaces (render targets, groups, masks, transitions and
+/// decoded stills) counted in pixels: 128 MP is 512 MiB of working surfaces.
+pub const MAX_SIMULTANEOUS_SURFACE_PIXELS: u64 = 128_000_000;
+
+fn mask_surfaces(mask: &Option<MaskNode>) -> u64 {
+    mask.as_ref().map_or(0, |node| {
+        1_u64.saturating_add(node_peak_surfaces(&node.source))
+    })
+}
+
+fn effect_surfaces(blur: f64, shadow: &Option<DrawShadow>) -> u64 {
+    if blur > 0.0 || shadow.is_some() { 2 } else { 0 }
+}
+
+fn list_peak_surfaces(list: &DrawList) -> u64 {
+    list.nodes.iter().map(node_peak_surfaces).max().unwrap_or(0)
+}
+
+/// Surfaces simultaneously live beyond the backdrop while one node renders.
+fn node_peak_surfaces(node: &DrawNode) -> u64 {
+    match node {
+        DrawNode::Group {
+            opacity,
+            blend,
+            clip,
+            mask,
+            shadow,
+            blur,
+            children,
+            ..
+        } => {
+            let children_peak = children.iter().map(node_peak_surfaces).max().unwrap_or(0);
+            if *blur <= 0.0
+                && shadow.is_none()
+                && mask.is_none()
+                && clip.is_none()
+                && *opacity >= 1.0
+                && blend == "normal"
+                && all_normal_blend(children)
+            {
+                return children_peak;
+            }
+            let mask_peak = mask_surfaces(mask);
+            let clip_peak = u64::from(clip.is_some());
+            let effect_peak = effect_surfaces(*blur, shadow);
+            1_u64.saturating_add(children_peak.max(mask_peak).max(effect_peak).max(clip_peak))
+        }
+        DrawNode::Fill {
+            mask, shadow, blur, ..
+        }
+        | DrawNode::Stroke {
+            mask, shadow, blur, ..
+        }
+        | DrawNode::Glyphs {
+            mask, shadow, blur, ..
+        }
+        | DrawNode::Image {
+            mask, shadow, blur, ..
+        } => {
+            if *blur <= 0.0 && shadow.is_none() && mask.is_none() {
+                return 0;
+            }
+            let mask_peak = mask_surfaces(mask);
+            let effect_peak = effect_surfaces(*blur, shadow);
+            1_u64.saturating_add(mask_peak.max(effect_peak))
+        }
+        DrawNode::Transition {
+            outgoing, incoming, ..
+        } => {
+            let outgoing_peak = 2_u64.saturating_add(list_peak_surfaces(outgoing));
+            let incoming_peak = 3_u64.saturating_add(list_peak_surfaces(incoming));
+            outgoing_peak.max(incoming_peak)
+        }
+    }
+}
+
+pub(crate) fn check_surface_budget(
+    list: &DrawList,
+    stills: &Stills,
+    target: RenderTarget,
+) -> Result<(), EngineError> {
+    let peak_surfaces = list_peak_surfaces(list).saturating_add(1);
+    let target_pixels = u64::from(target.width).saturating_mul(u64::from(target.height));
+    let still_pixels = stills.images.values().fold(0_u64, |total, pixmap| {
+        total.saturating_add(u64::from(pixmap.width()).saturating_mul(u64::from(pixmap.height())))
+    });
+    let required = still_pixels.saturating_add(target_pixels.saturating_mul(peak_surfaces));
+    if required > MAX_SIMULTANEOUS_SURFACE_PIXELS {
+        return Err(EngineError::new("invalid_render_target"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod surface_budget_tests {
+    #![allow(
+        clippy::expect_used,
+        reason = "unit tests assert fixed surface budget fixtures"
+    )]
+    use super::*;
+
+    fn nested_group(depth: usize, children: Vec<DrawNode>) -> DrawNode {
+        if depth == 0 {
+            return children.into_iter().next().unwrap_or(DrawNode::Fill {
+                world: Affine::IDENTITY,
+                path: Vec::new(),
+                paint: DrawPaint::Color([0, 0, 0, 255]),
+                opacity: 1.0,
+                blend: "normal".to_owned(),
+                mask: None,
+                shadow: None,
+                blur: 0.0,
+            });
+        }
+        DrawNode::Group {
+            world: Affine::IDENTITY,
+            opacity: 1.0,
+            blend: "normal".to_owned(),
+            clip: None,
+            mask: None,
+            shadow: None,
+            blur: 1.0,
+            children: vec![nested_group(depth - 1, children)],
+        }
+    }
+
+    #[test]
+    fn simultaneous_surface_budget_rejects_oversize_targets_and_allows_controls() {
+        let list = DrawList {
+            root_transform: Affine::IDENTITY,
+            nodes: vec![nested_group(9, Vec::new())],
+        };
+        let stills = Stills::new();
+        let small = RenderTarget {
+            width: 1280,
+            height: 720,
+        };
+        check_surface_budget(&list, &stills, small).expect("normal target fits the budget");
+        let oversize = RenderTarget {
+            width: 3840,
+            height: 3840,
+        };
+        let err = check_surface_budget(&list, &stills, oversize)
+            .expect_err("ten 3840x3840 surfaces exceed the budget");
+        assert_eq!(err.code(), "invalid_render_target");
+    }
 }

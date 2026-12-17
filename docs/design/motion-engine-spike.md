@@ -231,3 +231,24 @@ with the same script.
   browser accessibility (M13) and aarch64 cross-target parity are outside this backend
   milestone-0 work. The audio-bed M12 run and the hardened-image E07 run are in the render
   image section above.
+
+## Audit remediation notes (2026-12-17)
+
+**Audio alignment rule (F18, §7.9).** Correlate the decoded MP4 audio against an informative
+48,000-sample reference window starting at the first non-silent reference sample (within ±2,400
+samples, one frame = 1,600 samples). A silent or all-zero reference yields no informative window,
+so correlation is treated as ambiguous: accept lag 0 only when the encoded and reference audio
+stream timestamps agree; a non-silent reference whose best correlation is not positive fails
+verification. The render child and `agents-eval` motion-render verification apply the same rule.
+
+**F14 peak memory (local host, dev-profile `agents-motion-render` at opt-level 3, 4 threads,
+pinned FFmpeg 7.0.2 static).** Inputs: 1,800 frames, one 1920×1080 scene with four 4000×4000
+solid-colour high-compression PNG stills (64 MP aggregate decoded stills, the validator cap).
+
+| Profile | Render target | Frames | Child report peak RSS | `/usr/bin/time -v` max RSS | Wall |
+|---|---|---:|---:|---:|---:|
+| `proof720` | 1280×720 | 1,800 | 421,876 KiB (412 MiB) | 421,876 KiB | 8.57 s |
+| `delivery1080` | 1920×1080 | 1,800 | 637,344 KiB (622 MiB) | 686,068 KiB (670 MiB) | 21.27 s |
+
+Both stay well below the 6 GiB worker limit; the verification decode now streams into one reused
+frame buffer and checks exact EOF/exit status instead of collecting raw RGBA stdout.

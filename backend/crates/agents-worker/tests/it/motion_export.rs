@@ -13,7 +13,7 @@ use agents_worker::files::delete_tenant_objects;
 use agents_worker::motion::{
     EXPORT_ATTEMPT_CAP, ExportOutcome, VerifiedReport, claim_motion_export,
     complete_motion_export_success, export_cleanup_tenants, export_tenants,
-    process_next_motion_export, sweep_motion_export_cleanup_tenant,
+    process_claimed_motion_export, process_next_motion_export, sweep_motion_export_cleanup_tenant,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
@@ -89,8 +89,11 @@ fi
 DUR=$((FRAMES * 1000 / 30))
 if [ -f "$DIR/bad_report" ]; then
   printf '{"verified":false}\n' > "$OUT/report.json"
-else
+elif [ -f "$DIR/missing_report_facts" ]; then
   printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":null,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" > "$OUT/report.json"
+else
+  BYTES=$((FRAMES * W * H * 4))
+  printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":null,"decodedFrames":%s,"decodedBytes":%s,"decodedAudioSamples":null,"audioStreamCount":0,"unexpectedStreams":0,"blankFrames":0,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" "$FRAMES" "$BYTES" > "$OUT/report.json"
 fi
 printf '\000\000\000\030ftypisom\000\000\000\000isom' > "$OUT/film.mp4"
 exit 0
@@ -108,7 +111,10 @@ fn build_stub(dir: &Path) -> Result<PathBuf, BoxError> {
     Ok(path)
 }
 
-async fn enter_stub(test_name: &str) -> Result<Option<PathBuf>, BoxError> {
+async fn enter_stub_env(
+    test_name: &str,
+    extra_env: &[(&str, &str)],
+) -> Result<Option<PathBuf>, BoxError> {
     if std::env::var(CHILD_FLAG).ok().as_deref() == Some(test_name) {
         return Ok(Some(PathBuf::from(
             std::env::var(STUB_DIR).unwrap_or_default(),
@@ -123,21 +129,27 @@ async fn enter_stub(test_name: &str) -> Result<Option<PathBuf>, BoxError> {
         std::process::id()
     ));
     std::fs::create_dir_all(&dir)?;
+    let pause_dir = dir.join("stage-pause");
+    std::fs::create_dir_all(&pause_dir)?;
     let stub = build_stub(&dir)?;
     let tmp = dir.join("tmp");
     std::fs::create_dir_all(&tmp)?;
     let exe = std::env::current_exe()?;
-    let output = tokio::process::Command::new(exe)
+    let mut command = tokio::process::Command::new(exe);
+    command
         .args([test_name, "--nocapture"])
         .env(CHILD_FLAG, test_name)
         .env(STUB_DIR, &dir)
+        .env("MOTION_EXPORT_TEST_PAUSE_DIR", &pause_dir)
         .env("MOTION_RENDER_BIN", &stub)
         .env("MOTION_RENDER_SKIP_SELFTEST", "1")
         .env("MOTION_RENDER_TIMEOUT_MS", "30000")
         .env("TMPDIR", &tmp)
-        .env("MOTION_ENCODER_FAKE", ENGINE_FINGERPRINT)
-        .output()
-        .await?;
+        .env("MOTION_ENCODER_FAKE", ENGINE_FINGERPRINT);
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let output = command.output().await?;
     let status = output.status;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -147,6 +159,10 @@ async fn enter_stub(test_name: &str) -> Result<Option<PathBuf>, BoxError> {
         "motion export child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     Ok(None)
+}
+
+async fn enter_stub(test_name: &str) -> Result<Option<PathBuf>, BoxError> {
+    enter_stub_env(test_name, &[]).await
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -194,6 +210,38 @@ impl Fx {
         let tenant = TenantId::new();
         let user = UserId::new();
         seed_tenant(&app, tenant, user, suffix).await?;
+        {
+            let mut tx = migrator.begin_tenant(tenant, Some(user)).await?;
+            sqlx::query(
+                "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug, status) \
+                 VALUES ($1, $2, $3, 'editor', 'active')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(tenant.as_uuid())
+            .bind(user.as_uuid())
+            .execute(tx.conn())
+            .await?;
+            let role_id = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO org_roles (id, tenant_id, slug, name, permissions) \
+                 VALUES ($1, $2, 'editor', 'Editor', ARRAY['prism.view', 'prism.edit'])",
+            )
+            .bind(role_id)
+            .bind(tenant.as_uuid())
+            .execute(tx.conn())
+            .await?;
+            sqlx::query(
+                "INSERT INTO role_assignments (id, tenant_id, user_id, role_id) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(tenant.as_uuid())
+            .bind(user.as_uuid())
+            .bind(role_id)
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+        }
         let storage_root =
             std::env::temp_dir().join(format!("motion-export-store-{}-{}", suffix, tenant));
         std::fs::create_dir_all(&storage_root)?;
@@ -235,6 +283,19 @@ impl Fx {
         )
         .bind(prism_id)
         .bind(self.tenant.as_uuid())
+        .bind(self.user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO resource_grants \
+               (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, access_level) \
+             VALUES ($1, $2, 'prism', $3, 'user', $4, 'edit') \
+             ON CONFLICT (tenant_id, resource_kind, resource_id, principal_kind, principal_id) \
+             DO UPDATE SET access_level = 'edit'",
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
         .bind(self.user.as_uuid())
         .execute(tx.conn())
         .await?;
@@ -497,15 +558,20 @@ async fn motion_export_claims_once_and_verifies_output() -> Result<(), BoxError>
     assert!(recorded("export_queue_ms") >= 1, "queue timing missing");
     assert!(recorded("export_render_ms") >= 1, "render timing missing");
     assert!(recorded("export_peak_rss_bytes") >= 1, "peak RSS missing");
-    let key = agents_prism::motion_export_object_key(
-        &fx.tenant.as_uuid().to_string(),
-        &job.to_string(),
-        row.output_sha256.as_deref().unwrap_or(""),
-    );
+    let key = row
+        .output_object_key
+        .as_deref()
+        .ok_or("verified output object key missing")?;
     assert!(
-        fx.storage_root.join(&key).is_file(),
+        fx.storage_root.join(key).is_file(),
         "verified output object missing"
     );
+    let downloaded = fx.store.get(key).await.map_err(|_| "read output")?;
+    assert_eq!(
+        sha256_hex(&downloaded),
+        row.output_sha256.as_deref().unwrap_or("")
+    );
+    assert_eq!(downloaded.len() as i64, row.output_bytes.unwrap_or(0));
     Ok(())
 }
 
@@ -764,6 +830,35 @@ async fn motion_export_rejects_bad_report_without_usage() -> Result<(), BoxError
 }
 
 #[tokio::test]
+async fn motion_export_rejects_report_missing_mandatory_facts() -> Result<(), BoxError> {
+    let stub_dir = match enter_stub("motion_export_rejects_report_missing_mandatory_facts").await? {
+        Some(dir) => dir,
+        None => return Ok(()),
+    };
+    let Some(fx) = Fx::new("verify-facts", stub_dir).await? else {
+        return Ok(());
+    };
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let job = fx
+        .seed_export(
+            prism_id, &manifest, &build, "proof720", 90, "queued", 0, None,
+        )
+        .await?;
+    fx.touch("missing_report_facts")?;
+    let outcome = process_next_motion_export(&fx.maint, &fx.store, fx.tenant).await?;
+    assert_eq!(outcome, Some(ExportOutcome::Failed));
+    let row = fx
+        .export(job)
+        .await?
+        .ok_or("missing-facts export row missing")?;
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.error_reason.as_deref(), Some("verify_failed"));
+    assert!(row.output_sha256.is_none());
+    assert_eq!(fx.usage_count(job).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn motion_export_success_fence_rejects_lost_lease() -> Result<(), BoxError> {
     let stub_dir = match enter_stub("motion_export_success_fence_rejects_lost_lease").await? {
         Some(dir) => dir,
@@ -835,10 +930,32 @@ async fn motion_export_success_fence_rejects_lost_lease() -> Result<(), BoxError
     let live_claim = claim_motion_export(&fx.maint, fx.tenant)
         .await?
         .ok_or("live claim missing")?;
+    let live_key = agents_prism::motion_export_staging_object_key(
+        &fx.tenant.as_uuid().to_string(),
+        &live.to_string(),
+        &live_claim.lease_token.to_string(),
+        &"b".repeat(64),
+    );
+    {
+        let mut tx = fx.maint.begin_tenant(fx.tenant, None).await?;
+        let updated = sqlx::query(
+            "UPDATE prism_motion_export_staging \
+             SET object_key = $3, state = 'uploading' \
+             WHERE tenant_id = $1 AND lease_token = $2",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(live_claim.lease_token)
+        .bind(&live_key)
+        .execute(tx.conn())
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        assert_eq!(updated, 1, "staging row must accept the attempt key");
+    }
     let wrote = complete_motion_export_success(
         &fx.maint,
         &live_claim,
-        "tenants/t/motion/exports/live/film.mp4",
+        &live_key,
         &"b".repeat(64),
         20,
         &report,
@@ -1237,3 +1354,6 @@ async fn export_cleanup_due_tenants_only_returns_tenants_with_due_work() -> Resu
     );
     Ok(())
 }
+
+#[path = "motion_export_audit.rs"]
+mod audit;

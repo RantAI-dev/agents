@@ -116,6 +116,7 @@ pub(crate) async fn prepare_storyboard_media(
         &sources,
         &format!("storyboard-{storyboard_id}"),
         attempt,
+        agents_motion::ENGINE_FINGERPRINT,
     )
     .await
     .map_err(|failure| failure.code)?;

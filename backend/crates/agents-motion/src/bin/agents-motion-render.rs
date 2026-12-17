@@ -3,20 +3,22 @@
 //! Fixed `ffmpeg` argument templates live in §7.8; no scene or request value reaches an
 //! argument except the integer size, frame count, thread count and sample count.
 
+#[path = "agents-motion-render/audio.rs"]
+mod audio;
 #[path = "agents-motion-render/metrics.rs"]
 mod metrics;
+#[path = "agents-motion-render/report.rs"]
+mod report;
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use agents_motion::frame_pool::{render_frames_ordered, render_workers};
-use agents_motion::{
-    ENGINE_FINGERPRINT, Film, Fonts, RenderTarget, Stills, ValidateOptions, validate_scene,
-};
+use agents_motion::{Film, Fonts, RenderTarget, Stills, ValidateOptions, validate_scene};
 use metrics::{is_flat, luma_mse, luma_variance, mse_to_psnr, quarter_luma};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Profile {
@@ -321,6 +323,11 @@ fn decode_audio_args(input: &str) -> Vec<String> {
     .collect()
 }
 
+fn dns_probe_failed_closed(result: Option<bool>) -> bool {
+    // A timeout, disconnect or panic is indeterminate and fails closed like a resolved name.
+    result.unwrap_or(true)
+}
+
 fn isolation_breached() -> bool {
     let (sender, receiver) = std::sync::mpsc::channel::<bool>();
     let _ = std::thread::spawn(move || {
@@ -329,9 +336,11 @@ fn isolation_breached() -> bool {
             .unwrap_or(false);
         let _ = sender.send(ok);
     });
-    let dns_succeeded = receiver
-        .recv_timeout(std::time::Duration::from_millis(700))
-        .unwrap_or_default();
+    let dns_succeeded = dns_probe_failed_closed(
+        receiver
+            .recv_timeout(std::time::Duration::from_millis(700))
+            .ok(),
+    );
     let tcp_succeeded = std::net::TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([1, 1, 1, 1], 443)),
         std::time::Duration::from_millis(400),
@@ -387,16 +396,17 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
         .get("audio")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let allowed_outputs: &[&str] = match profile {
+        Profile::Prepare => &["poster.png", "stills", "audio"],
+        Profile::Proof720 | Profile::Delivery1080 => &["film.mp4", "report.json"],
+    };
     let outputs = match object.get("outputs") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(items)) => {
             let mut names = Vec::with_capacity(items.len());
             for item in items {
                 let name = item.as_str().ok_or_else(|| "invalid_request".to_owned())?;
-                if !matches!(
-                    name,
-                    "film.mp4" | "report.json" | "poster.png" | "stills" | "audio"
-                ) {
+                if !allowed_outputs.contains(&name) || names.iter().any(|seen| seen == name) {
                     return Err("invalid_request".into());
                 }
                 names.push(name.to_owned());
@@ -474,6 +484,31 @@ fn run_ffprobe(ffprobe: &str, args: &[String]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn stream_start_time(ffprobe: &str, path: &Path, select: &str) -> Result<Option<f64>, String> {
+    let output = run_ffprobe(
+        ffprobe,
+        &[
+            "-v".into(),
+            "error".into(),
+            "-select_streams".into(),
+            select.into(),
+            "-show_entries".into(),
+            "stream=start_time".into(),
+            "-of".into(),
+            "default=nw=1:nk=1".into(),
+            path.to_string_lossy().into_owned(),
+        ],
+    )?;
+    let value = output.lines().next().map(str::trim).unwrap_or("");
+    if value.is_empty() || value == "N/A" {
+        return Ok(None);
+    }
+    value
+        .parse::<f64>()
+        .map(Some)
+        .map_err(|_| "verify_failed".to_owned())
+}
+
 fn peak_rss_kib() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     for line in status.lines() {
@@ -487,42 +522,6 @@ fn peak_rss_kib() -> u64 {
         }
     }
     0
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one argument per job report field"
-)]
-fn report(
-    profile: Profile,
-    width: u32,
-    height: u32,
-    frames: u32,
-    min_psnr: f64,
-    audio_offset: Option<i64>,
-    timings: &[u64; 4],
-    peak: u64,
-) -> Value {
-    json!({
-        "engineFingerprint": ENGINE_FINGERPRINT,
-        "profile": match profile { Profile::Proof720 => "proof720", Profile::Delivery1080 => "delivery1080", Profile::Prepare => "prepare" },
-        "width": width,
-        "height": height,
-        "frameCount": frames,
-        "durationMs": (u64::from(frames) * 1000) / 30,
-        "codec": "h264",
-        "pixFmt": "yuv420p",
-        "minPsnr": min_psnr,
-        "audioOffsetSamples": audio_offset,
-        "timingsMs": {
-            "render": timings.first().copied().unwrap_or(0),
-            "encode": timings.get(1).copied().unwrap_or(0),
-            "verify": timings.get(2).copied().unwrap_or(0),
-            "total": timings.get(3).copied().unwrap_or(0),
-        },
-        "peakRssKiB": peak,
-        "verified": true,
-    })
 }
 
 fn prepare_child(
@@ -611,6 +610,115 @@ fn prepare_child(
         .map_err(|_| "encode_failed".to_owned())?;
     std::fs::write(out_dir.join("poster.png"), poster).map_err(|_| "verify_failed".to_owned())?;
     Ok(())
+}
+
+fn fail_child(child: &mut std::process::Child, code: &str) -> String {
+    let _ = child.kill();
+    let _ = child.wait();
+    code.to_owned()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one parameter per verified frame source and target size"
+)]
+fn decode_and_verify_video(
+    ffmpeg: &str,
+    output_path: &Path,
+    width: u32,
+    height: u32,
+    frames: u32,
+    profile: Profile,
+    engine_luma: &[Vec<u8>],
+    engine_flat: &[bool],
+) -> Result<(f64, u32, u64), String> {
+    let frame_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|value| value.checked_mul(4))
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "verify_failed".to_owned())?;
+    let mut child = Command::new(ffmpeg)
+        .args(decode_video_args(&output_path.to_string_lossy()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "encode_failed".to_owned())?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "verify_failed".to_owned())?;
+    let mut buffer = vec![0_u8; frame_bytes];
+    let mut decoded_frames = 0_u32;
+    let mut decoded_bytes = 0_u64;
+    let mut min_psnr = f64::INFINITY;
+    loop {
+        let mut filled = 0usize;
+        while filled < frame_bytes {
+            let Some(destination) = buffer.get_mut(filled..) else {
+                return Err(fail_child(&mut child, "verify_failed"));
+            };
+            match stdout.read(destination) {
+                Ok(0) => break,
+                Ok(count) => filled = filled.saturating_add(count),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return Err(fail_child(&mut child, "verify_failed")),
+            }
+        }
+        if filled == 0 {
+            break;
+        }
+        if filled != frame_bytes || decoded_frames >= frames {
+            return Err(fail_child(&mut child, "verify_failed"));
+        }
+        let index = decoded_frames as usize;
+        decoded_frames = decoded_frames.saturating_add(1);
+        decoded_bytes = decoded_bytes.saturating_add(frame_bytes as u64);
+        let decoded_luma = quarter_luma(&buffer, width, height);
+        let Some(expected_luma) = engine_luma.get(index) else {
+            return Err(fail_child(&mut child, "verify_failed"));
+        };
+        let Some(mse) = luma_mse(expected_luma, &decoded_luma) else {
+            return Err(fail_child(&mut child, "verify_failed"));
+        };
+        if mse > profile.max_mse() {
+            return Err(fail_child(&mut child, "verify_failed"));
+        }
+        let flat = engine_flat.get(index).copied().unwrap_or(true);
+        if !flat && luma_variance(&decoded_luma) < 1.0 {
+            return Err(fail_child(&mut child, "verify_failed"));
+        }
+        let psnr = mse_to_psnr(mse);
+        if psnr < min_psnr {
+            min_psnr = psnr;
+        }
+    }
+    let mut extra = [0_u8; 1];
+    let eof = loop {
+        match stdout.read(&mut extra) {
+            Ok(0) => break true,
+            Ok(_) => break false,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(fail_child(&mut child, "verify_failed")),
+        }
+    };
+    if !eof {
+        return Err(fail_child(&mut child, "verify_failed"));
+    }
+    drop(stdout);
+    let status = child.wait().map_err(|_| "encode_failed".to_owned())?;
+    if !status.success() || decoded_frames != frames {
+        return Err("verify_failed".into());
+    }
+    Ok((
+        if min_psnr.is_finite() {
+            min_psnr
+        } else {
+            100.0
+        },
+        decoded_frames,
+        decoded_bytes,
+    ))
 }
 
 fn render_child() -> Result<(), String> {
@@ -763,135 +871,112 @@ fn render_child() -> Result<(), String> {
     {
         return Err("verify_failed".into());
     }
-    // Optional audio stream presence check.
-    let audio_probe = run_ffprobe(
+    // Every stream must be exactly the expected video (and optional audio), with no extras.
+    let stream_probe = run_ffprobe(
         &ffprobe,
         &[
             "-v".into(),
             "error".into(),
-            "-select_streams".into(),
-            "a".into(),
             "-show_entries".into(),
-            "stream=index".into(),
+            "stream=codec_type".into(),
             "-of".into(),
-            "csv=p=0".into(),
+            "json".into(),
             output_path.to_string_lossy().into_owned(),
         ],
     )?;
-    if !with_audio && !audio_probe.trim().is_empty() {
+    let stream_json: Value =
+        serde_json::from_str(&stream_probe).map_err(|_| "verify_failed".to_owned())?;
+    let streams = stream_json
+        .get("streams")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "verify_failed".to_owned())?;
+    let video_streams = streams
+        .iter()
+        .filter(|stream| stream.get("codec_type").and_then(Value::as_str) == Some("video"))
+        .count();
+    let audio_streams = streams
+        .iter()
+        .filter(|stream| stream.get("codec_type").and_then(Value::as_str) == Some("audio"))
+        .count();
+    let unexpected_streams = streams.len().saturating_sub(video_streams + audio_streams);
+    let expected_audio_streams = usize::from(with_audio);
+    if video_streams != 1 || audio_streams != expected_audio_streams || unexpected_streams != 0 {
         return Err("verify_failed".into());
     }
-    let decoded = run_ffmpeg_stdout(&ffmpeg, &decode_video_args(&output_path.to_string_lossy()))?;
-    let frame_bytes = (width as usize)
-        .saturating_mul(height as usize)
-        .saturating_mul(4);
-    let expected = frame_bytes.saturating_mul(frames as usize);
-    if decoded.len() != expected || frame_bytes == 0 {
-        return Err("verify_failed".into());
-    }
-    let mut min_psnr = f64::INFINITY;
-    for index in 0..frames as usize {
-        let start_byte = index.saturating_mul(frame_bytes);
-        let end_byte = start_byte.saturating_add(frame_bytes);
-        let Some(frame_bytes_slice) = decoded.get(start_byte..end_byte) else {
-            return Err("verify_failed".into());
-        };
-        let decoded_luma = quarter_luma(frame_bytes_slice, width, height);
-        let Some(expected_luma) = engine_luma.get(index) else {
-            return Err("verify_failed".into());
-        };
-        let Some(mse) = luma_mse(expected_luma, &decoded_luma) else {
-            return Err("verify_failed".into());
-        };
-        if mse > profile.max_mse() {
-            return Err("verify_failed".into());
-        }
-        let flat = engine_flat.get(index).copied().unwrap_or(true);
-        if !flat && luma_variance(&decoded_luma) < 1.0 {
-            return Err("verify_failed".into());
-        }
-        let psnr = mse_to_psnr(mse);
-        if psnr < min_psnr {
-            min_psnr = psnr;
-        }
-    }
-    let mut audio_offset = None;
-    if with_audio {
-        let decoded_audio =
-            run_ffmpeg_stdout(&ffmpeg, &decode_audio_args(&output_path.to_string_lossy()))?;
-        let samples = decoded_audio.len() / 4;
-        let expected_samples = (u64::from(frames) * 1_600) as usize;
-        if samples.abs_diff(expected_samples) > 1_600 {
-            return Err("verify_failed".into());
-        }
-        let reference =
-            run_ffmpeg_stdout(&ffmpeg, &decode_audio_args(&audio_path.to_string_lossy()))?;
-        let mono = |bytes: &[u8]| -> Vec<i32> {
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .take(48_000)
-                .map(|chunk| {
-                    let left = i16::from_le_bytes([
-                        chunk.first().copied().unwrap_or(0),
-                        chunk.get(1).copied().unwrap_or(0),
-                    ]);
-                    let right = i16::from_le_bytes([
-                        chunk.get(2).copied().unwrap_or(0),
-                        chunk.get(3).copied().unwrap_or(0),
-                    ]);
-                    (i32::from(left) + i32::from(right)) / 2
-                })
-                .collect()
-        };
-        let reference_mono = mono(&reference);
-        let decoded_mono = mono(&decoded_audio);
-        let mut best_lag = 0_i64;
-        let mut best_score = i128::MIN;
-        for lag in -2_400_i64..=2_400 {
-            let mut score = 0_i128;
-            for (index, reference_sample) in reference_mono.iter().enumerate().step_by(4) {
-                let target = index as i64 + lag;
-                if target >= 0
-                    && let Some(decoded_sample) = decoded_mono.get(target as usize)
-                {
-                    score += i128::from(*reference_sample) * i128::from(*decoded_sample);
-                }
-            }
-            if score > best_score {
-                best_score = score;
-                best_lag = lag;
-            }
-        }
-        if best_lag.abs() > 1_600 {
-            return Err("verify_failed".into());
-        }
-        audio_offset = Some(best_lag);
-    }
-    let verify_ms = u64::try_from(verify_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let total_ms = u64::try_from(total_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let report_value = report(
-        profile,
+    let (min_psnr, decoded_frames, decoded_bytes) = decode_and_verify_video(
+        &ffmpeg,
+        &output_path,
         width,
         height,
         frames,
-        if min_psnr.is_finite() {
+        profile,
+        &engine_luma,
+        &engine_flat,
+    )?;
+    let mut audio_offset = None;
+    let mut decoded_audio_samples = None;
+    if with_audio {
+        let decoded_audio =
+            run_ffmpeg_stdout(&ffmpeg, &decode_audio_args(&output_path.to_string_lossy()))?;
+        let reference =
+            run_ffmpeg_stdout(&ffmpeg, &decode_audio_args(&audio_path.to_string_lossy()))?;
+        let (lag, samples) = audio::verify_audio_samples(&decoded_audio, &reference, frames)?;
+        let best_lag = match lag {
+            audio::AudioLag::Clear(value) => value,
+            audio::AudioLag::Ambiguous => {
+                let encoded_start = stream_start_time(&ffprobe, &output_path, "a:0")?;
+                let reference_start = stream_start_time(&ffprobe, &audio_path, "a:0")?;
+                if !audio::timestamps_agree(encoded_start, reference_start) {
+                    return Err("verify_failed".into());
+                }
+                0
+            }
+        };
+        if !audio::lag_within_one_frame(best_lag) {
+            return Err("verify_failed".into());
+        }
+        audio_offset = Some(best_lag);
+        decoded_audio_samples = Some(samples);
+    }
+    let verify_ms = u64::try_from(verify_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let total_ms = u64::try_from(total_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let report_value = report::report(&report::ReportFacts {
+        profile: match profile {
+            Profile::Proof720 => "proof720",
+            Profile::Delivery1080 => "delivery1080",
+            Profile::Prepare => "prepare",
+        },
+        width,
+        height,
+        frames,
+        min_psnr: if min_psnr.is_finite() {
             min_psnr
         } else {
             100.0
         },
         audio_offset,
-        &[render_ms, encode_ms, verify_ms, total_ms],
-        peak_rss_kib(),
-    );
+        timings: [render_ms, encode_ms, verify_ms, total_ms],
+        peak_rss_kib: peak_rss_kib(),
+        decoded_frames,
+        decoded_bytes,
+        decoded_audio_samples,
+        audio_stream_count: u32::try_from(audio_streams).unwrap_or(u32::MAX),
+        unexpected_streams: u32::try_from(unexpected_streams).unwrap_or(u32::MAX),
+        blank_frames: 0,
+    });
     let report_json = serde_json::to_string_pretty(&report_value).unwrap_or_default();
     let _ = std::fs::write(out_dir.join("report.json"), format!("{report_json}\n"));
     Ok(())
 }
 
 fn main() {
-    let skip_selftest = std::env::var("MOTION_RENDER_SKIP_SELFTEST").ok().as_deref() == Some("1");
+    let skip_requested = std::env::var("MOTION_RENDER_SKIP_SELFTEST").ok().as_deref() == Some("1");
+    // Production release binaries refuse the test-only skip override outright.
+    if skip_requested && !cfg!(debug_assertions) {
+        eprintln!("sandbox_unavailable");
+        std::process::exit(3);
+    }
+    let skip_selftest = skip_requested && cfg!(debug_assertions);
     if !skip_selftest && isolation_breached() {
         eprintln!("sandbox_unavailable");
         std::process::exit(3);
@@ -904,6 +989,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::expect_used,
+        reason = "unit tests unwrap fixed job JSON fixtures"
+    )]
     use super::*;
 
     const SILENT_TEMPLATE: &str = "-hide_banner -nostdin -nostats -loglevel error -y \
@@ -1126,5 +1215,50 @@ mod tests {
         );
         assert_eq!(Profile::Delivery1080.dimensions(100, 100), None);
         assert_eq!(Profile::parse("prepare"), Some(Profile::Prepare));
+    }
+
+    #[test]
+    fn parse_job_allowlists_outputs_by_profile_and_rejects_duplicates() {
+        let ok = parse_job(
+            br#"{"profile":"proof720","frames":[0,1],"audio":false,"outputs":["film.mp4","report.json"]}"#,
+        )
+        .expect("export outputs allowed");
+        assert_eq!(ok.outputs, ["film.mp4", "report.json"]);
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"proof720","frames":[0,1],"audio":false,"outputs":["film.mp4","poster.png"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"prepare","frames":[0,1],"audio":false,"outputs":["poster.png","film.mp4"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"prepare","frames":[0,1],"audio":false,"outputs":["poster.png","poster.png"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+        let prepare = parse_job(
+            br#"{"profile":"prepare","frames":[0,1],"audio":false,"outputs":["poster.png","stills"]}"#,
+        )
+        .expect("prepare outputs allowed");
+        assert_eq!(prepare.profile, Profile::Prepare);
+    }
+
+    #[test]
+    fn isolation_probe_timeout_and_disconnect_fail_closed() {
+        assert!(dns_probe_failed_closed(None));
+        assert!(dns_probe_failed_closed(Some(true)));
+        assert!(!dns_probe_failed_closed(Some(false)));
     }
 }

@@ -6,8 +6,7 @@ use agents_core::authz::AuthzDecision;
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::{AccessLevel, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
-use agents_motion::ENGINE_FINGERPRINT;
-use agents_prism::{ValidateOptions, scene_build_key, validate_scene};
+use agents_prism::{ValidateOptions, validate_scene};
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -25,6 +24,7 @@ use super::idempotency;
 use super::motion_export_dto::{
     CreateMotionExportRequest, MotionExportDto, MotionExportErrorDto, MotionExportProfile,
 };
+use super::motion_export_identity::resolve_export_identity;
 use super::shared::{authenticate, authorize, require_prism_edit, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
@@ -307,6 +307,7 @@ async fn insert_export(
     audio: Option<&ResolvedAudio>,
     manifest_sha256: &str,
     build_key: &str,
+    engine_fingerprint: &str,
     total_frames: i32,
 ) -> Result<ExportRow, ApiError> {
     let audio_config = audio.map_or("none", |value| value.config.as_str());
@@ -331,7 +332,7 @@ async fn insert_export(
     .bind(audio.and_then(|value| value.sha256.as_deref()))
     .bind(manifest_sha256)
     .bind(build_key)
-    .bind(ENGINE_FINGERPRINT)
+    .bind(engine_fingerprint)
     .bind(total_frames)
     .execute(&mut *conn)
     .await
@@ -462,12 +463,18 @@ async fn create_motion_export(
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("This version's media is not ready yet. Try again shortly."));
         }
-        let build_key = scene_build_key(
+        let (build_key, engine_fingerprint) = resolve_export_identity(
+            tx.conn(),
+            tenant,
+            id,
+            version,
+            &body,
             &scene,
-            body.as_bytes(),
             &still_hashes,
             design_snapshot.as_ref(),
-        );
+            &manifest_sha256,
+        )
+        .await?;
         let total_frames = i32::try_from(scene.duration_frames).map_err(|_| invalid())?;
         if total_frames <= 0 {
             return Err(invalid());
@@ -486,7 +493,7 @@ async fn create_motion_export(
             version,
             manifest_sha256,
             build_key,
-            ENGINE_FINGERPRINT,
+            engine_fingerprint,
             req.profile.as_str(),
             audio_config
         );
@@ -508,13 +515,43 @@ async fn create_motion_export(
             .bind(version)
             .bind(&manifest_sha256)
             .bind(&build_key)
-            .bind(ENGINE_FINGERPRINT)
+            .bind(&engine_fingerprint)
             .bind(req.profile.as_str())
             .bind(audio_config)
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
         if let Some(row) = existing {
+            let unavailable = if row.status == "succeeded" {
+                let expired = row.output_expired_at.is_some()
+                    || row.expires_at.is_none_or(|at| at <= Utc::now());
+                let missing = match row.output_object_key.as_deref() {
+                    Some(key) => !state.storage.exists(key).await.map_err(|_| internal())?,
+                    None => true,
+                };
+                expired || missing
+            } else {
+                false
+            };
+            if unavailable {
+                sqlx::query(
+                    "UPDATE prism_motion_exports \
+                     SET status = 'queued', stage = NULL, cancel_requested = false, attempts = 0, \
+                         completed_frames = 0, lease_token = NULL, lease_expires_at = NULL, \
+                         heartbeat_at = NULL, run_after = now(), error_code = NULL, \
+                         error_reason = NULL, verification_json = NULL, output_object_key = NULL, \
+                         output_sha256 = NULL, output_bytes = NULL, output_duration_ms = NULL, \
+                         expires_at = NULL, output_expired_at = now(), completed_at = NULL, \
+                         cache_generation = cache_generation + 1, updated_at = now() \
+                     WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 AND status = 'succeeded'",
+                )
+                .bind(tenant)
+                .bind(id)
+                .bind(row.id)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| internal())?;
+            }
             sqlx::query(
                 "INSERT INTO prism_motion_export_requests \
                    (tenant_id, prism_id, export_id, requester_user_id) VALUES ($1, $2, $3, $4) \
@@ -528,6 +565,13 @@ async fn create_motion_export(
             .execute(tx.conn())
             .await
             .map_err(|_| internal())?;
+            let row = if unavailable {
+                fetch_export(tx.conn(), tenant, id, row.id, false)
+                    .await?
+                    .ok_or_else(internal)?
+            } else {
+                row
+            };
             let dto = row_dto(&row);
             let body_value = serde_json::to_value(&dto).map_err(|_| internal())?;
             idempotency::store(tx.conn(), tenant, &scope_key, 202, &body_value).await?;
@@ -583,6 +627,7 @@ async fn create_motion_export(
             audio.as_ref(),
             &manifest_sha256,
             &build_key,
+            &engine_fingerprint,
             total_frames,
         )
         .await?;

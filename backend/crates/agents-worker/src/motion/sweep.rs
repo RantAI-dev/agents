@@ -228,17 +228,15 @@ async fn artifact_candidates(
                  AND a.updated_at < now() - make_interval(secs => $4)) \
              OR a.state = 'unavailable' \
              OR (a.state = 'ready' \
-                 AND (a.source_sha256 <> v.content_sha256 \
-                      OR a.engine_fingerprint <> $5)) \
+                 AND a.source_sha256 <> v.content_sha256) \
            ) \
          ORDER BY v.created_at ASC, v.prism_id ASC, v.version ASC \
-         LIMIT $6",
+         LIMIT $5",
     )
     .bind(tenant_uuid)
     .bind(ARTIFACT_CLAIM_LEASE_SECS)
     .bind(ARTIFACT_ATTEMPT_CAP)
     .bind(ARTIFACT_RETRY_BACKOFF_SECS)
-    .bind(agents_motion::ENGINE_FINGERPRINT)
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .fetch_all(tx.conn())
     .await?;
@@ -305,17 +303,15 @@ async fn proposal_candidates(
                  AND a.updated_at < now() - make_interval(secs => $4)) \
              OR a.state = 'unavailable' \
              OR (a.state = 'ready' \
-                 AND (a.source_sha256 <> p.candidate_digest \
-                      OR a.engine_fingerprint <> $5)) \
+                 AND a.source_sha256 <> p.candidate_digest) \
            ) \
          ORDER BY p.updated_at ASC, p.id ASC \
-         LIMIT $6",
+         LIMIT $5",
     )
     .bind(tenant_uuid)
     .bind(ARTIFACT_CLAIM_LEASE_SECS)
     .bind(ARTIFACT_ATTEMPT_CAP)
     .bind(ARTIFACT_RETRY_BACKOFF_SECS)
-    .bind(agents_motion::ENGINE_FINGERPRINT)
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .fetch_all(tx.conn())
     .await?;

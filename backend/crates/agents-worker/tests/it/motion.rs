@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use agents_storage::ObjectStore;
-use agents_worker::motion::{motion_tenants, sweep_motion_tenant};
+use agents_worker::motion::{
+    RenderOutcome, motion_tenants, render_motion_artifacts, sweep_motion_tenant,
+};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -127,6 +129,11 @@ struct ArtifactRow {
     poster_sha256: Option<String>,
     error_code: Option<String>,
     claimed_at: Option<DateTime<Utc>>,
+    engine_fingerprint: String,
+    build_key: Option<String>,
+    font_manifest_hash: String,
+    normalized_media_sha256: Option<String>,
+    approved_at: Option<DateTime<Utc>>,
 }
 
 struct Fx {
@@ -307,7 +314,9 @@ impl Fx {
     ) -> Result<Option<ArtifactRow>, BoxError> {
         let mut tx = self.app.begin_tenant(self.tenant, None).await?;
         let row = sqlx::query_as(
-            "SELECT state, attempts, poster_sha256, error_code, claimed_at \
+            "SELECT state, attempts, poster_sha256, error_code, claimed_at, \
+                    engine_fingerprint, build_key, font_manifest_hash, \
+                    normalized_media_sha256, approved_at \
              FROM prism_motion_artifacts \
              WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
         )
@@ -579,7 +588,8 @@ async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Res
         old,
     )
     .await?;
-    // A changed engine fingerprint is a configuration change: ready and unavailable retry.
+    // A fingerprint mismatch never replaces an approved artifact; unavailable rows still retry
+    // for their saved digest and engine identity.
     let (ready_old_prism, ready_old_sha) = fx.create_prism(&body).await?;
     fx.seed_artifact(ready_old_prism, 1, &ready_old_sha, "ready", 1, None, old)
         .await?;
@@ -598,26 +608,34 @@ async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Res
     .await?;
     fx.set_engine(unavailable_old_prism, 1, "motion-engine/old")
         .await?;
+    let old_ready_poster = fx
+        .artifact(ready_old_prism, 1)
+        .await?
+        .and_then(|row| row.poster_sha256);
 
     let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
-    assert_eq!(report.rendered, 4, "{report:?}");
-    for prism_id in [
-        retry_prism,
-        unavailable_prism,
-        ready_old_prism,
-        unavailable_old_prism,
+    assert_eq!(report.rendered, 2, "{report:?}");
+    assert_eq!(report.failed, 1, "{report:?}");
+    let recovered = fx
+        .artifact(retry_prism, 1)
+        .await?
+        .ok_or("recovered artifact row missing")?;
+    assert_eq!(recovered.state, "ready");
+    assert_eq!(recovered.attempts, 2);
+    assert!(recovered.poster_sha256.is_some());
+    let recovered_unavailable = fx
+        .artifact(unavailable_prism, 1)
+        .await?
+        .ok_or("recovered unavailable artifact row missing")?;
+    assert_eq!(recovered_unavailable.state, "ready");
+    assert_eq!(recovered_unavailable.attempts, 2);
+    assert!(recovered_unavailable.poster_sha256.is_some());
+    for (prism_id, expected_state, expected_attempts) in [
+        (fresh_prism, "failed", 1),
+        (capped_prism, "failed", 3),
+        (ready_old_prism, "ready", 1),
+        (unavailable_old_prism, "unavailable", 2),
     ] {
-        let row = fx
-            .artifact(prism_id, 1)
-            .await?
-            .ok_or("recovered artifact row missing")?;
-        assert_eq!(row.state, "ready");
-        assert_eq!(row.attempts, 2);
-        assert!(row.poster_sha256.is_some());
-    }
-    for (prism_id, expected_state, expected_attempts) in
-        [(fresh_prism, "failed", 1), (capped_prism, "failed", 3)]
-    {
         let row = fx
             .artifact(prism_id, 1)
             .await?
@@ -625,7 +643,101 @@ async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Res
         assert_eq!(row.state, expected_state);
         assert_eq!(row.attempts, expected_attempts);
     }
-    assert_eq!(render_count()?, 4);
+    let preserved = fx
+        .artifact(ready_old_prism, 1)
+        .await?
+        .ok_or("ready old artifact missing")?;
+    assert_eq!(preserved.engine_fingerprint, "motion-engine/old");
+    assert_eq!(preserved.poster_sha256, old_ready_poster);
+    let requeued_old = fx
+        .artifact(unavailable_old_prism, 1)
+        .await?
+        .ok_or("requeued old artifact missing")?;
+    assert_eq!(requeued_old.engine_fingerprint, "motion-engine/old");
+    assert_eq!(requeued_old.attempts, 2);
+    assert_eq!(render_count()?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_sweep_persists_cut_build_identity_and_replays_or_rolls_back() -> Result<(), BoxError>
+{
+    const NAME: &str = "motion_sweep_persists_cut_build_identity_and_replays_or_rolls_back";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new("identity").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (prism_id, sha1) = fx.create_prism(&body).await?;
+    let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(report.rendered, 1, "{report:?}");
+    let first = fx
+        .artifact(prism_id, 1)
+        .await?
+        .ok_or("first artifact missing")?;
+    assert_eq!(first.state, "ready");
+    assert_eq!(first.engine_fingerprint, agents_motion::ENGINE_FINGERPRINT);
+    assert_eq!(
+        first.font_manifest_hash,
+        agents_motion::font_manifest_hash()
+    );
+    assert!(
+        first.approved_at.is_some(),
+        "cut build identity must be approved"
+    );
+    let media = first
+        .normalized_media_sha256
+        .clone()
+        .ok_or("normalized media identity missing")?;
+    assert_eq!(media.len(), 64);
+    let typed = agents_motion::validate_scene(
+        body.to_string().as_bytes(),
+        agents_motion::ValidateOptions { max_schema: 2 },
+    )?;
+    let expected_build = agents_prism::scene_build_key(
+        &typed,
+        body.to_string().as_bytes(),
+        &Default::default(),
+        None,
+    );
+    assert_eq!(first.build_key.as_deref(), Some(expected_build.as_str()));
+
+    // Replay uses the saved identity and does not invoke the renderer again.
+    let replay = render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, prism_id, 1).await?;
+    assert_eq!(replay, RenderOutcome::Skipped);
+    assert_eq!(render_count()?, 1);
+
+    // A newer engine row (N+1) and an older one (N) coexist without replacing each other.
+    let sha2 = fx.add_version(prism_id, 2, &body).await?;
+    fx.seed_artifact(prism_id, 2, &sha2, "ready", 1, None, Utc::now())
+        .await?;
+    fx.set_engine(prism_id, 2, "motion-engine/2").await?;
+    // Rollback view: the current binary is N (motion-engine/1); both saved rows stay untouched.
+    let sweep = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(sweep.rendered, 0, "{sweep:?}");
+    assert_eq!(render_count()?, 1);
+    let old = fx
+        .artifact(prism_id, 1)
+        .await?
+        .ok_or("old artifact missing")?;
+    assert_eq!(old.engine_fingerprint, agents_motion::ENGINE_FINGERPRINT);
+    assert_eq!(old.poster_sha256, first.poster_sha256);
+    assert_eq!(old.normalized_media_sha256, first.normalized_media_sha256);
+    assert_eq!(old.approved_at, first.approved_at);
+    let newer = fx
+        .artifact(prism_id, 2)
+        .await?
+        .ok_or("newer artifact missing")?;
+    assert_eq!(newer.engine_fingerprint, "motion-engine/2");
+    assert_eq!(newer.attempts, 1);
+    assert_eq!(
+        render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, prism_id, 2).await?,
+        RenderOutcome::Skipped
+    );
+    assert_eq!(render_count()?, 1);
+    let _ = sha1;
     Ok(())
 }
 

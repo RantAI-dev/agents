@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use agents_db::DbPool;
 use agents_kernel::{ErrorCode, TenantId};
 use agents_motion::Stills;
-use agents_prism::{motion_poster_object_key, motion_still_object_key, scene_build_key};
+use agents_prism::{
+    motion_build_key, motion_design_revision, motion_media_manifest_sha256,
+    motion_poster_object_key, motion_still_object_key,
+};
 use agents_storage::ObjectStore;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -43,10 +46,11 @@ pub enum RenderOutcome {
     Superseded,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RenderClaim {
     attempts: i32,
     claimed_at: DateTime<Utc>,
+    engine_fingerprint: String,
 }
 
 pub(crate) fn sha256_bytes_hex(bytes: &[u8]) -> String {
@@ -179,22 +183,22 @@ async fn claim_artifact_render(
         tx.commit().await.map_err(|_| "internal")?;
         return Ok(None);
     }
-    // `unavailable` is terminal for this input; a changed source or engine fingerprint retries it.
-    let claimed: Option<(i32, DateTime<Utc>)> = sqlx::query_as(
+    // `unavailable` retries for its saved identity; a ready row is only replaced when its source
+    // digest changes, so a fingerprint mismatch never overwrites an approved artifact.
+    let claimed: Option<(i32, DateTime<Utc>, String)> = sqlx::query_as(
         "INSERT INTO prism_motion_artifacts \
            (tenant_id, prism_id, version, state, source_sha256, engine_fingerprint, \
             attempts, claimed_at, updated_at) \
          VALUES ($1, $2, $3, 'rendering', $4, $5, 1, now(), now()) \
          ON CONFLICT (tenant_id, prism_id, version) DO UPDATE SET \
            state = 'rendering', source_sha256 = EXCLUDED.source_sha256, \
-           engine_fingerprint = EXCLUDED.engine_fingerprint, build_key = NULL, \
+           engine_fingerprint = prism_motion_artifacts.engine_fingerprint, build_key = NULL, \
            poster_sha256 = NULL, poster_width = NULL, poster_height = NULL, \
            attempts = prism_motion_artifacts.attempts + 1, \
            claimed_at = now(), error_code = NULL, updated_at = now() \
          WHERE NOT ( \
            prism_motion_artifacts.state = 'ready' \
            AND prism_motion_artifacts.source_sha256 = EXCLUDED.source_sha256 \
-           AND prism_motion_artifacts.engine_fingerprint = EXCLUDED.engine_fingerprint \
          ) AND ( \
            prism_motion_artifacts.state = 'pending' \
            OR (prism_motion_artifacts.state = 'rendering' \
@@ -205,10 +209,9 @@ async fn claim_artifact_render(
                AND prism_motion_artifacts.updated_at < now() - make_interval(secs => $8)) \
            OR prism_motion_artifacts.state = 'unavailable' \
            OR (prism_motion_artifacts.state = 'ready' \
-               AND (prism_motion_artifacts.source_sha256 <> EXCLUDED.source_sha256 \
-                    OR prism_motion_artifacts.engine_fingerprint <> EXCLUDED.engine_fingerprint)) \
+               AND prism_motion_artifacts.source_sha256 <> EXCLUDED.source_sha256) \
          ) \
-         RETURNING attempts, claimed_at",
+         RETURNING attempts, claimed_at, engine_fingerprint",
     )
     .bind(tenant_uuid)
     .bind(prism_id)
@@ -222,10 +225,13 @@ async fn claim_artifact_render(
     .await
     .map_err(|_| "internal")?;
     tx.commit().await.map_err(|_| "internal")?;
-    Ok(claimed.map(|(attempts, claimed_at)| RenderClaim {
-        attempts,
-        claimed_at,
-    }))
+    Ok(
+        claimed.map(|(attempts, claimed_at, engine_fingerprint)| RenderClaim {
+            attempts,
+            claimed_at,
+            engine_fingerprint,
+        }),
+    )
 }
 
 async fn mark_failure(
@@ -346,6 +352,7 @@ pub async fn render_motion_artifacts(
         &sources,
         &format!("{prism_id}-v{version}"),
         claim.attempts,
+        &claim.engine_fingerprint,
     )
     .await
     {
@@ -418,18 +425,22 @@ pub async fn render_motion_artifacts(
         mark_failure(pool, tenant, prism_id, version, claim, "internal").await;
         return Err("internal");
     }
-    let build_key = scene_build_key(
-        &scene,
+    let font_manifest = agents_motion::font_manifest_hash();
+    let normalized_media = motion_media_manifest_sha256(&still_hashes);
+    let build_key = motion_build_key(
         body.as_bytes(),
+        &scene.assets,
         &still_hashes,
-        design_snapshot.as_ref(),
+        &font_manifest,
+        &motion_design_revision(design_snapshot.as_ref()),
+        &claim.engine_fingerprint,
     );
     let mut tx = pool
         .begin_tenant(tenant, None)
         .await
         .map_err(|_| "internal")?;
-    let locked: Option<(String, i32, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT state, attempts, claimed_at FROM prism_motion_artifacts \
+    let locked: Option<(String, i32, DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT state, attempts, claimed_at, engine_fingerprint FROM prism_motion_artifacts \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 FOR UPDATE",
     )
     .bind(tenant_uuid)
@@ -438,8 +449,11 @@ pub async fn render_motion_artifacts(
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| "internal")?;
-    let owns_claim = locked.is_some_and(|(state, attempts, claimed_at)| {
-        state == "rendering" && attempts == claim.attempts && claimed_at == claim.claimed_at
+    let owns_claim = locked.is_some_and(|(state, attempts, claimed_at, engine_fingerprint)| {
+        state == "rendering"
+            && attempts == claim.attempts
+            && claimed_at == claim.claimed_at
+            && engine_fingerprint == claim.engine_fingerprint
     });
     if !owns_claim {
         tx.rollback().await.map_err(|_| "internal")?;
@@ -482,9 +496,11 @@ pub async fn render_motion_artifacts(
     let updated = sqlx::query(
         "UPDATE prism_motion_artifacts \
          SET state = 'ready', build_key = $6, poster_sha256 = $7, poster_width = $8, \
-             poster_height = $9, error_code = NULL, updated_at = now() \
+             poster_height = $9, font_manifest_hash = $10, normalized_media_sha256 = $11, \
+             approved_at = now(), error_code = NULL, updated_at = now() \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
-           AND state = 'rendering' AND attempts = $4 AND claimed_at = $5",
+           AND state = 'rendering' AND attempts = $4 AND claimed_at = $5 \
+           AND engine_fingerprint = $12",
     )
     .bind(tenant_uuid)
     .bind(prism_id)
@@ -495,6 +511,9 @@ pub async fn render_motion_artifacts(
     .bind(&poster_sha)
     .bind(i64::from(poster_width))
     .bind(i64::from(poster_height))
+    .bind(&font_manifest)
+    .bind(&normalized_media)
+    .bind(&claim.engine_fingerprint)
     .execute(tx.conn())
     .await
     .map_err(|_| "internal")?
@@ -545,20 +564,19 @@ async fn claim_proposal_artifact_render(
         tx.commit().await.map_err(|_| "internal")?;
         return Ok(None);
     }
-    let claimed: Option<(i32, DateTime<Utc>)> = sqlx::query_as(
+    let claimed: Option<(i32, DateTime<Utc>, String)> = sqlx::query_as(
         "INSERT INTO prism_motion_proposal_artifacts \
            (tenant_id, prism_id, proposal_id, state, source_sha256, engine_fingerprint, \
             attempts, claimed_at, updated_at) \
          VALUES ($1, $2, $3, 'rendering', $4, $5, 1, now(), now()) \
          ON CONFLICT (tenant_id, prism_id, proposal_id) DO UPDATE SET \
            state = 'rendering', source_sha256 = EXCLUDED.source_sha256, \
-           engine_fingerprint = EXCLUDED.engine_fingerprint, \
+           engine_fingerprint = prism_motion_proposal_artifacts.engine_fingerprint, \
            attempts = prism_motion_proposal_artifacts.attempts + 1, \
            claimed_at = now(), error_code = NULL, updated_at = now() \
          WHERE NOT ( \
            prism_motion_proposal_artifacts.state = 'ready' \
            AND prism_motion_proposal_artifacts.source_sha256 = EXCLUDED.source_sha256 \
-           AND prism_motion_proposal_artifacts.engine_fingerprint = EXCLUDED.engine_fingerprint \
          ) AND ( \
            prism_motion_proposal_artifacts.state = 'pending' \
            OR (prism_motion_proposal_artifacts.state = 'rendering' \
@@ -569,10 +587,9 @@ async fn claim_proposal_artifact_render(
                AND prism_motion_proposal_artifacts.updated_at < now() - make_interval(secs => $8)) \
            OR prism_motion_proposal_artifacts.state = 'unavailable' \
            OR (prism_motion_proposal_artifacts.state = 'ready' \
-               AND (prism_motion_proposal_artifacts.source_sha256 <> EXCLUDED.source_sha256 \
-                    OR prism_motion_proposal_artifacts.engine_fingerprint <> EXCLUDED.engine_fingerprint)) \
+               AND prism_motion_proposal_artifacts.source_sha256 <> EXCLUDED.source_sha256) \
          ) \
-         RETURNING attempts, claimed_at",
+         RETURNING attempts, claimed_at, engine_fingerprint",
     )
     .bind(tenant_uuid)
     .bind(prism_id)
@@ -586,11 +603,12 @@ async fn claim_proposal_artifact_render(
     .await
     .map_err(|_| "internal")?;
     tx.commit().await.map_err(|_| "internal")?;
-    Ok(claimed.map(|(attempts, claimed_at)| {
+    Ok(claimed.map(|(attempts, claimed_at, engine_fingerprint)| {
         (
             RenderClaim {
                 attempts,
                 claimed_at,
+                engine_fingerprint,
             },
             body,
             digest,
@@ -700,6 +718,7 @@ pub async fn render_motion_proposal_artifacts(
         &sources,
         &format!("{prism_id}-p-{proposal_id}"),
         claim.attempts,
+        &claim.engine_fingerprint,
     )
     .await
     {

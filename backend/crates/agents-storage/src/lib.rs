@@ -152,6 +152,30 @@ impl ObjectStore {
         }
     }
 
+    /// True when an object exists at `key` (HEAD/null after a clean key check).
+    ///
+    /// # Errors
+    /// Returns a storage error when reachability cannot be established.
+    pub async fn exists(&self, key: &str) -> Result<bool, ApiError> {
+        let clean = sanitize_key(key)?;
+        match &self.inner {
+            StoreInner::S3(backend) => {
+                let path = format!("/{}/{clean}", backend.cfg.bucket);
+                match backend.signed_request(Method::HEAD, &path, &[], None).await {
+                    Ok(_) => Ok(true),
+                    Err(err) if err.code == ErrorCode::NotFound => Ok(false),
+                    Err(err) => Err(err),
+                }
+            }
+            StoreInner::Local(root) => {
+                let path = local_path(root, &clean)?;
+                tokio::fs::try_exists(&path)
+                    .await
+                    .map_err(|_| ApiError::new(ErrorCode::Internal))
+            }
+        }
+    }
+
     pub async fn get(&self, key: &str) -> Result<Vec<u8>, ApiError> {
         let clean = sanitize_key(key)?;
         match &self.inner {

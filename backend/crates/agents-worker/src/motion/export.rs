@@ -2,15 +2,17 @@
 //! verification (§7.6–§7.9, §8). The API creates jobs; this module and the worker sweep own every
 //! claim, heartbeat and terminal write.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use agents_db::DbPool;
-use agents_kernel::{ErrorCode, TenantId};
-use agents_motion::{ValidateOptions, validate_scene};
-use agents_prism::motion_still_object_key;
+use agents_kernel::TenantId;
+use agents_prism::motion_export_staging_object_key;
+use agents_sandbox::motion_boundary::{
+    MOTION_OUTPUT_QUOTA_BYTES, check_output_quota, prepare_private_dir, prepare_private_root,
+    write_input_file,
+};
 use agents_storage::ObjectStore;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -18,12 +20,12 @@ use uuid::Uuid;
 
 use super::artifacts::sha256_bytes_hex;
 use super::due::export_tenants;
+use super::export_claim::{AttemptControl, AttemptPoll, stage_gate, update_progress};
 use super::export_cleanup as cleanup;
-use super::export_verify::{
-    JobFailure, VerifiedReport, failure_from_code, failure_from_render, profile_dimensions,
-    verify_output_files,
-};
-use super::render::{render_audio_normalize, render_command, set_permissions, timeout_duration};
+use super::export_commit::complete_motion_export_success;
+use super::export_inputs::{InputLoad, load_export_inputs};
+use super::export_verify::{JobFailure, failure_from_code, verify_output_files};
+use super::render::{render_command, timeout_duration};
 use crate::WorkerError;
 
 /// A running export lease longer than this is abandoned and may be reclaimed by recovery.
@@ -37,60 +39,11 @@ pub const EXPORT_RETRY_JITTER_SECS: i64 = 15;
 pub const EXPORT_HEARTBEAT_INTERVAL_MS: u64 = 250;
 /// Supervisor cap for one encoded MP4; larger files fail verification.
 pub const EXPORT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
-const EXPORT_OUTPUT_TTL_SECS: i64 = 7 * 24 * 3600;
+pub(crate) const EXPORT_OUTPUT_TTL_SECS: i64 = 7 * 24 * 3600;
 
 pub use super::export_claim::{
     ExportOutcome, ExportSweepReport, MotionExportClaim, claim_motion_export,
 };
-
-async fn heartbeat_export(pool: &DbPool, claim: &MotionExportClaim) -> Result<bool, WorkerError> {
-    let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
-    let updated = sqlx::query(
-        "UPDATE prism_motion_exports \
-         SET lease_expires_at = now() + make_interval(secs => $6), heartbeat_at = now(), updated_at = now() \
-         WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND status = 'running' \
-           AND attempts = $4 AND lease_token = $5 AND cancel_requested = false \
-           AND lease_expires_at > now() \
-         RETURNING id",
-    )
-    .bind(claim.tenant_id.as_uuid())
-    .bind(claim.id)
-    .bind(claim.prism_id)
-    .bind(claim.attempts)
-    .bind(claim.lease_token)
-    .bind(EXPORT_CLAIM_LEASE_SECS)
-    .fetch_optional(tx.conn())
-    .await?
-    .is_some();
-    tx.commit().await?;
-    Ok(updated)
-}
-
-async fn update_progress(pool: &DbPool, claim: &MotionExportClaim, stage: &str, completed: i32) {
-    if !matches!(stage, "preparing" | "rendering" | "encoding" | "verifying") {
-        return;
-    }
-    let Ok(mut tx) = pool.begin_tenant(claim.tenant_id, None).await else {
-        return;
-    };
-    let _ = sqlx::query(
-        "UPDATE prism_motion_exports \
-         SET stage = $6, completed_frames = $7, updated_at = now() \
-         WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND status = 'running' \
-           AND attempts = $4 AND lease_token = $5 AND cancel_requested = false \
-           AND lease_expires_at > now()",
-    )
-    .bind(claim.tenant_id.as_uuid())
-    .bind(claim.id)
-    .bind(claim.prism_id)
-    .bind(claim.attempts)
-    .bind(claim.lease_token)
-    .bind(stage)
-    .bind(completed.clamp(0, claim.total_frames))
-    .execute(tx.conn())
-    .await;
-    let _ = tx.commit().await;
-}
 
 async fn classify_lost_claim(
     pool: &DbPool,
@@ -144,11 +97,7 @@ async fn finish_export_failure(
         .execute(tx.conn())
         .await?
         .rows_affected();
-        if updated == 1 {
-            Some(ExportOutcome::Retried)
-        } else {
-            None
-        }
+        (updated == 1).then_some(ExportOutcome::Retried)
     } else {
         let updated = sqlx::query(
             "UPDATE prism_motion_exports \
@@ -169,11 +118,7 @@ async fn finish_export_failure(
         .execute(tx.conn())
         .await?
         .rows_affected();
-        if updated == 1 {
-            Some(ExportOutcome::Failed)
-        } else {
-            None
-        }
+        (updated == 1).then_some(ExportOutcome::Failed)
     };
     let status: Option<String> = if outcome.is_none() {
         sqlx::query_scalar(
@@ -209,181 +154,22 @@ async fn finish_export_failure(
     Ok(resolved)
 }
 
-struct LoadedExport {
-    scene_bytes: Vec<u8>,
-    width: u32,
-    height: u32,
-    stills: Vec<(String, Vec<u8>)>,
-    audio_wav: Option<Vec<u8>>,
-}
-
-async fn load_export_inputs(
+async fn wait_phase(
     pool: &DbPool,
-    store: &ObjectStore,
     claim: &MotionExportClaim,
-) -> Result<Result<LoadedExport, JobFailure>, WorkerError> {
-    let tenant_uuid = claim.tenant_id.as_uuid();
-    let tenant_text = tenant_uuid.to_string();
-    let row: Option<(String, String, String, String)> = {
-        let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
-        let row = sqlx::query_as(
-            "SELECT p.kind, v.body_content, v.content_sha256, v.validation_status \
-             FROM prisms p \
-             JOIN prism_versions v \
-               ON v.tenant_id = p.tenant_id AND v.prism_id = p.id AND v.version = $3 \
-             WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
-        )
-        .bind(tenant_uuid)
-        .bind(claim.prism_id)
-        .bind(claim.version)
-        .fetch_optional(tx.conn())
-        .await?;
-        tx.commit().await?;
-        row
-    };
-    let Some((kind, body, content_sha, validation_status)) = row else {
-        return Ok(Err(JobFailure::new(
-            "motion_invalid",
-            "motion_invalid",
-            false,
-        )));
-    };
-    if kind != "motion" || content_sha != claim.manifest_sha256 || validation_status != "ok" {
-        return Ok(Err(JobFailure::new(
-            "motion_invalid",
-            "motion_invalid",
-            false,
-        )));
+    stage: &str,
+    control: &AttemptControl<'_>,
+) -> Result<Option<ExportOutcome>, WorkerError> {
+    match stage_gate(stage, control).await? {
+        AttemptPoll::Live => Ok(None),
+        AttemptPoll::CancelledOrLost => Ok(Some(
+            classify_lost_claim(pool, claim.tenant_id, claim.id).await?,
+        )),
+        AttemptPoll::TimedOut => Ok(Some(
+            finish_export_failure(pool, claim, JobFailure::new("timeout", "timeout", false))
+                .await?,
+        )),
     }
-    let scene_bytes = body.into_bytes();
-    let scene = match validate_scene(&scene_bytes, ValidateOptions { max_schema: 2 }) {
-        Ok(scene) => scene,
-        Err(_) => {
-            return Ok(Err(JobFailure::new(
-                "motion_invalid",
-                "motion_invalid",
-                false,
-            )));
-        }
-    };
-    match u32::try_from(scene.duration_frames) {
-        Ok(frames) if frames > 0 && i32::try_from(frames).ok() == Some(claim.total_frames) => {}
-        _ => {
-            return Ok(Err(JobFailure::new(
-                "motion_invalid",
-                "motion_invalid",
-                false,
-            )));
-        }
-    }
-    let Some((width, height)) = profile_dimensions(&claim.profile, scene.width, scene.height)
-    else {
-        return Ok(Err(JobFailure::new(
-            "motion_invalid",
-            "invalid_render_target",
-            false,
-        )));
-    };
-    let still_rows: Vec<(String, String)> = {
-        let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
-        let rows = sqlx::query_as(
-            "SELECT asset_id, sha256 FROM prism_motion_stills \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
-        )
-        .bind(tenant_uuid)
-        .bind(claim.prism_id)
-        .bind(claim.version)
-        .fetch_all(tx.conn())
-        .await?;
-        tx.commit().await?;
-        rows
-    };
-    let mut still_hashes: BTreeMap<String, String> = still_rows.into_iter().collect();
-    let mut stills = Vec::with_capacity(scene.assets.len());
-    for asset in &scene.assets {
-        let Some(sha) = still_hashes.remove(&asset.id) else {
-            return Ok(Err(JobFailure::new(
-                "motion_invalid",
-                "asset_unavailable",
-                false,
-            )));
-        };
-        let key = motion_still_object_key(&tenant_text, &sha);
-        let bytes = match store.get(&key).await {
-            Ok(bytes) => bytes,
-            Err(err) if err.code == ErrorCode::NotFound => {
-                return Ok(Err(JobFailure::new(
-                    "motion_invalid",
-                    "asset_unavailable",
-                    false,
-                )));
-            }
-            Err(_) => {
-                return Ok(Err(JobFailure::new("internal", "encode_failed", true)));
-            }
-        };
-        if sha256_bytes_hex(&bytes) != sha {
-            return Ok(Err(JobFailure::new(
-                "motion_invalid",
-                "asset_unavailable",
-                false,
-            )));
-        }
-        stills.push((asset.id.clone(), bytes));
-    }
-    let mut audio_wav = None;
-    if claim.audio_config != "none" {
-        let Some(audio_key) = claim.audio_object_key.as_deref() else {
-            return Ok(Err(JobFailure::new(
-                "motion_invalid",
-                "asset_unavailable",
-                false,
-            )));
-        };
-        let raw = match store.get(audio_key).await {
-            Ok(bytes) => bytes,
-            Err(err) if err.code == ErrorCode::NotFound => {
-                return Ok(Err(JobFailure::new(
-                    "motion_invalid",
-                    "asset_unavailable",
-                    false,
-                )));
-            }
-            Err(_) => return Ok(Err(JobFailure::new("internal", "encode_failed", true))),
-        };
-        if claim
-            .audio_byte_size
-            .is_some_and(|size| i64::try_from(raw.len()).ok() != Some(size))
-        {
-            return Ok(Err(JobFailure::new(
-                "motion_invalid",
-                "asset_unavailable",
-                false,
-            )));
-        }
-        if let Some(expected) = claim.audio_sha256.as_deref()
-            && sha256_bytes_hex(&raw) != expected
-        {
-            return Ok(Err(JobFailure::new(
-                "motion_invalid",
-                "asset_unavailable",
-                false,
-            )));
-        }
-        match render_audio_normalize(&scene_bytes, &raw, &claim.id.to_string(), claim.attempts)
-            .await
-        {
-            Ok(wav) => audio_wav = Some(wav),
-            Err(failure) => return Ok(Err(failure_from_render(&failure))),
-        }
-    }
-    Ok(Ok(LoadedExport {
-        scene_bytes,
-        width,
-        height,
-        stills,
-        audio_wav,
-    }))
 }
 
 enum ChildRun {
@@ -397,12 +183,19 @@ enum ChildRun {
 }
 
 async fn run_export_child(
-    pool: &DbPool,
-    claim: &MotionExportClaim,
+    control: &AttemptControl<'_>,
     in_dir: &Path,
     out_dir: &Path,
 ) -> Result<ChildRun, WorkerError> {
-    let mut render = match render_command(in_dir, out_dir, &claim.id.to_string(), claim.attempts) {
+    let pool = control.pool;
+    let claim = control.claim;
+    let mut render = match render_command(
+        in_dir,
+        out_dir,
+        &claim.id.to_string(),
+        claim.attempts,
+        &claim.engine_fingerprint,
+    ) {
         Ok(command) => command,
         Err(failure) => {
             return Ok(ChildRun::Exited {
@@ -472,8 +265,9 @@ async fn run_export_child(
     });
     let mut interval = tokio::time::interval(Duration::from_millis(EXPORT_HEARTBEAT_INTERVAL_MS));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let sleep = tokio::time::sleep(timeout_duration());
+    let sleep = tokio::time::sleep_until(control.deadline);
     tokio::pin!(sleep);
+    let mut loop_error: Option<WorkerError> = None;
     let result = loop {
         tokio::select! {
             waited = child.wait() => {
@@ -484,12 +278,25 @@ async fn run_export_child(
                 break ChildRun::Exited { success, code, stderr: String::new() };
             }
             _ = interval.tick() => {
-                match heartbeat_export(pool, claim).await {
-                    Ok(true) => {}
-                    Ok(false) | Err(_) => {
+                match control.poll().await {
+                    Ok(AttemptPoll::Live) => {}
+                    Ok(AttemptPoll::CancelledOrLost) => {
                         let _ = child.start_kill();
                         let _ = child.wait().await;
                         render.remove_container().await;
+                        break ChildRun::CancelledOrLost;
+                    }
+                    Ok(AttemptPoll::TimedOut) => {
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        render.remove_container().await;
+                        break ChildRun::TimedOut;
+                    }
+                    Err(error) => {
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        render.remove_container().await;
+                        loop_error = Some(error);
                         break ChildRun::CancelledOrLost;
                     }
                 }
@@ -513,6 +320,9 @@ async fn run_export_child(
             .unwrap_or_default(),
         None => String::new(),
     };
+    if let Some(error) = loop_error {
+        return Err(error);
+    }
     Ok(match result {
         ChildRun::Exited { success, code, .. } => ChildRun::Exited {
             success,
@@ -526,23 +336,24 @@ async fn run_export_child(
 fn prepare_render_dirs(
     root: &Path,
     claim: &MotionExportClaim,
-    inputs: &LoadedExport,
+    inputs: &super::export_inputs::LoadedExport,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), JobFailure> {
     let in_dir = root.join("in");
     let out_dir = root.join("out");
     let stills_dir = in_dir.join("stills");
-    std::fs::create_dir_all(&stills_dir)
+    prepare_private_dir(&in_dir).map_err(|_| JobFailure::new("internal", "encode_failed", true))?;
+    prepare_private_dir(&out_dir)
         .map_err(|_| JobFailure::new("internal", "encode_failed", true))?;
-    std::fs::create_dir_all(&out_dir)
+    prepare_private_dir(&stills_dir)
         .map_err(|_| JobFailure::new("internal", "encode_failed", true))?;
-    std::fs::write(in_dir.join("scene.json"), &inputs.scene_bytes)
+    write_input_file(&in_dir.join("scene.json"), &inputs.scene_bytes)
         .map_err(|_| JobFailure::new("internal", "encode_failed", true))?;
     for (asset_id, png) in &inputs.stills {
-        std::fs::write(stills_dir.join(format!("{asset_id}.png")), png)
+        write_input_file(&stills_dir.join(format!("{asset_id}.png")), png)
             .map_err(|_| JobFailure::new("internal", "encode_failed", true))?;
     }
     if let Some(wav) = inputs.audio_wav.as_deref() {
-        std::fs::write(in_dir.join("audio.wav"), wav)
+        write_input_file(&in_dir.join("audio.wav"), wav)
             .map_err(|_| JobFailure::new("internal", "encode_failed", true))?;
     }
     let job = json!({
@@ -551,85 +362,75 @@ fn prepare_render_dirs(
         "audio": inputs.audio_wav.is_some(),
         "outputs": ["film.mp4", "report.json"],
     });
-    std::fs::write(in_dir.join("job.json"), job.to_string())
+    write_input_file(&in_dir.join("job.json"), job.to_string().as_bytes())
         .map_err(|_| JobFailure::new("internal", "encode_failed", true))?;
-    set_permissions(root, 0o755);
-    set_permissions(&in_dir, 0o755);
-    set_permissions(&stills_dir, 0o755);
-    set_permissions(&out_dir, 0o777);
     Ok((in_dir, out_dir))
 }
 
-/// Fenced terminal success write shared by the worker and the lease tests. Returns false when the
-/// caller no longer owns a live, uncancelled lease; nothing is written and usage is not charged.
-pub async fn complete_motion_export_success(
+async fn record_staging_key(
     pool: &DbPool,
     claim: &MotionExportClaim,
-    output_key: &str,
-    output_sha256: &str,
-    output_bytes: i64,
-    report: &VerifiedReport,
+    key: &str,
 ) -> Result<bool, WorkerError> {
-    let tenant_uuid = claim.tenant_id.as_uuid();
     let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
     let updated = sqlx::query(
-        "UPDATE prism_motion_exports \
-         SET status = 'succeeded', stage = NULL, lease_token = NULL, lease_expires_at = NULL, \
-             completed_frames = total_frames, error_code = NULL, error_reason = NULL, \
-             output_object_key = $7, output_sha256 = $8, output_bytes = $9, \
-             output_duration_ms = $10, verification_json = $11, completed_at = now(), \
-             expires_at = now() + make_interval(secs => $12), updated_at = now() \
-         WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND version = $4 \
-           AND status = 'running' AND attempts = $5 AND lease_token = $6 \
-           AND cancel_requested = false AND lease_expires_at > now()",
+        "UPDATE prism_motion_export_staging \
+         SET object_key = $6, state = 'uploading', updated_at = now() \
+         WHERE tenant_id = $1 AND lease_token = $2 AND export_id = $3 AND prism_id = $4 \
+           AND attempt = $5 AND state IN ('active', 'uploading') \
+         RETURNING lease_token",
     )
-    .bind(tenant_uuid)
-    .bind(claim.id)
-    .bind(claim.prism_id)
-    .bind(claim.version)
-    .bind(claim.attempts)
+    .bind(claim.tenant_id.as_uuid())
     .bind(claim.lease_token)
-    .bind(output_key)
-    .bind(output_sha256)
-    .bind(output_bytes)
-    .bind(report.duration_ms)
-    .bind(&report.sanitized)
-    .bind(EXPORT_OUTPUT_TTL_SECS)
-    .execute(tx.conn())
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        tx.rollback().await?;
-        return Ok(false);
-    }
-    let render_seconds = (report.render_ms + 999) / 1000;
-    sqlx::query(
-        "INSERT INTO prism_motion_export_usage \
-           (tenant_id, export_id, prism_id, version, profile, audio_config, manifest_sha256, \
-            build_key, engine_fingerprint, render_ms, render_seconds, output_bytes) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(tenant_uuid)
     .bind(claim.id)
     .bind(claim.prism_id)
-    .bind(claim.version)
-    .bind(&claim.profile)
-    .bind(&claim.audio_config)
-    .bind(&claim.manifest_sha256)
-    .bind(&claim.build_key)
-    .bind(&claim.engine_fingerprint)
-    .bind(report.render_ms)
-    .bind(render_seconds)
-    .bind(output_bytes)
-    .execute(tx.conn())
-    .await?;
+    .bind(claim.attempts)
+    .bind(key)
+    .fetch_optional(tx.conn())
+    .await?
+    .is_some();
     tx.commit().await?;
-    Ok(true)
+    Ok(updated)
+}
+
+enum UploadOutcome {
+    Done,
+    Failed,
+    CancelledOrLost,
+    TimedOut,
+}
+
+async fn put_with_control(
+    store: &ObjectStore,
+    key: &str,
+    bytes: &[u8],
+    control: &AttemptControl<'_>,
+) -> Result<UploadOutcome, WorkerError> {
+    let put = store.put(key, bytes, "video/mp4");
+    tokio::pin!(put);
+    let mut interval = tokio::time::interval(Duration::from_millis(EXPORT_HEARTBEAT_INTERVAL_MS));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let sleep = tokio::time::sleep_until(control.deadline);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            result = &mut put => {
+                return Ok(if result.is_ok() { UploadOutcome::Done } else { UploadOutcome::Failed });
+            }
+            _ = interval.tick() => {
+                match control.poll().await? {
+                    AttemptPoll::Live => {}
+                    AttemptPoll::CancelledOrLost => return Ok(UploadOutcome::CancelledOrLost),
+                    AttemptPoll::TimedOut => return Ok(UploadOutcome::TimedOut),
+                }
+            }
+            () = &mut sleep => return Ok(UploadOutcome::TimedOut),
+        }
+    }
 }
 
 /// Executes one claimed job, fenced on its lease. All temporary host files are removed on every
-/// exit path, including cancellation, timeout and lost-lease supersession.
+/// exit path, including cancellation, timeout, database errors and process death recovery.
 pub async fn process_claimed_motion_export(
     pool: &DbPool,
     store: &ObjectStore,
@@ -637,7 +438,7 @@ pub async fn process_claimed_motion_export(
 ) -> Result<ExportOutcome, WorkerError> {
     let root =
         std::env::temp_dir().join(format!("rantai-motion-export-{}", Uuid::now_v7().simple()));
-    if std::fs::create_dir_all(&root).is_err() {
+    if prepare_private_root(&root).is_err() {
         return finish_export_failure(
             pool,
             &claim,
@@ -646,8 +447,10 @@ pub async fn process_claimed_motion_export(
         .await;
     }
     let started = std::time::Instant::now();
-    let (outcome, peak_rss_bytes) = process_in_root(pool, store, &claim, &root).await?;
+    let deadline = tokio::time::Instant::now() + timeout_duration();
+    let result = process_in_root(pool, store, &claim, &root, deadline).await;
     let _ = std::fs::remove_dir_all(&root);
+    let (outcome, peak_rss_bytes) = result?;
     if matches!(
         outcome,
         ExportOutcome::Succeeded | ExportOutcome::Failed | ExportOutcome::Cancelled
@@ -679,11 +482,22 @@ async fn process_in_root(
     store: &ObjectStore,
     claim: &MotionExportClaim,
     root: &Path,
+    deadline: tokio::time::Instant,
 ) -> Result<(ExportOutcome, Option<u64>), WorkerError> {
-    let loaded = match load_export_inputs(pool, store, claim).await? {
-        Ok(loaded) => loaded,
-        Err(failure) => {
+    let control = AttemptControl {
+        pool,
+        claim,
+        deadline,
+    };
+    let loaded = match load_export_inputs(pool, store, claim, &control).await? {
+        InputLoad::Loaded(loaded) => loaded,
+        InputLoad::Failure(failure) => {
             return finish_export_failure(pool, claim, failure)
+                .await
+                .map(|o| (o, None));
+        }
+        InputLoad::CancelledOrLost => {
+            return classify_lost_claim(pool, claim.tenant_id, claim.id)
                 .await
                 .map(|o| (o, None));
         }
@@ -696,7 +510,10 @@ async fn process_in_root(
                 .map(|o| (o, None));
         }
     };
-    let run = run_export_child(pool, claim, &in_dir, &out_dir).await?;
+    if let Some(outcome) = wait_phase(pool, claim, "render", &control).await? {
+        return Ok((outcome, None));
+    }
+    let run = run_export_child(&control, &in_dir, &out_dir).await?;
     match run {
         ChildRun::CancelledOrLost => classify_lost_claim(pool, claim.tenant_id, claim.id)
             .await
@@ -722,6 +539,18 @@ async fn process_in_root(
                 .map(|o| (o, None))
         }
         ChildRun::Exited { success: true, .. } => {
+            if let Some(outcome) = wait_phase(pool, claim, "verify", &control).await? {
+                return Ok((outcome, None));
+            }
+            if check_output_quota(&out_dir, MOTION_OUTPUT_QUOTA_BYTES).is_err() {
+                return finish_export_failure(
+                    pool,
+                    claim,
+                    JobFailure::new("internal", "verify_failed", false),
+                )
+                .await
+                .map(|o| (o, None));
+            }
             let (film, verified) = match verify_output_files(
                 &out_dir,
                 claim,
@@ -737,9 +566,10 @@ async fn process_in_root(
                 }
             };
             let sha = sha256_bytes_hex(&film);
-            let key = agents_prism::motion_export_object_key(
+            let key = motion_export_staging_object_key(
                 &claim.tenant_id.as_uuid().to_string(),
                 &claim.id.to_string(),
+                &claim.lease_token.to_string(),
                 &sha,
             );
             let Ok(bytes) = i64::try_from(film.len()) else {
@@ -751,14 +581,66 @@ async fn process_in_root(
                 .await
                 .map(|o| (o, None));
             };
-            if store.put(&key, &film, "video/mp4").await.is_err() {
-                return finish_export_failure(
-                    pool,
-                    claim,
-                    JobFailure::new("internal", "encode_failed", true),
-                )
-                .await
-                .map(|o| (o, None));
+            if !record_staging_key(pool, claim, &key).await? {
+                return classify_lost_claim(pool, claim.tenant_id, claim.id)
+                    .await
+                    .map(|o| (o, None));
+            }
+            match stage_gate("upload", &control).await? {
+                AttemptPoll::Live => {}
+                AttemptPoll::CancelledOrLost => {
+                    cleanup::discard_attempt_output(pool, store, claim, &key).await;
+                    return classify_lost_claim(pool, claim.tenant_id, claim.id)
+                        .await
+                        .map(|o| (o, None));
+                }
+                AttemptPoll::TimedOut => {
+                    cleanup::discard_attempt_output(pool, store, claim, &key).await;
+                    return finish_export_failure(
+                        pool,
+                        claim,
+                        JobFailure::new("timeout", "timeout", false),
+                    )
+                    .await
+                    .map(|o| (o, None));
+                }
+            }
+            match put_with_control(store, &key, &film, &control).await? {
+                UploadOutcome::Done => {}
+                UploadOutcome::Failed => {
+                    cleanup::discard_attempt_output(pool, store, claim, &key).await;
+                    return finish_export_failure(
+                        pool,
+                        claim,
+                        JobFailure::new("internal", "encode_failed", true),
+                    )
+                    .await
+                    .map(|o| (o, None));
+                }
+                UploadOutcome::CancelledOrLost => {
+                    cleanup::discard_attempt_output(pool, store, claim, &key).await;
+                    return classify_lost_claim(pool, claim.tenant_id, claim.id)
+                        .await
+                        .map(|o| (o, None));
+                }
+                UploadOutcome::TimedOut => {
+                    cleanup::discard_attempt_output(pool, store, claim, &key).await;
+                    return finish_export_failure(
+                        pool,
+                        claim,
+                        JobFailure::new("timeout", "timeout", false),
+                    )
+                    .await
+                    .map(|o| (o, None));
+                }
+            }
+            #[cfg(debug_assertions)]
+            if std::env::var("MOTION_EXPORT_TEST_EXIT_AFTER_PUT")
+                .ok()
+                .as_deref()
+                == Some("1")
+            {
+                std::process::exit(17);
             }
             let completed =
                 complete_motion_export_success(pool, claim, &key, &sha, bytes, &verified).await?;
@@ -777,10 +659,14 @@ async fn process_in_root(
                 );
                 Ok((ExportOutcome::Succeeded, verified.peak_rss_bytes))
             } else {
-                cleanup::discard_unrecorded_output(pool, store, claim.tenant_id, &key).await;
-                classify_lost_claim(pool, claim.tenant_id, claim.id)
-                    .await
-                    .map(|o| (o, None))
+                cleanup::discard_attempt_output(pool, store, claim, &key).await;
+                finish_export_failure(
+                    pool,
+                    claim,
+                    JobFailure::new("motion_invalid", "motion_invalid", false),
+                )
+                .await
+                .map(|o| (o, None))
             }
         }
     }
@@ -818,7 +704,7 @@ pub async fn sweep_motion_exports_tenant(
     Ok(report)
 }
 
-/// Sweeps all tenants in round-robin order; one tenant's failure does not stop the others.
+/// Sweeps all tenants ordered by durable service time; one tenant's failure does not stop others.
 pub async fn sweep_motion_exports(
     pool: &DbPool,
     store: &ObjectStore,
@@ -828,16 +714,19 @@ pub async fn sweep_motion_exports(
         return Ok(ExportSweepReport::default());
     }
     let _ = cleanup::sweep_motion_export_cleanup(pool, batch_limit).await?;
-    let tenants = export_tenants(pool).await?;
     let mut report = ExportSweepReport::default();
     let mut remaining = batch_limit;
     while remaining > 0 {
+        let tenants = export_tenants(pool).await?;
+        if tenants.is_empty() {
+            break;
+        }
         let mut progressed = false;
-        for tenant in &tenants {
+        for tenant in tenants {
             if remaining == 0 {
                 break;
             }
-            match process_next_motion_export(pool, store, *tenant).await {
+            match process_next_motion_export(pool, store, tenant).await {
                 Ok(Some(outcome)) => {
                     report.record(outcome);
                     remaining -= 1;

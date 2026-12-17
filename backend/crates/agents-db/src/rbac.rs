@@ -417,6 +417,20 @@ impl RbacStore {
         }))
     }
 
+    /// Convenience check for background workers that only need the final allow/deny decision.
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` on SQL or RLS failure.
+    pub async fn authorize_allowed(
+        tx: &mut TenantTx<'_>,
+        req: &AuthzRequest,
+    ) -> Result<bool, DbError> {
+        Ok(matches!(
+            Self::authorize(tx, req).await?,
+            AuthzDecision::Allow
+        ))
+    }
+
     /// Effective features (platform ∩ tenant) and distinct role permissions for one user.
     ///
     /// # Errors
