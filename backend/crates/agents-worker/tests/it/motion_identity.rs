@@ -212,6 +212,7 @@ struct ArtifactRow {
     approved_at: Option<DateTime<Utc>>,
     recovery_key: String,
     recovery_generation: i32,
+    updated_at: DateTime<Utc>,
 }
 
 struct Fx {
@@ -375,7 +376,7 @@ impl Fx {
         let row = sqlx::query_as(
             "SELECT state, attempts, poster_sha256, error_code, engine_fingerprint, build_key, \
                     font_manifest_hash, normalized_media_sha256, design_revision, approved_at, \
-                    recovery_key, recovery_generation \
+                    recovery_key, recovery_generation, updated_at \
              FROM prism_motion_artifacts \
              WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
         )
