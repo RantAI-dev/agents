@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: mirror.gcr.io/pgvector/pgvector:pg18 # Google's Docker Hub cache: anonymous Hub pulls hit 429s on shared runners
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: rantai_dev_password
@@ -28,7 +28,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports:
           - 56379:6379
         options: >-
