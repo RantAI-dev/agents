@@ -5093,6 +5093,69 @@
       }
     },
     "/v1/files": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "list_files",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (1-100)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Last attachment id from the previous page",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Optional kind filter: image, pdf, document, text or audio",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Caller-owned unexpired chat attachments, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAttachmentPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown kind or invalid pagination cursor"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
       "post": {
         "tags": [
           "workspace"
@@ -10961,6 +11024,84 @@
         ]
       }
     },
+    "/v1/prisms/{id}/exports": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "list_motion_exports",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "Only exports of this saved version",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (1-300, default 100)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Last export id from the previous page",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Caller-visible export jobs, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MotionExportPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/exports/{jobId}": {
       "get": {
         "tags": [
@@ -15222,7 +15363,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "One of `image`, `pdf`, `document`, `text`."
+            "description": "One of `image`, `pdf`, `document`, `text`, `audio`."
           },
           "mimeType": {
             "type": "string"
@@ -15235,6 +15376,28 @@
             "type": "integer",
             "format": "int32",
             "description": "Number of scanned/image PDF pages rendered for Vision models."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatAttachmentPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatAttachmentDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -20954,6 +21117,28 @@
           },
           "requestId": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionExportPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MotionExportDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false

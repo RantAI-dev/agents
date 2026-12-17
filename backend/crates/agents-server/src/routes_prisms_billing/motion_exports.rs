@@ -36,8 +36,8 @@ const EXPORT_RETRY_AFTER_MS: i64 = 1_000;
 const QUOTA_RETRY_AFTER_SECS: u64 = 30;
 
 #[derive(Debug, sqlx::FromRow)]
-struct ExportRow {
-    id: Uuid,
+pub(super) struct ExportRow {
+    pub(super) id: Uuid,
     prism_id: Uuid,
     version: i32,
     requester_user_id: Uuid,
@@ -66,7 +66,7 @@ struct ExportRow {
     completed_at: Option<DateTime<Utc>>,
 }
 
-const EXPORT_SELECT: &str = "SELECT e.id, e.prism_id, e.version, e.requester_user_id, \
+pub(super) const EXPORT_SELECT: &str = "SELECT e.id, e.prism_id, e.version, e.requester_user_id, \
     e.request_id, e.format, e.profile, e.audio_config, e.build_key, e.engine_fingerprint, \
     e.status, e.stage, e.attempts, e.completed_frames, e.total_frames, e.error_code, \
     e.error_reason, e.output_object_key, e.output_sha256, e.output_bytes, \
@@ -113,7 +113,7 @@ fn mapped_error(code: &str, reason: Option<&str>, request_id: &str) -> MotionExp
     }
 }
 
-fn row_dto(row: &ExportRow) -> MotionExportDto {
+pub(super) fn row_dto(row: &ExportRow) -> MotionExportDto {
     let error = (row.status == "failed").then(|| {
         mapped_error(
             row.error_code.as_deref().unwrap_or("internal"),
@@ -168,6 +168,7 @@ struct ResolvedAudio {
 struct ChatAudioRow {
     user_id: Uuid,
     mime_type: String,
+    kind: String,
     object_key: String,
     byte_size: i64,
     sha256: String,
@@ -182,7 +183,7 @@ async fn resolve_audio(
     file_id: Uuid,
 ) -> Result<ResolvedAudio, ApiError> {
     let chat: Option<ChatAudioRow> = sqlx::query_as(
-        "SELECT user_id, mime_type, object_key, byte_size, sha256, is_incognito, expires_at \
+        "SELECT user_id, mime_type, kind, object_key, byte_size, sha256, is_incognito, expires_at \
              FROM chat_attachments WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant)
@@ -193,6 +194,7 @@ async fn resolve_audio(
     if let Some(ChatAudioRow {
         user_id,
         mime_type: mime,
+        kind,
         object_key,
         byte_size,
         sha256,
@@ -201,7 +203,7 @@ async fn resolve_audio(
     }) = chat
     {
         let expired = expires_at.is_some_and(|at| at <= Utc::now());
-        if user_id != requester.as_uuid() || incognito || expired {
+        if user_id != requester.as_uuid() || incognito || expired || kind != "audio" {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
         if byte_size <= 0 {
@@ -233,6 +235,9 @@ async fn resolve_audio(
         return Err(ApiError::new(ErrorCode::NotFound));
     };
     if uploaded_by.is_some_and(|owner| owner != requester.as_uuid()) {
+        return Err(ApiError::new(ErrorCode::NotFound));
+    }
+    if !mime.to_ascii_lowercase().starts_with("audio/") {
         return Err(ApiError::new(ErrorCode::NotFound));
     }
     if byte_size <= 0 {
