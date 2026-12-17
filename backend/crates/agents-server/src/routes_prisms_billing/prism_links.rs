@@ -48,7 +48,8 @@ pub(super) fn resolve_public_link_base(state: &AppState, headers: &HeaderMap) ->
     responses(
         (status = 200, description = "Opaque 256-bit public link; only its hash is stored", body = PublicLinkResponse),
         (status = 400, description = "Invalid TTL"),
-        (status = 404, description = "Missing, ungranted, or cross-tenant prism")
+        (status = 404, description = "Missing, ungranted, or cross-tenant prism"),
+        (status = 409, description = "Public links are not available for Motion Prisms yet")
     )
 )]
 async fn create_public_link(
@@ -73,8 +74,8 @@ async fn create_public_link(
             Ok(value) => value,
             Err(err) => return err.into_response(&req_id),
         };
-        let prism_exists: Option<Uuid> = match sqlx::query_scalar(
-            "SELECT id FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        let prism_kind: Option<String> = match sqlx::query_scalar(
+            "SELECT kind FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
@@ -84,9 +85,9 @@ async fn create_public_link(
             Ok(value) => value,
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
-        if prism_exists.is_none() {
+        let Some(prism_kind) = prism_kind else {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
-        }
+        };
         // M6: Public internet publishing requires Admin level on the prism + audit trail.
         if authorize(
             &mut tx,
@@ -105,6 +106,12 @@ async fn create_public_link(
         .is_err()
         {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+        }
+        // Motion public delivery must be a pinned published proof, never editable scene source.
+        if prism_kind == "motion" {
+            return ApiError::new(ErrorCode::Conflict)
+                .message("Public links aren't available for Motion yet. Invite people instead.")
+                .into_response(&req_id);
         }
         // A link with no version named shows the Prism's published head.
         let version = match body.version {

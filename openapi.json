@@ -11898,6 +11898,9 @@
           },
           "404": {
             "description": "Missing, ungranted, or cross-tenant prism"
+          },
+          "409": {
+            "description": "Public links are not available for Motion Prisms yet"
           }
         },
         "security": [

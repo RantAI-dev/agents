@@ -209,6 +209,8 @@ pub(crate) async fn compile_prism_html(
                 false,
             ),
         },
+        // Motion has no generic preview: its source must only reach a pinned published proof.
+        "motion" => return Err(ApiError::new(ErrorCode::NotFound)),
         _ => (
             wrap_html_preview_with_palette(
                 &format!(
