@@ -905,3 +905,6 @@ async fn legacy_exhausted_row_waits_for_baseline_then_rearms_with_peer() -> Resu
     assert_eq!(ready.engine_fingerprint, RETIRED_ENGINE);
     Ok(())
 }
+
+#[path = "motion_identity_fairness.rs"]
+mod fairness;
