@@ -106,6 +106,7 @@ pub fn parse_switch(raw: &str, tenant_id: Uuid) -> bool {
     if trimmed.eq_ignore_ascii_case("off") {
         return false;
     }
+    // A tenant list is an explicit allowlist: malformed lists and unlisted tenants deny.
     let mut matched = false;
     for token in trimmed.split(',') {
         let token = token.trim();
@@ -143,6 +144,15 @@ mod tests {
         assert!(!parse_switch("not-a-list", tenant));
         assert!(!parse_switch(&format!("{tenant},not-a-uuid"), tenant));
         assert!(!parse_switch(&format!("{tenant},,"), tenant));
+    }
+
+    #[test]
+    fn tenant_list_explicitly_denies_unlisted_tenants() {
+        let listed = Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555);
+        let unlisted = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6666);
+        assert!(parse_switch(&listed.to_string(), listed));
+        assert!(!parse_switch(&listed.to_string(), unlisted));
+        assert!(!parse_switch(&format!("{listed},not-a-tenant"), unlisted));
     }
 
     #[test]

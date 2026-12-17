@@ -5,13 +5,14 @@
 
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
+use agents_storage::ObjectStore;
 use serde_json::json;
 use uuid::Uuid;
 
 use super::due::storyboard_tenants;
 use super::model_call::ProposalLlmConfig;
 use super::proposal_generate::{PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS};
-use super::storyboard_generate::{StoryboardRunOutcome, recover_motion_storyboard};
+use super::storyboard_generate::{StoryboardRunOutcome, recover_motion_storyboard_with_store};
 use crate::WorkerError;
 
 const RECOVERY_ERROR_CODE: &str = "unavailable";
@@ -40,10 +41,26 @@ pub async fn sweep_motion_storyboards(
     llm: &ProposalLlmConfig,
     batch_limit: usize,
 ) -> Result<StoryboardSweepReport, WorkerError> {
+    let store = ObjectStore::from_env().unwrap_or_default();
+    sweep_motion_storyboards_with_store(pool, &store, llm, batch_limit).await
+}
+
+/// Sweeps storyboard builds using the caller's object store.
+///
+/// # Errors
+/// Returns a database error when the tenant list cannot be read.
+pub async fn sweep_motion_storyboards_with_store(
+    pool: &DbPool,
+    store: &ObjectStore,
+    llm: &ProposalLlmConfig,
+    batch_limit: usize,
+) -> Result<StoryboardSweepReport, WorkerError> {
     let tenants = storyboard_tenants(pool).await?;
     let mut total = StoryboardSweepReport::default();
     for tenant in tenants {
-        match sweep_motion_storyboards_tenant(pool, llm, tenant, batch_limit).await {
+        match sweep_motion_storyboards_tenant_with_store(pool, store, llm, tenant, batch_limit)
+            .await
+        {
             Ok(report) => {
                 total.recovered += report.recovered;
                 total.failed += report.failed;
@@ -61,12 +78,27 @@ pub async fn sweep_motion_storyboards(
     Ok(total)
 }
 
-/// One bounded tick for one tenant.
+/// One bounded tick for one tenant using the default development store.
 ///
 /// # Errors
 /// Returns a database error when candidate selection or a write fails.
 pub async fn sweep_motion_storyboards_tenant(
     pool: &DbPool,
+    llm: &ProposalLlmConfig,
+    tenant: TenantId,
+    batch_limit: usize,
+) -> Result<StoryboardSweepReport, WorkerError> {
+    let store = ObjectStore::from_env().unwrap_or_default();
+    sweep_motion_storyboards_tenant_with_store(pool, &store, llm, tenant, batch_limit).await
+}
+
+/// One bounded tick for one tenant with an explicit store.
+///
+/// # Errors
+/// Returns a database error when candidate selection or a write fails.
+pub async fn sweep_motion_storyboards_tenant_with_store(
+    pool: &DbPool,
+    store: &ObjectStore,
     llm: &ProposalLlmConfig,
     tenant: TenantId,
     batch_limit: usize,
@@ -84,7 +116,16 @@ pub async fn sweep_motion_storyboards_tenant(
             }
             continue;
         }
-        match recover_motion_storyboard(pool, llm, tenant, user, candidate.storyboard_id).await {
+        match recover_motion_storyboard_with_store(
+            store,
+            pool,
+            llm,
+            tenant,
+            user,
+            candidate.storyboard_id,
+        )
+        .await
+        {
             Ok(StoryboardRunOutcome::Ready { .. }) => report.recovered += 1,
             Ok(StoryboardRunOutcome::Failed) => report.failed += 1,
             Ok(StoryboardRunOutcome::Skipped | StoryboardRunOutcome::Superseded) => {

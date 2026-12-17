@@ -583,9 +583,198 @@ impl Fx {
         assert_eq!(status, StatusCode::ACCEPTED, "{created}");
         let proposal_id: Uuid =
             serde_json::from_value(created.get("id").cloned().unwrap_or(Value::Null))?;
-        self.wait_proposal(prism_id, proposal_id).await
+        self.wait_ready_proposal(prism_id, proposal_id).await
     }
 
+    pub(crate) async fn wait_ready_proposal(
+        &self,
+        prism_id: Uuid,
+        proposal_id: Uuid,
+    ) -> TestResult<Value> {
+        let mut last = Value::Null;
+        for _ in 0..300 {
+            let (status, value) = self
+                .call(
+                    Method::GET,
+                    &format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}"),
+                    Some(&self.tok_owner),
+                    None,
+                    None,
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            let state = value
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if state == "validating"
+                && let (Some(digest), Some(candidate_body)) = (
+                    value.get("candidateDigest").and_then(Value::as_str),
+                    value.get("candidateBody").and_then(Value::as_str),
+                )
+            {
+                self.seed_proposal_proof(prism_id, proposal_id, digest, candidate_body)
+                    .await?;
+                let (status, promoted) = self
+                    .call(
+                        Method::GET,
+                        &format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}"),
+                        Some(&self.tok_owner),
+                        None,
+                        None,
+                    )
+                    .await?;
+                assert_eq!(status, StatusCode::OK, "{promoted}");
+                return Ok(promoted);
+            }
+            if !matches!(state, "queued" | "generating" | "validating") {
+                return Ok(value);
+            }
+            last = value;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Err(format!("proposal never settled: {last}").into())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test seed mirrors the proposal claim columns under test"
+    )]
+    pub(crate) async fn seed_proposal_from_thread(
+        &self,
+        prism_id: Uuid,
+        root: &PrismCommentDto,
+        state: &str,
+        attempts: i32,
+        claimed_at: Option<chrono::DateTime<chrono::Utc>>,
+        updated_at: chrono::DateTime<chrono::Utc>,
+    ) -> TestResult<Uuid> {
+        let proposal_id = Uuid::now_v7();
+        let placement = root
+            .placements
+            .iter()
+            .find(|placement| placement.version == root.version)
+            .or_else(|| root.placements.first())
+            .ok_or("missing placement")?;
+        let mut tx = self
+            .pool
+            .begin_tenant(self.tenant_a, Some(self.owner))
+            .await?;
+        let replies: Vec<String> = sqlx::query_scalar(
+            "SELECT body FROM prism_comments \
+             WHERE tenant_id = $1 AND prism_id = $2 AND parent_id = $3 \
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(self.tenant_a.as_uuid())
+        .bind(prism_id)
+        .bind(root.id)
+        .fetch_all(tx.conn())
+        .await?;
+        let selected = json!([{
+            "rootId": root.id,
+            "threadRevision": root.revision,
+            "placementRevision": placement.placement_revision,
+            "mappingState": placement.mapping_state,
+            "anchor": placement.anchor,
+            "note": root.body,
+            "replies": replies
+        }]);
+        sqlx::query(
+            "INSERT INTO prism_motion_proposals \
+               (id, tenant_id, prism_id, base_version, owner_user_id, state, scope, \
+                allow_duration_change, allow_asset_replacement, allow_reparenting, \
+                selected_threads_json, context_json, model, attempts, claimed_at, \
+                expires_at, created_at, updated_at) \
+             VALUES ($1, $2, $3, 1, $4, $5, 'target_in_scene', false, false, false, \
+                     $6, '{}'::jsonb, 'stub-model', $7, $8, \
+                     now() + INTERVAL '24 hours', $9, $9)",
+        )
+        .bind(proposal_id)
+        .bind(self.tenant_a.as_uuid())
+        .bind(prism_id)
+        .bind(self.owner.as_uuid())
+        .bind(state)
+        .bind(&selected)
+        .bind(attempts)
+        .bind(claimed_at)
+        .bind(updated_at)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_proposal_roots \
+               (tenant_id, prism_id, proposal_id, root_id, base_version, \
+                thread_revision, placement_revision) \
+             VALUES ($1, $2, $3, $4, 1, $5, $6)",
+        )
+        .bind(self.tenant_a.as_uuid())
+        .bind(prism_id)
+        .bind(proposal_id)
+        .bind(root.id)
+        .bind(root.revision)
+        .bind(placement.placement_revision)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(proposal_id)
+    }
+
+    pub(crate) async fn seed_proposal_proof(
+        &self,
+        prism_id: Uuid,
+        proposal_id: Uuid,
+        digest: &str,
+        candidate_body: &str,
+    ) -> TestResult<()> {
+        let scene = agents_prism::validate_scene(
+            candidate_body.as_bytes(),
+            agents_prism::ValidateOptions { max_schema: 2 },
+        )?;
+        let mut tx = self
+            .pool
+            .begin_tenant(self.tenant_a, Some(self.owner))
+            .await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_proposal_artifacts \
+               (tenant_id, prism_id, proposal_id, state, source_sha256, engine_fingerprint, \
+                attempts, updated_at) \
+             VALUES ($1, $2, $3, 'ready', $4, $5, 1, now()) \
+             ON CONFLICT (tenant_id, prism_id, proposal_id) DO UPDATE SET \
+               state = 'ready', source_sha256 = EXCLUDED.source_sha256, \
+               engine_fingerprint = EXCLUDED.engine_fingerprint, error_code = NULL, \
+               claimed_at = NULL, updated_at = now()",
+        )
+        .bind(self.tenant_a.as_uuid())
+        .bind(prism_id)
+        .bind(proposal_id)
+        .bind(digest)
+        .bind(agents_motion::ENGINE_FINGERPRINT)
+        .execute(tx.conn())
+        .await?;
+        for asset in &scene.assets {
+            sqlx::query(
+                "INSERT INTO prism_motion_proposal_stills \
+                   (tenant_id, prism_id, proposal_id, asset_id, source_sha256, sha256, width, \
+                    height, byte_size, updated_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, now()) \
+                 ON CONFLICT (tenant_id, prism_id, proposal_id, asset_id) DO UPDATE SET \
+                   source_sha256 = EXCLUDED.source_sha256, updated_at = now()",
+            )
+            .bind(self.tenant_a.as_uuid())
+            .bind(prism_id)
+            .bind(proposal_id)
+            .bind(&asset.id)
+            .bind(&asset.hash)
+            .bind(format!("{:064x}", 0x55u64))
+            .bind(i64::from(asset.width))
+            .bind(i64::from(asset.height))
+            .execute(tx.conn())
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[allow(dead_code, reason = "shared test helper for proposal tests")]
     pub(crate) async fn wait_proposal(
         &self,
         prism_id: Uuid,
@@ -672,6 +861,7 @@ impl Fx {
         Ok(())
     }
 
+    #[allow(dead_code, reason = "shared test helper for proposal tests")]
     pub(crate) async fn seed_attachment(&self, id: Uuid, sha256: &str) -> TestResult<()> {
         let mut tx = self
             .pool
@@ -692,6 +882,56 @@ impl Fx {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    pub(crate) async fn seed_attachment_bytes(
+        &self,
+        id: Uuid,
+        filename: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> TestResult<String> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bytes);
+        let mut sha256 = String::with_capacity(64);
+        for byte in digest {
+            let _ = std::fmt::Write::write_fmt(&mut sha256, format_args!("{byte:02x}"));
+        }
+        let kind = if mime.starts_with("image/") {
+            "image"
+        } else if mime.starts_with("audio/") {
+            "audio"
+        } else {
+            "document"
+        };
+        let object_key = format!("tenants/{}/files/{id}/upload", self.tenant_a.as_uuid());
+        agents_storage::ObjectStore::default()
+            .put(&object_key, bytes, mime)
+            .await
+            .map_err(|_| "store attachment bytes")?;
+        let mut tx = self
+            .pool
+            .begin_tenant(self.tenant_a, Some(self.owner))
+            .await?;
+        let sql = format!(
+            "INSERT INTO chat_attachments \
+               (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
+                object_key, extracted_text, page_count, visual_page_keys, is_incognito) \
+             VALUES ($1, $2, $3, $4, $5, '{kind}', $6, $7, $8, '', 1, '[]', false)"
+        );
+        sqlx::query(&sql)
+            .bind(id)
+            .bind(self.tenant_a.as_uuid())
+            .bind(self.owner.as_uuid())
+            .bind(filename)
+            .bind(mime)
+            .bind(i64::try_from(bytes.len()).unwrap_or(0))
+            .bind(&sha256)
+            .bind(&object_key)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+        Ok(sha256)
     }
 
     pub(crate) async fn invite_token(&self, prism_id: Uuid, email: &str) -> TestResult<String> {

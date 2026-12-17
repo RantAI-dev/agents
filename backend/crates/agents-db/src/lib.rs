@@ -137,6 +137,35 @@ impl DbPool {
         })
     }
 
+    /// Opens one tenant transaction at `REPEATABLE READ` so authorization, revisions and pinned
+    /// context are read from a single consistent snapshot.
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` if the transaction or tenant configuration cannot start.
+    pub async fn begin_tenant_snapshot(
+        &self,
+        tenant_id: TenantId,
+        user_id: Option<UserId>,
+    ) -> Result<TenantTx<'_>, DbError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?;
+        let user_str = user_id.map(|u| u.to_string()).unwrap_or_default();
+        sqlx::query(
+            "SELECT set_config('app.tenant_id', $1, true), set_config('app.user_id', $2, true)",
+        )
+        .bind(tenant_id.to_string())
+        .bind(user_str)
+        .execute(&mut *tx)
+        .await?;
+        Ok(TenantTx {
+            tenant_id,
+            user_id,
+            tx,
+        })
+    }
+
     /// Pre-tenant session lookup via narrow `SECURITY DEFINER` function (never direct table SELECT).
     ///
     /// # Errors

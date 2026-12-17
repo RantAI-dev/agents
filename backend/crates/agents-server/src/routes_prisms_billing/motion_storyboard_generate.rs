@@ -2,7 +2,8 @@
 
 use agents_auth::sessions::ActorRef;
 use agents_worker::motion::{
-    ProposalLlmConfig, StoryboardClaim, StoryboardRunOutcome, generate_motion_storyboard_claimed,
+    ProposalLlmConfig, StoryboardClaim, StoryboardRunOutcome,
+    generate_motion_storyboard_claimed_with_store,
 };
 use uuid::Uuid;
 
@@ -27,8 +28,10 @@ pub(crate) fn spawn_draft(
         api_key: state.llm_api_key.clone(),
         deadlines: state.llm_deadlines,
     };
+    let storage = state.storage.clone();
     tokio::spawn(async move {
-        match generate_motion_storyboard_claimed(
+        match generate_motion_storyboard_claimed_with_store(
+            &storage,
             &pool,
             &config,
             actor.tenant_id,

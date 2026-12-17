@@ -17,6 +17,15 @@ use uuid::Uuid;
 
 use super::render::{RenderFailure, render_prepare};
 
+type LockedProposal = (
+    String,
+    i32,
+    Option<String>,
+    Option<String>,
+    bool,
+    Option<i32>,
+);
+
 /// A `rendering` claim older than this is abandoned and may be reclaimed by the sweep.
 pub const ARTIFACT_CLAIM_LEASE_SECS: i64 = 600;
 /// A `failed` artifact is attempted at most this many times before it waits for a new input.
@@ -54,7 +63,7 @@ pub(crate) fn normalize_declared_hash(raw: &str) -> Option<String> {
         .then(|| body.to_ascii_lowercase())
 }
 
-fn poster_dimensions(width: i64, height: i64) -> Option<(u32, u32)> {
+pub(crate) fn poster_dimensions(width: i64, height: i64) -> Option<(u32, u32)> {
     match (width, height) {
         (1920, 1080) => Some((1280, 720)),
         (1080, 1920) => Some((720, 1280)),
@@ -208,7 +217,8 @@ async fn claim_artifact_render(
            OR (prism_motion_artifacts.state = 'failed' \
                AND prism_motion_artifacts.attempts < $7 \
                AND prism_motion_artifacts.updated_at < now() - make_interval(secs => $8)) \
-           OR (prism_motion_artifacts.state IN ('ready', 'unavailable') \
+           OR prism_motion_artifacts.state = 'unavailable' \
+           OR (prism_motion_artifacts.state = 'ready' \
                AND (prism_motion_artifacts.source_sha256 <> EXCLUDED.source_sha256 \
                     OR prism_motion_artifacts.engine_fingerprint <> EXCLUDED.engine_fingerprint)) \
          ) \
@@ -510,14 +520,15 @@ async fn claim_proposal_artifact_render(
     tenant: TenantId,
     prism_id: Uuid,
     proposal_id: Uuid,
-) -> Result<Option<(RenderClaim, String)>, &'static str> {
+) -> Result<Option<(RenderClaim, String, String)>, &'static str> {
     let tenant_uuid = tenant.as_uuid();
     let mut tx = pool
         .begin_tenant(tenant, None)
         .await
         .map_err(|_| "internal")?;
-    let proposal: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT state, candidate_body, candidate_digest FROM prism_motion_proposals \
+    let proposal: Option<(String, Option<String>, Option<String>, bool)> = sqlx::query_as(
+        "SELECT state, candidate_body, candidate_digest, expires_at > now() \
+         FROM prism_motion_proposals \
          WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 FOR SHARE",
     )
     .bind(tenant_uuid)
@@ -526,7 +537,7 @@ async fn claim_proposal_artifact_render(
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| "internal")?;
-    let Some((state, candidate_body, candidate_digest)) = proposal else {
+    let Some((state, candidate_body, candidate_digest, unexpired)) = proposal else {
         tx.commit().await.map_err(|_| "internal")?;
         return Ok(None);
     };
@@ -534,7 +545,9 @@ async fn claim_proposal_artifact_render(
         tx.commit().await.map_err(|_| "internal")?;
         return Ok(None);
     };
-    if !matches!(state.as_str(), "ready" | "accepted") {
+    if !matches!(state.as_str(), "validating" | "ready" | "accepted")
+        || (state == "validating" && !unexpired)
+    {
         tx.commit().await.map_err(|_| "internal")?;
         return Ok(None);
     }
@@ -560,7 +573,8 @@ async fn claim_proposal_artifact_render(
            OR (prism_motion_proposal_artifacts.state = 'failed' \
                AND prism_motion_proposal_artifacts.attempts < $7 \
                AND prism_motion_proposal_artifacts.updated_at < now() - make_interval(secs => $8)) \
-           OR (prism_motion_proposal_artifacts.state IN ('ready', 'unavailable') \
+           OR prism_motion_proposal_artifacts.state = 'unavailable' \
+           OR (prism_motion_proposal_artifacts.state = 'ready' \
                AND (prism_motion_proposal_artifacts.source_sha256 <> EXCLUDED.source_sha256 \
                     OR prism_motion_proposal_artifacts.engine_fingerprint <> EXCLUDED.engine_fingerprint)) \
          ) \
@@ -585,6 +599,7 @@ async fn claim_proposal_artifact_render(
                 claimed_at,
             },
             body,
+            digest,
         )
     }))
 }
@@ -597,15 +612,12 @@ async fn mark_proposal_failure(
     claim: RenderClaim,
     code: &str,
 ) {
-    let state_name = if code == "sandbox_unavailable" {
-        "unavailable"
-    } else {
-        "failed"
-    };
+    let retryable = matches!(code, "sandbox_unavailable" | "timeout");
+    let state_name = if retryable { "unavailable" } else { "failed" };
     let Ok(mut tx) = pool.begin_tenant(tenant, None).await else {
         return;
     };
-    let _ = sqlx::query(
+    let updated = sqlx::query(
         "UPDATE prism_motion_proposal_artifacts \
          SET state = $4, error_code = $5, updated_at = now() \
          WHERE tenant_id = $1 AND prism_id = $2 AND proposal_id = $3 \
@@ -619,7 +631,26 @@ async fn mark_proposal_failure(
     .bind(claim.attempts)
     .bind(claim.claimed_at)
     .execute(tx.conn())
-    .await;
+    .await
+    .map(|result| result.rows_affected())
+    .unwrap_or(0);
+    if updated == 1 && !retryable {
+        let _ = sqlx::query(
+            "UPDATE prism_motion_proposals \
+             SET state = 'failed', error_code = $4, diagnostics_json = $5, \
+                 operations_json = '[]'::jsonb, outcomes_json = '[]'::jsonb, \
+                 candidate_digest = NULL, candidate_body = NULL, duration_delta_frames = 0, \
+                 affected_scope_json = '{}'::jsonb, updated_at = now() \
+             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 AND state = 'validating'",
+        )
+        .bind(tenant.as_uuid())
+        .bind(prism_id)
+        .bind(proposal_id)
+        .bind(code)
+        .bind(serde_json::json!(["The preview could not be verified."]))
+        .execute(tx.conn())
+        .await;
+    }
     let _ = tx.commit().await;
 }
 
@@ -632,7 +663,10 @@ pub async fn render_motion_proposal_artifacts(
     prism_id: Uuid,
     proposal_id: Uuid,
 ) -> Result<RenderOutcome, &'static str> {
-    let Some((claim, body)) =
+    if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).proposals {
+        return Ok(RenderOutcome::Skipped);
+    }
+    let Some((claim, body, digest)) =
         claim_proposal_artifact_render(pool, tenant, prism_id, proposal_id).await?
     else {
         return Ok(RenderOutcome::Skipped);
@@ -724,6 +758,29 @@ pub async fn render_motion_proposal_artifacts(
         .begin_tenant(tenant, None)
         .await
         .map_err(|_| "internal")?;
+    // Proposal then artifact; the expected head is read without a row lock so recovery on the
+    // maintenance role does not need UPDATE rights on shared Prism rows.
+    let prism_locked: Option<(String, i32)> = sqlx::query_as(
+        "SELECT kind, latest_version FROM prisms \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+    )
+    .bind(tenant_uuid)
+    .bind(prism_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| "internal")?;
+    let proposal_locked: Option<LockedProposal> = sqlx::query_as(
+        "SELECT state, base_version, candidate_digest, candidate_body, expires_at > now(), \
+                    accepted_version \
+             FROM prism_motion_proposals \
+             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 FOR UPDATE",
+    )
+    .bind(tenant_uuid)
+    .bind(prism_id)
+    .bind(proposal_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| "internal")?;
     let locked: Option<(String, i32, DateTime<Utc>)> = sqlx::query_as(
         "SELECT state, attempts, claimed_at FROM prism_motion_proposal_artifacts \
          WHERE tenant_id = $1 AND prism_id = $2 AND proposal_id = $3 FOR UPDATE",
@@ -737,7 +794,14 @@ pub async fn render_motion_proposal_artifacts(
     let owns_claim = locked.is_some_and(|(state, attempts, claimed_at)| {
         state == "rendering" && attempts == claim.attempts && claimed_at == claim.claimed_at
     });
-    if !owns_claim {
+    let proposal_current = proposal_locked.as_ref().is_some_and(
+        |(state, _, candidate_digest, candidate_body, _, _)| {
+            matches!(state.as_str(), "validating" | "ready" | "accepted")
+                && candidate_digest.as_deref() == Some(digest.as_str())
+                && candidate_body.as_deref() == Some(body.as_str())
+        },
+    );
+    if !owns_claim || !proposal_current {
         tx.rollback().await.map_err(|_| "internal")?;
         return Ok(RenderOutcome::Superseded);
     }
@@ -793,6 +857,29 @@ pub async fn render_motion_proposal_artifacts(
     if updated == 0 {
         tx.rollback().await.map_err(|_| "internal")?;
         return Ok(RenderOutcome::Superseded);
+    }
+    if let Some((state, base_version, _, _, unexpired, accepted_version)) = proposal_locked
+        && state == "validating"
+        && unexpired
+        && accepted_version.is_none()
+        && prism_locked
+            .as_ref()
+            .is_some_and(|(kind, latest)| kind == "motion" && *latest == base_version)
+    {
+        let _ = sqlx::query(
+            "UPDATE prism_motion_proposals \
+             SET state = 'ready', updated_at = now() \
+             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 AND state = 'validating' \
+               AND candidate_digest = $4 AND candidate_body = $5 \
+               AND expires_at > now() AND accepted_version IS NULL",
+        )
+        .bind(tenant_uuid)
+        .bind(prism_id)
+        .bind(proposal_id)
+        .bind(&digest)
+        .bind(&body)
+        .execute(tx.conn())
+        .await;
     }
     tx.commit().await.map_err(|_| "internal")?;
     Ok(RenderOutcome::Rendered)

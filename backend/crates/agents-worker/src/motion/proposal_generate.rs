@@ -15,11 +15,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model_call::{CallTurn, JsonCallReply, ProposalLlmConfig, call_json_conversation};
-use super::motion_max_schema;
+use super::proposal_dispatch::{RebuildError, rebuild_dispatch_context};
 use super::proposal_reply::{
     ModelOutcome, ReplyValidation, ReplyValidationContext, validate_reply,
 };
-use super::proposal_scope::{StoredSelectedThread, build_scope_plan};
 use super::proposal_validate::{CandidateError, PreparedCandidate, ProposalFlags};
 use crate::usage::UsagePurpose;
 
@@ -109,8 +108,10 @@ pub struct ProposalClaim {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalRunOutcome {
     Skipped,
+    Validating,
     Ready,
     NeedsInput,
+    Stale,
     Failed,
     Superseded,
 }
@@ -122,8 +123,7 @@ struct WorkRow {
     allow_duration_change: bool,
     allow_asset_replacement: bool,
     allow_reparenting: bool,
-    context_json: Value,
-    selected_threads_json: Value,
+    instruction: Option<String>,
     model: Option<String>,
 }
 
@@ -193,7 +193,7 @@ async fn claim_proposal(
     };
     let work: Option<WorkRow> = sqlx::query_as(
         "SELECT base_version, scope, allow_duration_change, allow_asset_replacement, \
-                allow_reparenting, context_json, selected_threads_json, model \
+                allow_reparenting, instruction, model \
          FROM prism_motion_proposals \
          WHERE tenant_id = $1 AND prism_id = $2 AND id = $3",
     )
@@ -360,9 +360,62 @@ async fn mark_failed(
 
 #[allow(
     clippy::too_many_arguments,
+    reason = "fenced write needs the proposal identity, claim fence and safe diagnostic"
+)]
+async fn mark_stale(
+    pool: &DbPool,
+    tenant: TenantId,
+    user: UserId,
+    prism_id: Uuid,
+    proposal_id: Uuid,
+    claim: ProposalClaim,
+    diagnostic: &str,
+) {
+    let Ok(mut tx) = pool.begin_tenant(tenant, Some(user)).await else {
+        return;
+    };
+    let updated = sqlx::query(
+        "UPDATE prism_motion_proposals \
+         SET state = 'stale', error_code = 'conflict', diagnostics_json = $6, \
+             operations_json = '[]'::jsonb, outcomes_json = '[]'::jsonb, \
+             candidate_digest = NULL, candidate_body = NULL, duration_delta_frames = 0, \
+             updated_at = now() \
+         WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
+           AND state IN ('generating', 'validating') \
+           AND attempts = $4 AND claimed_at = $5",
+    )
+    .bind(tenant.as_uuid())
+    .bind(prism_id)
+    .bind(proposal_id)
+    .bind(claim.attempts)
+    .bind(claim.claimed_at)
+    .bind(json!([diagnostic]))
+    .execute(tx.conn())
+    .await;
+    let Ok(updated) = updated else {
+        return;
+    };
+    if updated.rows_affected() == 0 {
+        let _ = tx.rollback().await;
+        return;
+    }
+    let _ = sqlx::query(
+        "UPDATE prism_motion_proposal_roots SET outcome = NULL, updated_at = now() \
+         WHERE tenant_id = $1 AND prism_id = $2 AND proposal_id = $3",
+    )
+    .bind(tenant.as_uuid())
+    .bind(prism_id)
+    .bind(proposal_id)
+    .execute(tx.conn())
+    .await;
+    let _ = tx.commit().await;
+}
+
+#[allow(
+    clippy::too_many_arguments,
     reason = "fenced write needs the proposal identity, claim fence and outcome payload"
 )]
-async fn finish_ready(
+async fn finish_validating(
     pool: &DbPool,
     tenant: TenantId,
     user: UserId,
@@ -388,7 +441,7 @@ async fn finish_ready(
         .collect();
     let updated = sqlx::query(
         "UPDATE prism_motion_proposals \
-         SET state = 'ready', operations_json = $6, outcomes_json = $7, \
+         SET state = 'validating', operations_json = $6, outcomes_json = $7, \
              candidate_digest = $8, candidate_body = $9, duration_delta_frames = $10, \
              affected_scope_json = $11, diagnostics_json = '[]'::jsonb, error_code = NULL, \
              updated_at = now() \
@@ -537,84 +590,51 @@ async fn generate_claimed(
     claim: ProposalClaim,
     work: &WorkRow,
 ) -> GenResult<ProposalRunOutcome> {
-    let tenant_uuid = tenant.as_uuid();
-    let version: Option<(String, String)> = {
-        let mut tx = pool
-            .begin_tenant(tenant, Some(user))
-            .await
-            .map_err(|_| "internal")?;
-        let version: Option<(String, String)> = sqlx::query_as(
-            "SELECT body_content, content_sha256 FROM prism_versions \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
-        )
-        .bind(tenant_uuid)
-        .bind(prism_id)
-        .bind(work.base_version)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| "internal")?;
-        tx.commit().await.map_err(|_| "internal")?;
-        version
-    };
-    let Some((base_body, source_sha256)) = version else {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "not_found",
-            "The base version is no longer available.",
-        )
-        .await);
-    };
-    let selected: Vec<StoredSelectedThread> =
-        serde_json::from_value(work.selected_threads_json.clone()).map_err(|_| "internal")?;
-    let base_scene = agents_prism::validate_scene(
-        base_body.as_bytes(),
-        agents_prism::ValidateOptions {
-            max_schema: motion_max_schema(),
-        },
-    )
-    .map_err(|_| "internal")?;
-    let plan = build_scope_plan(&base_scene, &selected, &work.scope).map_err(|_| "internal")?;
-    let mut context_value = work.context_json.clone();
-    if let Some(map) = context_value.as_object_mut() {
-        map.insert(
-            "operationSchema".to_owned(),
-            agents_motion::operation_schema().clone(),
-        );
-        map.insert("workedExample".to_owned(), agents_motion::worked_example());
-    }
-    let context_text = serde_json::to_string(&context_value).map_err(|_| "internal")?;
-    let user_prompt = format!(
-        "Plan scoped Motion edits from the selected review threads.\n\n<proposal_context>\n{context_text}\n</proposal_context>"
-    );
-    let model = work.model.clone().unwrap_or_default();
     let flags = ProposalFlags {
         allow_duration_change: work.allow_duration_change,
         allow_asset_replacement: work.allow_asset_replacement,
         allow_reparenting: work.allow_reparenting,
     };
-    let context = ReplyValidationContext {
-        selected: &selected,
-        base_scene: &base_scene,
-        plan: &plan,
-        flags,
-        pool,
-        tenant,
-        user,
-        prism_id,
-        base_version: work.base_version,
-        source_sha256: &source_sha256,
-    };
-    let mut turns = vec![
-        CallTurn::system(GENERATION_SYSTEM_PROMPT),
-        CallTurn::user(user_prompt),
-    ];
+    let mut history: Vec<CallTurn> = Vec::new();
     let mut repair_passes: u8 = 0;
     loop {
+        // Rebuild the pinned context from one snapshot before every dispatch, including repairs.
+        let dispatch = match rebuild_dispatch_context(
+            pool,
+            tenant,
+            user,
+            prism_id,
+            proposal_id,
+            work.base_version,
+            &work.scope,
+            flags,
+            work.instruction.as_deref(),
+            claim.attempts,
+            claim.claimed_at,
+        )
+        .await
+        {
+            Ok(dispatch) => dispatch,
+            Err(RebuildError::Stale(diagnostic)) => {
+                mark_stale(pool, tenant, user, prism_id, proposal_id, claim, diagnostic).await;
+                return Ok(ProposalRunOutcome::Stale);
+            }
+            Err(RebuildError::Internal) => return Err("internal"),
+        };
+        let user_prompt = format!(
+            "Plan scoped Motion edits from the selected review threads.\n\n<proposal_context>\n{}\n</proposal_context>",
+            dispatch.context_text
+        );
+        let mut turns = vec![
+            CallTurn::system(GENERATION_SYSTEM_PROMPT),
+            CallTurn::user(user_prompt),
+        ];
+        turns.extend(history.iter().cloned());
+        let model = if dispatch.model.trim().is_empty() {
+            work.model.clone().unwrap_or_default()
+        } else {
+            dispatch.model.clone()
+        };
         let reply = match call_json_conversation(
             pool,
             llm,
@@ -641,6 +661,18 @@ async fn generate_claimed(
                 .await);
             }
         };
+        let context = ReplyValidationContext {
+            selected: &dispatch.selected,
+            base_scene: &dispatch.base_scene,
+            plan: &dispatch.plan,
+            flags: dispatch.flags,
+            pool,
+            tenant,
+            user,
+            prism_id,
+            base_version: work.base_version,
+            source_sha256: &dispatch.source_sha256,
+        };
         let (reply_text, validation) = match reply {
             JsonCallReply::Parsed { value, text } => {
                 let validation = validate_reply(value, &context).await;
@@ -659,7 +691,39 @@ async fn generate_claimed(
                 candidate,
                 outcomes,
             }) => {
-                let finished = finish_ready(
+                if let Err(error) = rebuild_dispatch_context(
+                    pool,
+                    tenant,
+                    user,
+                    prism_id,
+                    proposal_id,
+                    work.base_version,
+                    &work.scope,
+                    flags,
+                    work.instruction.as_deref(),
+                    claim.attempts,
+                    claim.claimed_at,
+                )
+                .await
+                {
+                    match error {
+                        RebuildError::Stale(diagnostic) => {
+                            mark_stale(
+                                pool,
+                                tenant,
+                                user,
+                                prism_id,
+                                proposal_id,
+                                claim,
+                                diagnostic,
+                            )
+                            .await;
+                            return Ok(ProposalRunOutcome::Stale);
+                        }
+                        RebuildError::Internal => return Err("internal"),
+                    }
+                }
+                let finished = finish_validating(
                     pool,
                     tenant,
                     user,
@@ -671,12 +735,44 @@ async fn generate_claimed(
                 )
                 .await?;
                 return Ok(if finished {
-                    ProposalRunOutcome::Ready
+                    ProposalRunOutcome::Validating
                 } else {
                     ProposalRunOutcome::Superseded
                 });
             }
             Ok(ReplyValidation::NeedsInput { outcomes }) => {
+                if let Err(error) = rebuild_dispatch_context(
+                    pool,
+                    tenant,
+                    user,
+                    prism_id,
+                    proposal_id,
+                    work.base_version,
+                    &work.scope,
+                    flags,
+                    work.instruction.as_deref(),
+                    claim.attempts,
+                    claim.claimed_at,
+                )
+                .await
+                {
+                    match error {
+                        RebuildError::Stale(diagnostic) => {
+                            mark_stale(
+                                pool,
+                                tenant,
+                                user,
+                                prism_id,
+                                proposal_id,
+                                claim,
+                                diagnostic,
+                            )
+                            .await;
+                            return Ok(ProposalRunOutcome::Stale);
+                        }
+                        RebuildError::Internal => return Err("internal"),
+                    }
+                }
                 let finished =
                     finish_needs_input(pool, tenant, user, prism_id, proposal_id, claim, &outcomes)
                         .await?;
@@ -688,8 +784,8 @@ async fn generate_claimed(
             }
             Err(error) if error.error_code != "internal" && repair_passes < MAX_REPAIR_PASSES => {
                 repair_passes += 1;
-                turns.push(CallTurn::assistant(reply_text));
-                turns.push(CallTurn::user(repair_prompt(&error.diagnostics)));
+                history.push(CallTurn::assistant(reply_text));
+                history.push(CallTurn::user(repair_prompt(&error.diagnostics)));
             }
             Err(error) => {
                 mark_failed(

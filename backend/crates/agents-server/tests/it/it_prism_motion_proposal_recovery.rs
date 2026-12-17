@@ -31,6 +31,7 @@ struct SeededProposal {
     error_code: Option<String>,
     diagnostics_json: Value,
     candidate_digest: Option<String>,
+    candidate_body: Option<String>,
 }
 
 async fn seed_proposal(
@@ -115,7 +116,8 @@ async fn read_proposal(
     proposal_id: Uuid,
 ) -> Result<SeededProposal, Box<dyn Error>> {
     let row = sqlx::query_as(
-        "SELECT state, attempts, claimed_at, error_code, diagnostics_json, candidate_digest \
+        "SELECT state, attempts, claimed_at, error_code, diagnostics_json, candidate_digest, \
+                candidate_body \
          FROM prism_motion_proposals WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant.as_uuid())
@@ -170,12 +172,18 @@ async fn stale_generating_proposal_is_recovered_and_fresh_claim_is_untouched()
     assert_eq!(report.recovered, 1, "{report:?}");
     assert_eq!(report.failed, 0, "{report:?}");
     let recovered = load_proposal(&fx, stale_id).await?;
-    assert_eq!(recovered.state, "ready");
+    assert_eq!(recovered.state, "validating");
     assert_eq!(recovered.attempts, 2);
     assert!(recovered.claimed_at > Some(old), "{recovered:?}");
     assert_eq!(recovered.error_code, None);
-    assert!(recovered.candidate_digest.is_some(), "{recovered:?}");
+    let digest = recovered
+        .candidate_digest
+        .clone()
+        .ok_or("candidate digest")?;
+    let body = recovered.candidate_body.clone().ok_or("candidate body")?;
     assert_eq!(fx.stub.bodies().len(), 1, "recovery called the model once");
+    fx.seed_proposal_proof(prism_id, stale_id, &digest, &body)
+        .await?;
     let dto = response(&fx, prism_id, stale_id).await?;
     assert_eq!(dto.get("state").and_then(Value::as_str), Some("ready"));
     assert!(dto.get("retryAfterMs").is_some_and(Value::is_null), "{dto}");
@@ -286,13 +294,17 @@ async fn concurrent_recoveries_produce_one_result() -> Result<(), Box<dyn Error>
     );
     assert_eq!(first.failed + second.failed, 0, "{first:?} {second:?}");
     let row = load_proposal(&fx, proposal_id).await?;
-    assert_eq!(row.state, "ready");
+    assert_eq!(row.state, "validating");
     assert_eq!(row.attempts, 2, "claim was taken twice");
     assert_eq!(
         fx.stub.bodies().len(),
         1,
         "model was called more than once for one recovery"
     );
+    let digest = row.candidate_digest.clone().ok_or("candidate digest")?;
+    let body = row.candidate_body.clone().ok_or("candidate body")?;
+    fx.seed_proposal_proof(prism_id, proposal_id, &digest, &body)
+        .await?;
     let dto = response(&fx, prism_id, proposal_id).await?;
     assert_eq!(dto.get("state").and_then(Value::as_str), Some("ready"));
     Ok(())

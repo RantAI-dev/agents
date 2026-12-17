@@ -304,6 +304,17 @@ impl RbacStore {
         Ok(epoch.unwrap_or_default())
     }
 
+    /// True only when `authorize` returns [`AuthzDecision::Allow`].
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` on SQL or RLS failure.
+    pub async fn allowed(tx: &mut TenantTx<'_>, req: &AuthzRequest) -> Result<bool, DbError> {
+        Ok(matches!(
+            Self::authorize(tx, req).await?,
+            AuthzDecision::Allow
+        ))
+    }
+
     /// Hydrates L1–L5 and delegates the decision to `agents_core::authz::evaluate`.
     ///
     /// # Errors

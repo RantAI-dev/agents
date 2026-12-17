@@ -12,13 +12,18 @@ mod mapping;
 mod model_call;
 mod pilot;
 mod proposal_assets;
+mod proposal_dispatch;
 mod proposal_generate;
+mod proposal_impact;
 mod proposal_reply;
 mod proposal_scope;
 mod proposal_sweep;
 mod proposal_validate;
+mod proposal_verify;
 mod render;
+mod storyboard_dispatch;
 mod storyboard_generate;
+mod storyboard_media;
 mod storyboard_sweep;
 mod sweep;
 mod switches;
@@ -67,13 +72,19 @@ pub use proposal_sweep::{
 pub use proposal_validate::{
     CandidateError, PreparedCandidate, ProposalFlags, check_operation_shapes, prepare_candidate,
 };
+pub use proposal_verify::{promote_verified_proposal, proposal_visual_proof_in_conn};
 pub use storyboard_generate::{
     StoryboardClaim, StoryboardRunOutcome, generate_motion_storyboard_claimed,
+    generate_motion_storyboard_claimed_with_store,
 };
 pub use storyboard_sweep::{
     StoryboardSweepReport, sweep_motion_storyboards, sweep_motion_storyboards_tenant,
+    sweep_motion_storyboards_tenant_with_store, sweep_motion_storyboards_with_store,
 };
-pub use sweep::{DEFAULT_BATCH_LIMIT, MotionSweepReport, sweep_motion, sweep_motion_tenant};
+pub use sweep::{
+    DEFAULT_BATCH_LIMIT, MotionSweepReport, sweep_motion, sweep_motion_mapping,
+    sweep_motion_mapping_tenant, sweep_motion_tenant,
+};
 pub use switches::{
     MotionCapability, MotionSwitches, capability_enabled, parse_staff_list, parse_switch,
     scorecard_staff,

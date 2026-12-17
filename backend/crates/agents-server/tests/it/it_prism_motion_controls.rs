@@ -22,6 +22,9 @@ async fn enter(test_name: &str, env_var: &str) -> TestResult<Option<Fx>> {
     }
     let tenant_a = Uuid::now_v7();
     let tenant_b = Uuid::now_v7();
+    let renderer_dir =
+        std::env::temp_dir().join(format!("motion-controls-render-{}", Uuid::now_v7()));
+    let renderer = crate::common::fake_motion_renderer(&renderer_dir)?;
     let exe = std::env::current_exe()?;
     let output = tokio::process::Command::new(exe)
         .args([test_name, "--nocapture"])
@@ -29,8 +32,12 @@ async fn enter(test_name: &str, env_var: &str) -> TestResult<Option<Fx>> {
         .env("MOTION_TEST_TENANT_A", tenant_a.to_string())
         .env("MOTION_TEST_TENANT_B", tenant_b.to_string())
         .env(env_var, tenant_b.to_string())
+        .env("MOTION_RENDER_BIN", &renderer)
+        .env("MOTION_RENDER_SKIP_SELFTEST", "1")
+        .env("MOTION_RENDER_TIMEOUT_MS", "30000")
         .output()
         .await?;
+    let _ = std::fs::remove_dir_all(&renderer_dir);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(
@@ -390,6 +397,29 @@ async fn motion_proposals_switch_gates_create_accept_and_worker_claims() -> Test
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
+        if value.get("state").and_then(Value::as_str) == Some("validating")
+            && let Some(digest) = value.get("candidateDigest").and_then(Value::as_str)
+        {
+            let mut tx = fx.pool.begin_tenant(fx.tenant_b, Some(fx.owner_b)).await?;
+            sqlx::query(
+                "INSERT INTO prism_motion_proposal_artifacts \
+                   (tenant_id, prism_id, proposal_id, state, source_sha256, engine_fingerprint, \
+                    attempts, updated_at) \
+                 VALUES ($1, $2, $3, 'ready', $4, $5, 1, now()) \
+                 ON CONFLICT (tenant_id, prism_id, proposal_id) DO UPDATE SET \
+                   state = 'ready', source_sha256 = EXCLUDED.source_sha256, updated_at = now()",
+            )
+            .bind(fx.tenant_b.as_uuid())
+            .bind(prism_b)
+            .bind(proposal_id_b)
+            .bind(digest)
+            .bind(agents_motion::ENGINE_FINGERPRINT)
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            continue;
+        }
         if !matches!(
             value.get("state").and_then(Value::as_str),
             Some("queued" | "generating" | "validating")
@@ -488,6 +518,104 @@ async fn motion_proposals_switch_gates_create_accept_and_worker_claims() -> Test
         .await?;
         tx.commit().await?;
         assert_eq!(state, "queued");
+
+        // Candidate media work pauses for the disabled tenant and resumes for the enabled one.
+        let body_text = scene_multi().to_string();
+        let digest = "c".repeat(64);
+        let paused_id = Uuid::now_v7();
+        let active_id = Uuid::now_v7();
+        {
+            let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+            sqlx::query(
+                "INSERT INTO prism_motion_proposals \
+                   (id, tenant_id, prism_id, base_version, owner_user_id, state, scope, \
+                    selected_threads_json, context_json, operations_json, outcomes_json, \
+                    candidate_digest, candidate_body, model, expires_at) \
+                 VALUES ($1, $2, $3, 1, $4, 'validating', 'target_in_scene', '[]'::jsonb, \
+                         '{}'::jsonb, '[]'::jsonb, '[]'::jsonb, $5, $6, 'stub-model', \
+                         now() + INTERVAL '1 hour')",
+            )
+            .bind(paused_id)
+            .bind(fx.tenant_a.as_uuid())
+            .bind(prism_a)
+            .bind(fx.owner_a.as_uuid())
+            .bind(&digest)
+            .bind(&body_text)
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+            let mut tx = fx.pool.begin_tenant(fx.tenant_b, Some(fx.owner_b)).await?;
+            sqlx::query(
+                "INSERT INTO prism_motion_proposals \
+                   (id, tenant_id, prism_id, base_version, owner_user_id, state, scope, \
+                    selected_threads_json, context_json, operations_json, outcomes_json, \
+                    candidate_digest, candidate_body, model, expires_at) \
+                 VALUES ($1, $2, $3, 2, $4, 'validating', 'target_in_scene', '[]'::jsonb, \
+                         '{}'::jsonb, '[]'::jsonb, '[]'::jsonb, $5, $6, 'stub-model', \
+                         now() + INTERVAL '1 hour')",
+            )
+            .bind(active_id)
+            .bind(fx.tenant_b.as_uuid())
+            .bind(prism_b)
+            .bind(fx.owner_b.as_uuid())
+            .bind(&digest)
+            .bind(&body_text)
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+        }
+        let paused =
+            agents_worker::motion::sweep_motion_tenant(maint, &fx.storage, fx.tenant_a, 50).await?;
+        assert_eq!(paused.proposal_rendered, 0, "{paused:?}");
+        assert_eq!(paused.proposal_failed, 0, "{paused:?}");
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+        let artifact_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM prism_motion_proposal_artifacts \
+             WHERE tenant_id = $1 AND proposal_id = $2",
+        )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(paused_id)
+        .fetch_one(tx.conn())
+        .await?;
+        let paused_state: String = sqlx::query_scalar(
+            "SELECT state FROM prism_motion_proposals WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(paused_id)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        assert_eq!(
+            artifact_rows, 0,
+            "paused tenant candidate media was claimed"
+        );
+        assert_eq!(paused_state, "validating");
+
+        let active =
+            agents_worker::motion::sweep_motion_tenant(maint, &fx.storage, fx.tenant_b, 50).await?;
+        if active.proposal_rendered != 1 {
+            let mut tx = fx.pool.begin_tenant(fx.tenant_b, Some(fx.owner_b)).await?;
+            let row: Option<(String, Option<String>)> = sqlx::query_as(
+                "SELECT state, error_code FROM prism_motion_proposal_artifacts \
+                 WHERE tenant_id = $1 AND proposal_id = $2",
+            )
+            .bind(fx.tenant_b.as_uuid())
+            .bind(active_id)
+            .fetch_optional(tx.conn())
+            .await?;
+            tx.commit().await?;
+            return Err(format!("active sweep failed: {active:?} artifact={row:?}").into());
+        }
+        let mut tx = fx.pool.begin_tenant(fx.tenant_b, Some(fx.owner_b)).await?;
+        let active_state: String = sqlx::query_scalar(
+            "SELECT state FROM prism_motion_proposals WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(fx.tenant_b.as_uuid())
+        .bind(active_id)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        assert_eq!(active_state, "ready");
     }
     Ok(())
 }

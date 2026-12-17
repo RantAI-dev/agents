@@ -65,6 +65,27 @@ impl Fx {
         let tenant = TenantId::new();
         let user = UserId::new();
         seed_tenant(&app, tenant, user, suffix).await?;
+        let mut role_tx = migrator.begin_tenant(tenant, Some(user)).await?;
+        let role_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO org_roles (id, tenant_id, slug, name, permissions) \
+             VALUES ($1, $2, 'admin', 'Admin', ARRAY['*'])",
+        )
+        .bind(role_id)
+        .bind(tenant.as_uuid())
+        .execute(role_tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO role_assignments (id, tenant_id, user_id, role_id) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant.as_uuid())
+        .bind(user.as_uuid())
+        .bind(role_id)
+        .execute(role_tx.conn())
+        .await?;
+        role_tx.commit().await?;
         Ok(Some(Self {
             app,
             maint,
@@ -85,6 +106,18 @@ impl Fx {
         )
         .bind(prism_id)
         .bind(self.tenant.as_uuid())
+        .bind(self.user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO resource_grants \
+               (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, \
+                access_level) \
+             VALUES ($1, $2, 'prism', $3, 'user', $4, 'admin')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
         .bind(self.user.as_uuid())
         .execute(tx.conn())
         .await?;

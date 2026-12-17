@@ -9,6 +9,7 @@ use agents_server::routes_prisms_billing::dto::{
     PrismCommentDto, PrismCommentsResponse, PrismVersionDto,
 };
 use axum::http::{Method, StatusCode};
+use base64::Engine as _;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -234,7 +235,7 @@ async fn motion_proposal_context_is_minimal_and_masks_pii() -> Result<(), Box<dy
     );
     assert!(user.contains("can"), "selected target present: {user}");
 
-    let ready = fx.wait_proposal(prism_id, proposal_id).await?;
+    let ready = fx.wait_ready_proposal(prism_id, proposal_id).await?;
     assert_eq!(
         ready.get("state").and_then(Value::as_str),
         Some("ready"),
@@ -490,15 +491,26 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
     let asset_root = fx
         .add_root(asset_prism, &photo_anchor(), "Swap the pack shot.")
         .await?;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=")?;
+    let asset_sha = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&png);
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+        }
+        out
+    };
     let asset_op = json!({
         "op": "replaceApprovedAsset",
         "assetId": "pack",
         "fileId": "00000000-0000-4000-8000-000000000001",
-        "hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "hash": format!("sha256:{asset_sha}"),
         "mime": "image/webp",
-        "bytes": 4096,
-        "width": 800,
-        "height": 1200
+        "bytes": png.len(),
+        "width": 2,
+        "height": 2
     });
     let asset_reply = motion_reply(
         vec![asset_op.clone()],
@@ -554,9 +566,11 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
             .any(|text| text.contains("asset_unsupported")),
         "asset authorization diagnostic: {no_file}"
     );
-    fx.seed_attachment(
+    fx.seed_attachment_bytes(
         Uuid::parse_str("00000000-0000-4000-8000-000000000001")?,
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "source.png",
+        "image/webp",
+        &png,
     )
     .await?;
     fx.stub.enqueue(&motion_reply(

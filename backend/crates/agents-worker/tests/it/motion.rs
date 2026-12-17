@@ -404,7 +404,7 @@ async fn motion_sweep_renders_pending_and_missing_artifacts() -> Result<(), BoxE
     // v1 has no artifact row; v2 was left `pending` after a crash between commit and render.
     fx.seed_artifact(prism_id, 2, &sha2, "pending", 0, None, Utc::now())
         .await?;
-    // Negative control: `unavailable` is terminal for the same input and must not hot-loop.
+    // Renderer recovery requeues `unavailable` for the same digest and engine.
     let (unavailable_prism, unavailable_sha) = fx.create_prism(&body).await?;
     fx.seed_artifact(
         unavailable_prism,
@@ -418,7 +418,7 @@ async fn motion_sweep_renders_pending_and_missing_artifacts() -> Result<(), BoxE
     .await?;
 
     let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
-    assert_eq!(report.rendered, 2, "{report:?}");
+    assert_eq!(report.rendered, 3, "{report:?}");
     assert_eq!(report.failed, 0, "{report:?}");
     for version in [1_i32, 2_i32] {
         let row = fx
@@ -430,18 +430,19 @@ async fn motion_sweep_renders_pending_and_missing_artifacts() -> Result<(), BoxE
         assert_eq!(row.error_code, None);
         assert!(row.poster_sha256.is_some());
     }
-    let skipped = fx
+    let recovered = fx
         .artifact(unavailable_prism, 1)
         .await?
         .ok_or("unavailable artifact row vanished")?;
-    assert_eq!(skipped.state, "unavailable");
-    assert_eq!(skipped.attempts, 1);
-    assert_eq!(render_count()?, 2, "one renderer run per recovered version");
+    assert_eq!(recovered.state, "ready");
+    assert_eq!(recovered.attempts, 2);
+    assert!(recovered.poster_sha256.is_some());
+    assert_eq!(render_count()?, 3, "one renderer run per recovered version");
 
     // The next tick has nothing left to recover.
     let again = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
     assert_eq!(again.rendered, 0, "{again:?}");
-    assert_eq!(render_count()?, 2);
+    assert_eq!(render_count()?, 3);
     Ok(())
 }
 
@@ -599,8 +600,13 @@ async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Res
         .await?;
 
     let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
-    assert_eq!(report.rendered, 3, "{report:?}");
-    for prism_id in [retry_prism, ready_old_prism, unavailable_old_prism] {
+    assert_eq!(report.rendered, 4, "{report:?}");
+    for prism_id in [
+        retry_prism,
+        unavailable_prism,
+        ready_old_prism,
+        unavailable_old_prism,
+    ] {
         let row = fx
             .artifact(prism_id, 1)
             .await?
@@ -609,11 +615,9 @@ async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Res
         assert_eq!(row.attempts, 2);
         assert!(row.poster_sha256.is_some());
     }
-    for (prism_id, expected_state, expected_attempts) in [
-        (fresh_prism, "failed", 1),
-        (capped_prism, "failed", 3),
-        (unavailable_prism, "unavailable", 1),
-    ] {
+    for (prism_id, expected_state, expected_attempts) in
+        [(fresh_prism, "failed", 1), (capped_prism, "failed", 3)]
+    {
         let row = fx
             .artifact(prism_id, 1)
             .await?
@@ -621,7 +625,7 @@ async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Res
         assert_eq!(row.state, expected_state);
         assert_eq!(row.attempts, expected_attempts);
     }
-    assert_eq!(render_count()?, 3);
+    assert_eq!(render_count()?, 4);
     Ok(())
 }
 
@@ -663,6 +667,45 @@ async fn motion_sweep_maps_missing_comment_placements() -> Result<(), BoxError> 
     // A second tick is idempotent and keeps the existing placement revision.
     let again = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
     assert_eq!(again.mapped, 0, "{again:?}");
+    assert_eq!(
+        fx.placement(prism_id, root_id, 2).await?,
+        Some(("exact".to_owned(), 1))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_mapping_sweep_runs_without_storage_argument() -> Result<(), BoxError> {
+    let Some(fx) = Fx::new("mapping-no-store").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (prism_id, sha1) = fx.create_prism(&body).await?;
+    let sha2 = fx.add_version(prism_id, 2, &body).await?;
+    let now = Utc::now();
+    fx.seed_artifact(prism_id, 1, &sha1, "ready", 1, None, now)
+        .await?;
+    fx.seed_artifact(prism_id, 2, &sha2, "ready", 1, None, now)
+        .await?;
+    let root_id = fx
+        .insert_comment(
+            prism_id,
+            1,
+            &json!({
+                "schema": 1,
+                "sceneId": "reveal",
+                "startFrame": 0,
+                "endFrameExclusive": 1,
+                "referenceFrame": 0,
+                "sceneOffsetFrames": 0,
+                "fps": 30,
+                "target": {"type": "frame"}
+            }),
+        )
+        .await?;
+    let report =
+        agents_worker::motion::sweep_motion_mapping_tenant(&fx.maint, fx.tenant, 50).await?;
+    assert_eq!(report.mapped, 1, "{report:?}");
     assert_eq!(
         fx.placement(prism_id, root_id, 2).await?,
         Some(("exact".to_owned(), 1))

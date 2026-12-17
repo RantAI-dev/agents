@@ -42,7 +42,7 @@ pub(crate) fn spawn_generation(
         )
         .await
         {
-            Ok(ProposalRunOutcome::Ready) => {
+            Ok(ProposalRunOutcome::Validating | ProposalRunOutcome::Ready) => {
                 crate::routes_prisms_billing::prism_motion_post::schedule_proposal_artifacts(
                     state,
                     actor.tenant_id.as_uuid(),

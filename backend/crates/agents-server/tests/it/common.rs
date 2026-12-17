@@ -335,3 +335,57 @@ pub async fn grant_admin(pool: &DbPool, tenant: TenantId, user: UserId) -> TestR
     tx.commit().await?;
     Ok(())
 }
+
+/// Re-executes the current integration test in a child process with the supplied environment.
+/// Returns `true` inside the child, `false` after a parent child run succeeded, or `false` when
+/// the database is unconfigured outside CI.
+pub(crate) async fn enter_child_with_env(
+    test_name: &str,
+    flag: &str,
+    envs: &[(&str, String)],
+) -> TestResult<bool> {
+    if std::env::var(flag).ok().as_deref() == Some(test_name) {
+        return Ok(true);
+    }
+    if pg_urls().is_none() {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(false);
+    }
+    let exe = std::env::current_exe()?;
+    let mut command = tokio::process::Command::new(exe);
+    command
+        .args([test_name, "--nocapture"])
+        .env(flag, test_name);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = command.output().await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "{test_name} child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    Ok(false)
+}
+
+/// Writes a deterministic prepare-profile renderer: a valid 1280x720 poster plus one still per
+/// source asset. Enough for Motion 1920x1080 draft/proposal tests that need a successful child.
+pub(crate) fn fake_motion_renderer(dir: &std::path::Path) -> TestResult<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(dir)?;
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../agents-motion/tests/golden/sola-f300.png");
+    assert!(golden.is_file(), "missing golden poster fixture");
+    let script = dir.join("fake-motion-render.sh");
+    let text = format!(
+        "#!/bin/sh\nset -eu\nout=\"$MOTION_RENDER_OUT\"\nin=\"$MOTION_RENDER_IN\"\nmkdir -p \"$out/stills\"\ncp '{}' \"$out/poster.png\"\nif [ -d \"$in/sources\" ]; then\n  for f in \"$in\"/sources/*; do\n    [ -e \"$f\" ] || continue\n    cp \"$f\" \"$out/stills/$(basename \"$f\").png\"\n  done\nfi\n",
+        golden.display()
+    );
+    std::fs::write(&script, text)?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(script)
+}

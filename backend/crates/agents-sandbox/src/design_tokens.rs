@@ -348,9 +348,74 @@ impl ResolvedDesignPalette {
     }
 }
 
+/// Positively selects only the allowlisted design fields safe to pass to a model as
+/// `designTokens`: the design name and the known token groups/keys. Unknown fields, rule notes,
+/// identifiers and unrecognized token keys are dropped rather than forwarded.
+#[must_use]
+pub fn project_design_tokens(snapshot: Option<&Value>) -> Option<Value> {
+    let root = snapshot?;
+    let tokens = root
+        .get("tokensJson")
+        .or_else(|| root.get("tokens"))
+        .unwrap_or(root);
+    let mut projected = serde_json::Map::new();
+    if let Some(name) = root.get("name").and_then(Value::as_str) {
+        projected.insert("name".to_owned(), Value::String(name.to_owned()));
+    }
+    let mut token_groups = serde_json::Map::new();
+    for (group, allowed) in KNOWN_GROUPS {
+        let Some(values) = tokens.get(*group).and_then(Value::as_object) else {
+            continue;
+        };
+        let mut filtered = serde_json::Map::new();
+        for key in *allowed {
+            if let Some(value) = values.get(*key).filter(|value| value.is_string()) {
+                filtered.insert((*key).to_owned(), value.clone());
+            }
+        }
+        if !filtered.is_empty() {
+            token_groups.insert((*group).to_owned(), Value::Object(filtered));
+        }
+    }
+    if !token_groups.is_empty() {
+        projected.insert("tokensJson".to_owned(), Value::Object(token_groups));
+    }
+    (!projected.is_empty()).then_some(Value::Object(projected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projection_keeps_only_allowlisted_fields_and_tokens() {
+        let projected = project_design_tokens(Some(&json!({
+            "id": "ds-secret-id",
+            "name": "Acme Editorial",
+            "rulesMarkdown": "SECRET_RULE",
+            "extra": "SECRET_EXTRA",
+            "tokensJson": {
+                "color": {"primary": "#1d4ed8", "unknownKey": "SECRET_COLOR"},
+                "typography": {"bodyFont": "Plus Jakarta Sans"},
+                "hidden": {"token": "SECRET_GROUP"}
+            }
+        })))
+        .unwrap_or(Value::Null);
+        assert_eq!(
+            projected.get("name").and_then(Value::as_str),
+            Some("Acme Editorial")
+        );
+        assert_eq!(
+            projected
+                .pointer("/tokensJson/color/primary")
+                .and_then(Value::as_str),
+            Some("#1d4ed8")
+        );
+        let text = projected.to_string();
+        for secret in ["SECRET", "ds-secret-id", "unknownKey", "hidden"] {
+            assert!(!text.contains(secret), "leaked {secret}: {text}");
+        }
+    }
 
     #[test]
     fn defaults_and_custom_tokens_compile_safely() {
