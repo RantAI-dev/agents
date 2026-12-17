@@ -9,7 +9,9 @@ use std::time::Duration;
 use agents_auth::sessions::{ClientKind, SessionService};
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
-use agents_prism::{motion_poster_object_key, motion_still_object_key};
+use agents_prism::{
+    generate_public_share_token, motion_poster_object_key, motion_still_object_key,
+};
 use agents_server::routes_prisms_billing::dto::{PrismCommentDto, PrismCommentsResponse};
 use agents_server::{AppState, build_router_and_openapi};
 use axum::Router;
@@ -33,7 +35,13 @@ struct Fx {
     storage_root: PathBuf,
 }
 
+const CANARY_LAYER_ID: &str = "layer-f01-private-canary";
+
 fn scene(background: &str) -> Value {
+    scene_with_photo_layer(background, "photo")
+}
+
+fn scene_with_photo_layer(background: &str, photo_layer_id: &str) -> Value {
     json!({
         "schema": 1, "width": 1920, "height": 1080, "fps": 30,
         "durationFrames": 90, "background": background, "seed": 819,
@@ -45,7 +53,7 @@ fn scene(background: &str) -> Value {
         "scenes": [{
             "id": "reveal", "name": "Reveal", "startFrame": 0, "durationFrames": 90,
             "layers": [{
-                "id": "photo", "type": "image", "name": "Photo", "z": 1,
+                "id": photo_layer_id, "type": "image", "name": "Photo", "z": 1,
                 "inFrame": 0, "outFrameExclusive": 90, "box": [1200, 200, 300, 300],
                 "asset": "pack"
             }, {
@@ -262,21 +270,37 @@ impl Fx {
         Ok((status, headers, bytes))
     }
 
-    async fn create_prism(&self) -> Result<Uuid, Box<dyn Error>> {
+    async fn create_prism_of_kind(
+        &self,
+        kind: &str,
+        title: &str,
+        entry_file: &str,
+        body: &str,
+    ) -> Result<Uuid, Box<dyn Error>> {
         let (status, value) = self
             .call(
                 Method::POST,
                 "/v1/prisms",
                 Some(&self.tok_owner),
                 Some(json!({
-                    "kind": "motion", "title": "Access Film", "entryFile": "motion.json",
-                    "bodyContent": scene("#ffd382").to_string(), "files": []
+                    "kind": kind, "title": title, "entryFile": entry_file,
+                    "bodyContent": body, "files": []
                 })),
                 None,
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
         id(&value)
+    }
+
+    async fn create_prism(&self) -> Result<Uuid, Box<dyn Error>> {
+        self.create_prism_of_kind(
+            "motion",
+            "Access Film",
+            "motion.json",
+            &scene("#ffd382").to_string(),
+        )
+        .await
     }
 
     async fn add_version(&self, prism_id: Uuid, background: &str) -> Result<(), Box<dyn Error>> {
@@ -844,6 +868,126 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
         let (status, value) = fx.call(Method::GET, &path, token, None, None).await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {value}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_public_link_issuance_is_refused() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_prism().await?;
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/public-links"),
+            Some(&fx.tok_owner),
+            Some(json!({})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(error_code(&value), "conflict", "{value}");
+    assert_eq!(
+        value.pointer("/error/message").and_then(Value::as_str),
+        Some("Public links aren't available for Motion yet. Invite people instead."),
+        "{value}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_legacy_public_link_serves_404_without_scene_bytes() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let body = scene_with_photo_layer("#ffd382", CANARY_LAYER_ID).to_string();
+    let prism_id = fx
+        .create_prism_of_kind("motion", "Legacy Motion Share", "motion.json", &body)
+        .await?;
+    let (token, hash) = generate_public_share_token();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "SELECT create_prism_public_link_for_app($1, $2, $3, now() + interval '1 day')",
+        )
+        .bind(hash.as_slice())
+        .bind(prism_id)
+        .bind(1_i32)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let root = format!("/s/{token}");
+    for path in [
+        root.clone(),
+        format!("/s/{token}/raw"),
+        format!("/s/{token}/comments"),
+        format!("/s/{token}/motion"),
+        format!("/s/{token}/motion/poster"),
+        format!("/s/{token}/motion/stills/pack"),
+    ] {
+        let (status, _, bytes) = fx.fetch_media(&path, None).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(CANARY_LAYER_ID), "{path}: leaked layer id");
+        assert!(!text.contains("\"scenes\""), "{path}: leaked scene source");
+        if path == root {
+            assert!(bytes.is_empty(), "{path}: expected no body content");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_render_fallback_never_serves_scene_source() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let body = scene_with_photo_layer("#ffd382", CANARY_LAYER_ID).to_string();
+    let prism_id = fx
+        .create_prism_of_kind("motion", "No Fallback", "motion.json", &body)
+        .await?;
+    let (status, _, bytes) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/render"),
+            Some(&fx.tok_owner),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains(CANARY_LAYER_ID), "leaked layer id");
+    assert!(!text.contains("\"scenes\""), "leaked scene source");
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_public_link_still_issues_and_serves_content() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let body = "<main><h1>F01 document control</h1></main>";
+    let prism_id = fx
+        .create_prism_of_kind("html", "Public Document", "index.html", body)
+        .await?;
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/public-links"),
+            Some(&fx.tok_owner),
+            Some(json!({})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let token = value
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or("public link token missing")?;
+    let (status, _, bytes) = fx.fetch_media(&format!("/s/{token}"), None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("F01 document control"), "{text}");
     Ok(())
 }
 

@@ -16663,6 +16663,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Public links are not available for Motion Prisms yet */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     run_prism_code: {

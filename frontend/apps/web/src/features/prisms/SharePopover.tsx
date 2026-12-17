@@ -54,6 +54,9 @@ const ACCESS_MODES: readonly {
   },
 ];
 
+export const MOTION_PUBLIC_LINK_REASON =
+  "Public links aren't available for Motion yet. Invite people instead.";
+
 export interface SharePopoverProps {
   api: RantaiApi;
   prismId: string;
@@ -106,9 +109,14 @@ export function SharePopover({
   const [ttl, setTtl] = useState<number>(604_800);
   const [showSettings, setShowSettings] = useState(false);
   const [access, setAccess] = useState<PrismAccessState>(initialAccess ?? EMPTY_ACCESS);
-  const [mode, setMode] = useState<GeneralAccessMode>(initialLinks ? "public" : "restricted");
+  const publicLinkBlocked = kind === "motion";
+  const [mode, setMode] = useState<GeneralAccessMode>(
+    !publicLinkBlocked && initialLinks ? "public" : "restricted",
+  );
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
-  const [links, setLinks] = useState<ShareLinks | null>(initialLinks ?? null);
+  const [links, setLinks] = useState<ShareLinks | null>(
+    publicLinkBlocked ? null : (initialLinks ?? null),
+  );
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,7 +192,7 @@ export function SharePopover({
   const selectMode = async (next: GeneralAccessMode) => {
     setModeMenuOpen(false);
     setError(null);
-    if (next === mode) return;
+    if (next === mode || (next === "public" && publicLinkBlocked)) return;
     if (next === "workspace") {
       if (access.tenantId) {
         const ok = await upsertGrant({
@@ -211,6 +219,10 @@ export function SharePopover({
   const copyLink = async (forcePublic = false) => {
     setError(null);
     const usePublic = forcePublic || mode === "public";
+    if (usePublic && publicLinkBlocked) {
+      setMode("restricted");
+      return;
+    }
     if (!usePublic) {
       await copyText(workspacePrismUrl());
       flashCopied();
@@ -235,10 +247,14 @@ export function SharePopover({
     }
   };
 
+  const accessModes = publicLinkBlocked
+    ? ACCESS_MODES.filter((m) => m.id !== "public")
+    : ACCESS_MODES;
   const activeMode = ACCESS_MODES.find((m) => m.id === mode) ?? ACCESS_MODES[0];
   const activeTtlLabel = SHARE_TTLS.find((t) => t.seconds === ttl)?.label ?? "7 days";
-  const statusCopy =
-    mode === "public"
+  const statusCopy = publicLinkBlocked
+    ? MOTION_PUBLIC_LINK_REASON
+    : mode === "public"
       ? "Anyone can open this link"
       : mode === "workspace"
         ? "Everyone in workspace can view"
@@ -249,19 +265,21 @@ export function SharePopover({
       <header className="pz-sh__head">
         <h2 className="pz-sh__title">Share this prism</h2>
         <div className="pz-sh__head-btns">
-          <button
-            type="button"
-            className="pz-sh__iconbtn"
-            aria-label="Link settings"
-            aria-pressed={showSettings}
-            title="Public link expiry"
-            onClick={() => {
-              setTab("share");
-              setShowSettings((v) => !v);
-            }}
-          >
-            <Icon name="settings" size={15} />
-          </button>
+          {!publicLinkBlocked ? (
+            <button
+              type="button"
+              className="pz-sh__iconbtn"
+              aria-label="Link settings"
+              aria-pressed={showSettings}
+              title="Public link expiry"
+              onClick={() => {
+                setTab("share");
+                setShowSettings((v) => !v);
+              }}
+            >
+              <Icon name="settings" size={15} />
+            </button>
+          ) : null}
           <button
             type="button"
             className="pz-sh__iconbtn"
@@ -372,7 +390,7 @@ export function SharePopover({
                     role="menu"
                     aria-label="General access modes"
                   >
-                    {ACCESS_MODES.map((m) => (
+                    {accessModes.map((m) => (
                       <button
                         key={m.id}
                         type="button"
@@ -394,7 +412,7 @@ export function SharePopover({
               </div>
             </div>
 
-            {mode === "public" && links ? (
+            {!publicLinkBlocked && mode === "public" && links ? (
               <input
                 readOnly
                 value={links.publicUrl}
@@ -425,7 +443,8 @@ export function SharePopover({
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy}
+                  disabled={busy || publicLinkBlocked}
+                  title={publicLinkBlocked ? MOTION_PUBLIC_LINK_REASON : undefined}
                   icon={<Icon name={copied ? "check" : "copy"} size={13} />}
                   onClick={() => void copyLink(true)}
                 >

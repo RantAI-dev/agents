@@ -136,7 +136,7 @@ async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
         invited_email,
         invite_token,
     } = shared;
-    let compiled = crate::routes_prisms_billing::prism_runtime::compile_prism_html(
+    let compiled = match crate::routes_prisms_billing::prism_runtime::compile_prism_html(
         state,
         kind,
         title,
@@ -145,7 +145,10 @@ async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
         design_snapshot,
     )
     .await
-    .map_or_else(|_| body.to_owned(), |preview| preview.html);
+    {
+        Ok(preview) => preview.html,
+        Err(err) => return err.into_response(&request_id::current()),
+    };
 
     let safe_title = crate::escape_html(title);
     let safe_kind = human_kind_label(kind);
@@ -268,6 +271,10 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
     let Some((prism_id, title, kind, version, body, design_snapshot)) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
+    // Existing Motion links stay revoked until public delivery has a pinned-proof resolver.
+    if kind == "motion" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
 
     render_shell(
         state,

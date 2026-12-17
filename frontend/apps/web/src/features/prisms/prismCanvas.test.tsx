@@ -9,7 +9,7 @@ import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { PrismCanvasPane } from "./PrismCanvasPane";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { ConsoleBar, FramePreview } from "./PrismPreview";
-import { SharePopover } from "./SharePopover";
+import { MOTION_PUBLIC_LINK_REASON, SharePopover } from "./SharePopover";
 import { SvgViewer, zoomStep } from "./SvgViewer";
 import { grantRequest } from "./prismAccess";
 import { buildCommentsFixPayload, groupCommentThreads } from "./prismComments";
@@ -389,6 +389,47 @@ describe("exact-version sharing", () => {
       expiresAt: null,
       version: 1,
     });
+  });
+
+  test("Motion hides public links with one reason and keeps invites available", () => {
+    const escapedReason = MOTION_PUBLIC_LINK_REASON.replace("'", "&#x27;");
+    const html = renderToStaticMarkup(
+      <SharePopover
+        api={offline}
+        prismId={ID}
+        version={1}
+        title="Sola"
+        kind="motion"
+        initialLinks={{
+          publicUrl: "https://p.example/s/stale-token",
+          previewUrl: null,
+          expiresAt: null,
+          version: 1,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(html).toContain(escapedReason);
+    expect(html).not.toContain("Anyone with the link");
+    expect(html).not.toContain("https://p.example/s/stale-token");
+    expect(html).not.toContain('aria-label="Link settings"');
+    expect(html).toContain('aria-label="Invite people or groups"');
+    expect(html).toContain('aria-label="Send invite"');
+    expect(html).toContain("Restricted");
+    const exportTab = renderToStaticMarkup(
+      <SharePopover
+        api={offline}
+        prismId={ID}
+        version={1}
+        title="Sola"
+        kind="motion"
+        initialTab="export"
+        onClose={() => undefined}
+      />,
+    );
+    expect(exportTab).toContain(escapedReason);
+    expect(exportTab).toContain("Invite people");
+    expect(exportTab).not.toContain("Anyone with the link");
   });
 
   test("an invitation names the version on screen", () => {
