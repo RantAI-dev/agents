@@ -3,6 +3,9 @@
 //! §7.6, §8).
 
 mod artifacts;
+mod export;
+mod export_cleanup;
+mod export_verify;
 mod mapping;
 mod model_call;
 mod proposal_assets;
@@ -24,6 +27,18 @@ pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
     render_motion_artifacts, render_motion_proposal_artifacts,
 };
+pub use export::{
+    EXPORT_ATTEMPT_CAP, EXPORT_CLAIM_LEASE_SECS, EXPORT_HEARTBEAT_INTERVAL_MS,
+    EXPORT_MAX_OUTPUT_BYTES, EXPORT_RETRY_BACKOFF_SECS, EXPORT_RETRY_JITTER_SECS, ExportOutcome,
+    ExportSweepReport, MotionExportClaim, claim_motion_export, complete_motion_export_success,
+    process_claimed_motion_export, process_next_motion_export, sweep_motion_exports,
+    sweep_motion_exports_tenant,
+};
+pub use export_cleanup::{
+    EXPORT_CLEANUP_BATCH_LIMIT, ExportCleanupReport, sweep_motion_export_cleanup,
+    sweep_motion_export_cleanup_tenant,
+};
+pub use export_verify::VerifiedReport;
 pub use mapping::map_motion_placements;
 pub use model_call::ProposalLlmConfig;
 pub use proposal_assets::check_in_conn;

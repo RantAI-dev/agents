@@ -245,7 +245,6 @@ fn still_normalize_args(input: &str, output: &str) -> Vec<String> {
     .collect()
 }
 
-#[cfg(test)]
 fn audio_normalize_args(input: &str, output: &str) -> Vec<String> {
     vec![
         "-hide_banner",
@@ -356,7 +355,15 @@ fn env_string(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
-fn parse_job(raw: &[u8]) -> Result<(Profile, u32, u32, bool), String> {
+struct JobSpec {
+    profile: Profile,
+    start: u32,
+    end: u32,
+    audio: bool,
+    outputs: Vec<String>,
+}
+
+fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
     let value: Value = serde_json::from_slice(raw).map_err(|_| "invalid_request".to_owned())?;
     let object = value
         .as_object()
@@ -375,6 +382,24 @@ fn parse_job(raw: &[u8]) -> Result<(Profile, u32, u32, bool), String> {
         .get("audio")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let outputs = match object.get("outputs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut names = Vec::with_capacity(items.len());
+            for item in items {
+                let name = item.as_str().ok_or_else(|| "invalid_request".to_owned())?;
+                if !matches!(
+                    name,
+                    "film.mp4" | "report.json" | "poster.png" | "stills" | "audio"
+                ) {
+                    return Err("invalid_request".into());
+                }
+                names.push(name.to_owned());
+            }
+            names
+        }
+        Some(_) => return Err("invalid_request".into()),
+    };
     let (start, end_opt): (u32, Option<u32>) = match object.get("frames") {
         None | Some(Value::Null) => (0, None),
         Some(value) => {
@@ -401,7 +426,19 @@ fn parse_job(raw: &[u8]) -> Result<(Profile, u32, u32, bool), String> {
     if end <= start {
         return Err("invalid_request".into());
     }
-    Ok((profile, start, end, audio))
+    Ok(JobSpec {
+        profile,
+        start,
+        end,
+        audio,
+        outputs,
+    })
+}
+
+fn progress(stage: &str, completed: u32, total: u32) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "progress {stage} {completed} {total}");
+    let _ = stdout.flush();
 }
 
 fn quarter_luma(frame: &[u8], width: u32, height: u32) -> Vec<u8> {
@@ -571,6 +608,9 @@ fn report(
         "width": width,
         "height": height,
         "frameCount": frames,
+        "durationMs": (u64::from(frames) * 1000) / 30,
+        "codec": "h264",
+        "pixFmt": "yuv420p",
         "minPsnr": min_psnr,
         "audioOffsetSamples": audio_offset,
         "timingsMs": {
@@ -584,13 +624,44 @@ fn report(
     })
 }
 
-fn prepare_child(in_dir: &Path, out_dir: &Path, ffmpeg: &str) -> Result<(), String> {
+fn prepare_child(
+    in_dir: &Path,
+    out_dir: &Path,
+    ffmpeg: &str,
+    spec: &JobSpec,
+) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(out_dir);
+    if spec.outputs.iter().any(|name| name == "audio") {
+        let source = in_dir.join("source");
+        if !source.is_file() {
+            return Err("render_input_unavailable".into());
+        }
+        let output = out_dir.join("audio.wav");
+        let status = Command::new(ffmpeg)
+            .args(audio_normalize_args(
+                &source.to_string_lossy(),
+                &output.to_string_lossy(),
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| "encode_failed".to_owned())?;
+        if !status.success() || !output.is_file() {
+            return Err("encode_failed".into());
+        }
+    }
+    let wants_poster = spec.outputs.iter().any(|name| name == "poster.png");
+    let wants_stills = spec.outputs.iter().any(|name| name == "stills");
+    if !wants_poster && !wants_stills {
+        return Ok(());
+    }
     let scene_raw = std::fs::read(in_dir.join("scene.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
     let scene = validate_scene(&scene_raw, ValidateOptions { max_schema: 2 })
-        .map_err(|_| "verify_failed".to_owned())?;
+        .map_err(|_| "motion_invalid".to_owned())?;
     let fonts = Fonts::packaged();
-    let film = Film::prepare(scene, &fonts).map_err(|_| "render_input_unavailable".to_owned())?;
+    let film = Film::prepare(scene, &fonts).map_err(|err| err.code().to_owned())?;
     let stills_dir = out_dir.join("stills");
     std::fs::create_dir_all(&stills_dir).map_err(|_| "verify_failed".to_owned())?;
     let mut stills = Stills::new();
@@ -617,6 +688,9 @@ fn prepare_child(in_dir: &Path, out_dir: &Path, ffmpeg: &str) -> Result<(), Stri
         stills
             .insert_png(&asset.id, &png, asset.width, asset.height)
             .map_err(|_| "asset_unavailable".to_owned())?;
+    }
+    if !wants_poster {
+        return Ok(());
     }
     let (width, height) = Profile::Proof720
         .dimensions(
@@ -653,18 +727,21 @@ fn render_child() -> Result<(), String> {
         .ok_or_else(|| "encode_failed".to_owned())?;
     let job_raw = std::fs::read(in_dir.join("job.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
-    let (profile, start, end, audio) = parse_job(&job_raw)?;
+    let spec = parse_job(&job_raw)?;
+    let profile = spec.profile;
+    let start = spec.start;
+    let audio = spec.audio;
     if profile == Profile::Prepare {
-        return prepare_child(&in_dir, &out_dir, &ffmpeg);
+        return prepare_child(&in_dir, &out_dir, &ffmpeg, &spec);
     }
     let scene_raw = std::fs::read(in_dir.join("scene.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
     let scene = validate_scene(&scene_raw, ValidateOptions { max_schema: 2 })
-        .map_err(|_| "verify_failed".to_owned())?;
+        .map_err(|_| "motion_invalid".to_owned())?;
     let fonts = Fonts::packaged();
-    let film = Film::prepare(scene, &fonts).map_err(|_| "render_input_unavailable".to_owned())?;
+    let film = Film::prepare(scene, &fonts).map_err(|err| err.code().to_owned())?;
     let duration = film.duration_frames();
-    let end = end.min(duration);
+    let end = spec.end.min(duration);
     if end <= start {
         return Err("invalid_request".into());
     }
@@ -673,16 +750,15 @@ fn render_child() -> Result<(), String> {
             film.scene().width.max(1) as u32,
             film.scene().height.max(1) as u32,
         )
-        .ok_or_else(|| "render_input_unavailable".to_owned())?;
+        .ok_or_else(|| "invalid_render_target".to_owned())?;
     let frames = end - start;
     let mut stills = Stills::new();
     for asset in &film.scene().assets {
         let still_path = in_dir.join("stills").join(format!("{}.png", asset.id));
-        if let Ok(png) = std::fs::read(&still_path) {
-            stills
-                .insert_png(&asset.id, &png, asset.width, asset.height)
-                .map_err(|_| "render_input_unavailable".to_owned())?;
-        }
+        let png = std::fs::read(&still_path).map_err(|_| "asset_unavailable".to_owned())?;
+        stills
+            .insert_png(&asset.id, &png, asset.width, asset.height)
+            .map_err(|_| "asset_unavailable".to_owned())?;
     }
     let output_path = out_dir.join("film.mp4");
     let audio_path = in_dir.join("audio.wav");
@@ -691,6 +767,7 @@ fn render_child() -> Result<(), String> {
         return Err("render_input_unavailable".into());
     }
     let _ = std::fs::create_dir_all(&out_dir);
+    progress("rendering", 0, frames);
     let args = ffmpeg_video_args(
         profile,
         width,
@@ -728,13 +805,22 @@ fn render_child() -> Result<(), String> {
             write_failed = true;
             break;
         }
+        let completed = frame - start + 1;
+        if completed % 15 == 0 || completed == frames {
+            progress("rendering", completed, frames);
+        }
     }
     drop(stdin);
-    let status = child.wait().map_err(|_| "encode_failed".to_owned())?;
     let render_ms = u64::try_from(render_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    progress("encoding", frames, frames);
+    let status = child.wait().map_err(|_| "encode_failed".to_owned())?;
+    let encode_ms = u64::try_from(render_start.elapsed().as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_sub(render_ms);
     if write_failed || !status.success() {
         return Err("encode_failed".into());
     }
+    progress("verifying", frames, frames);
     let verify_start = Instant::now();
     // Verify dimensions/pixel format with ffprobe.
     let probe = run_ffprobe(
@@ -850,7 +936,7 @@ fn render_child() -> Result<(), String> {
         let decoded_mono = mono(&decoded_audio);
         let mut best_lag = 0_i64;
         let mut best_score = i128::MIN;
-        for lag in -1_600_i64..=1_600 {
+        for lag in -2_400_i64..=2_400 {
             let mut score = 0_i128;
             for (index, reference_sample) in reference_mono.iter().enumerate().step_by(4) {
                 let target = index as i64 + lag;
@@ -883,7 +969,7 @@ fn render_child() -> Result<(), String> {
             100.0
         },
         audio_offset,
-        &[render_ms, 0, verify_ms, total_ms],
+        &[render_ms, encode_ms, verify_ms, total_ms],
         peak_rss_kib(),
     );
     let report_json = serde_json::to_string_pretty(&report_value).unwrap_or_default();

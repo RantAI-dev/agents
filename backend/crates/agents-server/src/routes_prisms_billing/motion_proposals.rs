@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agents_core::authz::AuthzDecision;
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
-use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, PrismId, UserId, format_iso_utc};
 use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
 use axum::Json;
@@ -27,7 +25,7 @@ use super::motion_proposal_generate::{RETRY_AFTER_MS, spawn_generation};
 use super::motion_proposal_store::{expire_if_needed, load_proposal, proposal_dto};
 use super::prism_save::content_type_for;
 use super::prism_save_helpers::motion_max_schema;
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
@@ -41,30 +39,12 @@ fn invalid() -> ApiError {
     ApiError::new(ErrorCode::InvalidRequest)
 }
 
-fn authz_req(user_id: UserId, prism_id: Uuid, action: &str, level: AccessLevel) -> AuthzRequest {
-    resource_request(user_id, "prisms", "prism", prism_id, action, level)
-}
-
 pub(super) async fn require_proposal_editor(
     tx: &mut agents_db::TenantTx<'_>,
     user_id: UserId,
     prism_id: Uuid,
 ) -> Result<(), ApiError> {
-    authorize(
-        tx,
-        &authz_req(user_id, prism_id, "view", AccessLevel::View),
-        ErrorCode::NotFound,
-    )
-    .await?;
-    let decision =
-        RbacStore::authorize(tx, &authz_req(user_id, prism_id, "edit", AccessLevel::Edit))
-            .await
-            .map_err(|_| internal())?;
-    if matches!(decision, AuthzDecision::Allow) {
-        Ok(())
-    } else {
-        Err(ApiError::new(ErrorCode::PermissionDenied))
-    }
+    super::shared::require_prism_edit(tx, user_id, prism_id).await
 }
 
 fn validate_thread_refs(refs: &[MotionProposalThreadRef]) -> Result<(), ApiError> {
