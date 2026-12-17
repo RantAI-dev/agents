@@ -7,13 +7,12 @@
 use std::collections::BTreeMap;
 
 use agents_db::DbPool;
-use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
-use agents_kernel::UserId;
 use agents_motion::{ValidateOptions, validate_scene};
 use agents_prism::motion_export_staging_object_key;
 use serde_json::Value;
 
 use super::export::{EXPORT_OUTPUT_TTL_SECS, MotionExportClaim};
+use super::export_access::requester_may_access_export;
 use super::export_audio::{FrozenExportAudio, verify_export_audio_grant};
 use super::export_identity::{ExportArtifactRow, resolve_saved_export_identity};
 use super::export_verify::VerifiedReport;
@@ -90,32 +89,7 @@ pub async fn complete_motion_export_success(
     if staged.flatten().as_deref() != Some(output_key) {
         return refuse(tx).await;
     }
-    let request_live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM prism_motion_export_requests \
-         WHERE tenant_id = $1 AND export_id = $2 AND requester_user_id = $3 \
-           AND cancelled_at IS NULL)",
-    )
-    .bind(tenant_uuid)
-    .bind(claim.id)
-    .bind(claim.requester_user_id)
-    .fetch_one(tx.conn())
-    .await?;
-    if !request_live {
-        return refuse(tx).await;
-    }
-    let authz = AuthzRequest {
-        user_id: UserId::from_uuid(claim.requester_user_id),
-        feature_key: "prisms".to_owned(),
-        permission: "prism.edit".to_owned(),
-        resource_kind: "prism".to_owned(),
-        resource_id: claim.prism_id,
-        required_level: AccessLevel::Edit,
-        target_org_unit_id: None,
-    };
-    if !RbacStore::authorize_allowed(&mut tx, &authz)
-        .await
-        .map_err(WorkerError::Db)?
-    {
+    if !requester_may_access_export(&mut tx, claim).await? {
         return refuse(tx).await;
     }
     type VersionRow = (

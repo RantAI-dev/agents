@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::artifacts::sha256_bytes_hex;
 use super::export::MotionExportClaim;
+use super::export_access::requester_may_access_export;
 use super::export_audio::{FrozenExportAudio, verify_export_audio_grant};
 use super::export_claim::{AttemptControl, AttemptPoll, stage_gate};
 use super::export_identity::{ExportArtifactRow, resolve_saved_export_identity};
@@ -55,6 +56,15 @@ pub(crate) async fn load_export_inputs(
     );
     let row: Option<VersionRow> = {
         let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
+        // Requester edit access and the live request are required before reading any input.
+        if !requester_may_access_export(&mut tx, claim).await? {
+            tx.rollback().await?;
+            return Ok(InputLoad::Failure(JobFailure::new(
+                "motion_invalid",
+                "motion_invalid",
+                false,
+            )));
+        }
         let row = sqlx::query_as(
             "SELECT p.kind, p.deleted_at, v.body_content, v.content_sha256, v.design_snapshot_json, \
                     v.validation_status \

@@ -661,7 +661,30 @@ async fn motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs() -> Test
     let job_b: Uuid = serde_json::from_value(created.get("id").cloned().ok_or("job id")?)?;
 
     // Reads still work for the disabled tenant: finished export list, read and download.
-    let content_sha = sha256_hex(scene.to_string().as_bytes());
+    let (content_sha, build_key): (String, String) = {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+        let (body, content_sha, design_snapshot): (String, String, Option<Value>) = sqlx::query_as(
+            "SELECT body_content, content_sha256, design_snapshot_json \
+             FROM prism_versions \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_a)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        let parsed = agents_motion::validate_scene(
+            body.as_bytes(),
+            agents_motion::ValidateOptions { max_schema: 2 },
+        )?;
+        let build_key = agents_prism::scene_build_key(
+            &parsed,
+            body.as_bytes(),
+            &std::collections::BTreeMap::new(),
+            design_snapshot.as_ref(),
+        );
+        (content_sha, build_key)
+    };
     let finished = Uuid::now_v7();
     let output = b"verified-mp4".to_vec();
     let output_sha = sha256_hex(&output);
@@ -682,8 +705,8 @@ async fn motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs() -> Test
                 audio_config, manifest_sha256, build_key, engine_fingerprint, status, attempts, \
                 total_frames, completed_frames, output_object_key, output_sha256, output_bytes, \
                 output_duration_ms, expires_at, created_at, updated_at, completed_at) \
-             VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'proof720', 'none', $5, 'build', $6, \
-                     'succeeded', 1, 180, 180, $7, $8, $9, 6000, now() + INTERVAL '1 day', \
+             VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'proof720', 'none', $5, $6, $7, \
+                     'succeeded', 1, 180, 180, $8, $9, $10, 6000, now() + INTERVAL '1 day', \
                      now(), now(), now())",
         )
         .bind(finished)
@@ -691,6 +714,7 @@ async fn motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs() -> Test
         .bind(prism_a)
         .bind(fx.owner_a.as_uuid())
         .bind(&content_sha)
+        .bind(&build_key)
         .bind(agents_motion::ENGINE_FINGERPRINT)
         .bind(&key)
         .bind(&output_sha)
@@ -748,7 +772,7 @@ async fn motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs() -> Test
                    (id, tenant_id, prism_id, version, requester_user_id, request_id, format, \
                     profile, audio_config, manifest_sha256, build_key, engine_fingerprint, \
                     status, attempts, total_frames) \
-                 VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'proof720', 'none', $5, 'build-queued', $6, \
+                 VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'delivery1080', 'none', $5, $6, $7, \
                          'queued', 0, 180)",
             )
             .bind(queued_a)
@@ -756,6 +780,7 @@ async fn motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs() -> Test
             .bind(prism_a)
             .bind(fx.owner_a.as_uuid())
             .bind(&content_sha)
+            .bind(&build_key)
             .bind(agents_motion::ENGINE_FINGERPRINT)
             .execute(tx.conn())
             .await?;

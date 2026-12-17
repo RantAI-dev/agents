@@ -32,6 +32,13 @@ pub enum ExportIdentityError {
     Unavailable,
 }
 
+fn is_lower_hex_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Resolves the export identity from the persisted artifact row, rejecting any build that cannot
 /// be verified against the immutable source, media hashes, fonts and saved engine.
 ///
@@ -46,6 +53,9 @@ pub fn resolve_saved_export_identity(
     still_hashes: &BTreeMap<String, String>,
     design_snapshot: Option<&Value>,
 ) -> Result<ResolvedExportIdentity, ExportIdentityError> {
+    if !is_lower_hex_sha256(manifest_sha256) {
+        return Err(ExportIdentityError::Unavailable);
+    }
     match artifact {
         Some(row) => {
             if row.state != "ready" {
@@ -57,7 +67,7 @@ pub fn resolve_saved_export_identity(
             let saved_build = row
                 .build_key
                 .as_deref()
-                .filter(|value| !value.trim().is_empty())
+                .filter(|value| is_lower_hex_sha256(value))
                 .ok_or(ExportIdentityError::Unavailable)?;
             let media_manifest = motion_media_manifest_sha256(still_hashes);
             if let Some(media) = row.normalized_media_sha256.as_deref()

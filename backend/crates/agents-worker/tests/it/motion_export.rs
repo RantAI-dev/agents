@@ -1367,5 +1367,5 @@ async fn export_cleanup_due_tenants_only_returns_tenants_with_due_work() -> Resu
 #[path = "motion_export_audit.rs"]
 mod audit;
 
-#[path = "motion_export_reaudit.rs"]
+#[path = "motion_export_reaudit/mod.rs"]
 mod reaudit;

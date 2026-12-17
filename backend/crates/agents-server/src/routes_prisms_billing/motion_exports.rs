@@ -6,12 +6,8 @@ use agents_core::authz::AuthzDecision;
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::{AccessLevel, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
-use agents_motion::ENGINE_FINGERPRINT;
 use agents_prism::{ValidateOptions, validate_scene};
-use agents_worker::motion::{
-    FrozenExportAudio, MotionCapability, MotionFileError, revalidate_version_files,
-    verify_export_audio_grant,
-};
+use agents_worker::motion::{MotionCapability, MotionFileError, revalidate_version_files};
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -26,11 +22,14 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::idempotency;
-use super::motion_export_access::{ResolvedAudio, reserve_export_quota, resolve_audio};
+use super::motion_export_access::{
+    ResolvedAudio, requeue_export_for_requester, reserve_export_quota, resolve_audio,
+    verify_frozen_audio_row,
+};
 use super::motion_export_dto::{
     CreateMotionExportRequest, MotionExportDto, MotionExportErrorDto, MotionExportProfile,
 };
-use super::motion_export_identity::resolve_export_identity;
+use super::motion_export_identity::{resolve_export_identity, verify_download_export_identity};
 use super::shared::{authenticate, authorize, require_prism_edit, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
@@ -41,37 +40,37 @@ const EXPORT_RETRY_AFTER_MS: i64 = 1_000;
 #[derive(Debug, sqlx::FromRow)]
 pub(super) struct ExportRow {
     pub(super) id: Uuid,
-    prism_id: Uuid,
-    version: i32,
-    requester_user_id: Uuid,
-    request_id: String,
+    pub(super) prism_id: Uuid,
+    pub(super) version: i32,
+    pub(super) requester_user_id: Uuid,
+    pub(super) request_id: String,
     format: String,
     profile: String,
-    audio_config: String,
-    audio_object_key: Option<String>,
-    audio_mime: Option<String>,
-    audio_byte_size: Option<i64>,
-    audio_sha256: Option<String>,
-    audio_file_id: Option<Uuid>,
-    audio_source_kind: Option<String>,
-    audio_authorized_user_id: Option<Uuid>,
-    manifest_sha256: String,
-    build_key: String,
-    engine_fingerprint: String,
+    pub(super) audio_config: String,
+    pub(super) audio_object_key: Option<String>,
+    pub(super) audio_mime: Option<String>,
+    pub(super) audio_byte_size: Option<i64>,
+    pub(super) audio_sha256: Option<String>,
+    pub(super) audio_file_id: Option<Uuid>,
+    pub(super) audio_source_kind: Option<String>,
+    pub(super) audio_authorized_user_id: Option<Uuid>,
+    pub(super) manifest_sha256: String,
+    pub(super) build_key: String,
+    pub(super) engine_fingerprint: String,
     version_validation_status: String,
-    status: String,
+    pub(super) status: String,
     stage: Option<String>,
     attempts: i32,
     completed_frames: i32,
     total_frames: i32,
     error_code: Option<String>,
     error_reason: Option<String>,
-    output_object_key: Option<String>,
+    pub(super) output_object_key: Option<String>,
     output_sha256: Option<String>,
     output_bytes: Option<i64>,
     output_duration_ms: Option<i64>,
-    expires_at: Option<DateTime<Utc>>,
-    output_expired_at: Option<DateTime<Utc>>,
+    pub(super) expires_at: Option<DateTime<Utc>>,
+    pub(super) output_expired_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     started_at: Option<DateTime<Utc>>,
@@ -460,10 +459,15 @@ async fn create_motion_export(
             .await
             .map_err(|_| internal())?;
         if let Some(mut row) = existing {
+            let frozen_audio_valid = match verify_frozen_audio_row(tx.conn(), tenant, &row).await {
+                Ok(()) => true,
+                Err(MotionFileError::NotFound) => false,
+                Err(MotionFileError::Internal) => return Err(internal()),
+            };
             if row.status == "succeeded" {
-                let expired =
-                    row.output_expired_at.is_some() || row.expires_at.is_none_or(|at| at <= Utc::now());
-                let unavailable = if expired {
+                let expired = row.output_expired_at.is_some()
+                    || row.expires_at.is_none_or(|at| at <= Utc::now());
+                let output_unavailable = if expired {
                     true
                 } else if let Some(object_key) = row.output_object_key.as_deref() {
                     match state.storage.get(object_key).await {
@@ -479,35 +483,29 @@ async fn create_motion_export(
                 } else {
                     true
                 };
-                if unavailable {
-                    reserve_export_quota(
+                if !frozen_audio_valid || output_unavailable {
+                    reserve_export_quota(tx.conn(), tenant, principal.user_id).await?;
+                    let requested_audio_config =
+                        audio.as_ref().map_or("none", |value| value.config.as_str());
+                    if requested_audio_config != row.audio_config {
+                        return Err(internal());
+                    }
+                    requeue_export_for_requester(
                         tx.conn(),
                         tenant,
+                        id,
+                        row.id,
                         principal.user_id,
-                        Some(row.requester_user_id),
+                        &req_id,
+                        audio.as_ref(),
                     )
                     .await?;
-                    sqlx::query(
-                        "UPDATE prism_motion_exports \
-                         SET status = 'queued', stage = NULL, cancel_requested = false, attempts = 0, \
-                             completed_frames = 0, lease_token = NULL, lease_expires_at = NULL, \
-                             heartbeat_at = NULL, run_after = now(), error_code = NULL, \
-                             error_reason = NULL, verification_json = NULL, output_object_key = NULL, \
-                             output_sha256 = NULL, output_bytes = NULL, output_duration_ms = NULL, \
-                             expires_at = NULL, output_expired_at = now(), completed_at = NULL, \
-                             cache_generation = cache_generation + 1, updated_at = now() \
-                         WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 AND status = 'succeeded'",
-                    )
-                    .bind(tenant)
-                    .bind(id)
-                    .bind(row.id)
-                    .execute(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
                     row = fetch_export(tx.conn(), tenant, id, row.id, false)
                         .await?
                         .ok_or_else(internal)?;
                 }
+            } else if !frozen_audio_valid {
+                return Err(ApiError::new(ErrorCode::NotFound));
             }
             sqlx::query(
                 "INSERT INTO prism_motion_export_requests \
@@ -528,7 +526,7 @@ async fn create_motion_export(
             tx.commit().await.map_err(|_| internal())?;
             return Ok((StatusCode::ACCEPTED, Json(dto)).into_response());
         }
-        reserve_export_quota(tx.conn(), tenant, principal.user_id, None).await?;
+        reserve_export_quota(tx.conn(), tenant, principal.user_id).await?;
         let export_id = Uuid::now_v7();
         let row = insert_export(
             tx.conn(),
@@ -816,84 +814,27 @@ async fn download_motion_export(
                 MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
                 MotionFileError::Internal => internal(),
             })?;
-        let artifact_present: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM prism_motion_artifacts \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3)",
+        verify_download_export_identity(
+            tx.conn(),
+            tenant,
+            id,
+            row.version,
+            &body,
+            &scene,
+            &still_hashes,
+            design_snapshot.as_ref(),
+            &content_sha,
+            &row.manifest_sha256,
+            &row.build_key,
+            &row.engine_fingerprint,
         )
-        .bind(tenant)
-        .bind(id)
-        .bind(row.version)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        if artifact_present {
-            let (resolved_build, resolved_engine) = resolve_export_identity(
-                tx.conn(),
-                tenant,
-                id,
-                row.version,
-                &body,
-                &scene,
-                &still_hashes,
-                design_snapshot.as_ref(),
-                &content_sha,
-            )
+        .await?;
+        verify_frozen_audio_row(tx.conn(), tenant, &row)
             .await
-            .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
-            if resolved_engine != row.engine_fingerprint {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            }
-            // Production jobs record a full digest; direct/legacy fixture rows with a shorthand
-            // key still recheck the saved engine and artifact availability above.
-            let well_formed_build = row.build_key.len() == 64
-                && row.build_key.bytes().all(|byte| byte.is_ascii_hexdigit());
-            if well_formed_build
-                && (resolved_build != row.build_key || row.manifest_sha256 != content_sha)
-            {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            }
-        } else if !scene.assets.is_empty()
-            || !still_hashes.is_empty()
-            || row.engine_fingerprint != ENGINE_FINGERPRINT
-        {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-        if row.audio_config != "none" {
-            let (
-                Some(file_id),
-                Some(source_kind),
-                Some(authorized_user_id),
-                Some(object_key),
-                Some(mime),
-                Some(byte_size),
-            ) = (
-                row.audio_file_id,
-                row.audio_source_kind.as_deref(),
-                row.audio_authorized_user_id,
-                row.audio_object_key.as_deref(),
-                row.audio_mime.as_deref(),
-                row.audio_byte_size,
-            )
-            else {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            };
-            let frozen = FrozenExportAudio {
-                file_id,
-                source_kind,
-                authorized_user_id,
-                config: &row.audio_config,
-                object_key,
-                mime,
-                byte_size,
-                sha256: row.audio_sha256.as_deref(),
-            };
-            verify_export_audio_grant(tx.conn(), tenant, &frozen)
-                .await
-                .map_err(|err| match err {
-                    MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
-                    MotionFileError::Internal => internal(),
-                })?;
-        }
+            .map_err(|err| match err {
+                MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
+                MotionFileError::Internal => internal(),
+            })?;
         let download_decision = RbacStore::authorize(
             &mut tx,
             &resource_request(

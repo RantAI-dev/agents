@@ -81,3 +81,49 @@ pub(super) async fn resolve_export_identity(
     .map_err(|_| media_not_ready())?;
     Ok((resolved.build_key, resolved.engine_fingerprint))
 }
+
+/// Verifies that a stored export's saved manifest, build key and engine all match the version's
+/// actual immutable source, media and saved artifact identity. Source-only versions follow the
+/// same rule and have no shorthand fallback.
+///
+/// # Errors
+/// Returns not found for any unknown, inconsistent, malformed or mismatched identity.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "verification compares every persisted export identity field to the version source"
+)]
+pub(super) async fn verify_download_export_identity(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    prism_id: Uuid,
+    version: i32,
+    body: &str,
+    scene: &Scene,
+    still_hashes: &BTreeMap<String, String>,
+    design_snapshot: Option<&Value>,
+    content_sha: &str,
+    saved_manifest_sha: &str,
+    saved_build_key: &str,
+    saved_engine: &str,
+) -> Result<(), ApiError> {
+    if saved_manifest_sha != content_sha {
+        return Err(ApiError::new(ErrorCode::NotFound));
+    }
+    let (resolved_build, resolved_engine) = resolve_export_identity(
+        conn,
+        tenant,
+        prism_id,
+        version,
+        body,
+        scene,
+        still_hashes,
+        design_snapshot,
+        content_sha,
+    )
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
+    if resolved_build != saved_build_key || resolved_engine != saved_engine {
+        return Err(ApiError::new(ErrorCode::NotFound));
+    }
+    Ok(())
+}
