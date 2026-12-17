@@ -380,7 +380,7 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
     // Date range filter: a row written for yesterday is returned only by a range containing it.
     sqlx::query(
         "SELECT record_motion_pilot_client_samples($1, ARRAY['warm_seek'], \
-         ARRAY['desktop'], ARRAY[1], ARRAY[1])",
+         ARRAY['desktop'], ARRAY[1], ARRAY[1], ARRAY[0], ARRAY[0])",
     )
     .bind(yesterday)
     .execute(fx.pool.raw_pool())
@@ -638,7 +638,8 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
             "created_at",
             "updated_at",
             "over_budget_count",
-            "slow_frame_count"
+            "slow_frame_count",
+            "bucket_namespace"
         ]
     );
     let app_select = sqlx::query("SELECT 1 FROM motion_pilot_histograms LIMIT 1")
