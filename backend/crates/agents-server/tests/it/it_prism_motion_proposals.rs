@@ -189,6 +189,18 @@ async fn motion_proposal_context_is_minimal_and_masks_pii() -> Result<(), Box<dy
         "system prompt: {system}"
     );
     let user = fx.stub.user_content(0);
+    assert!(
+        user.contains("operationSchema"),
+        "operation schema present: {user}"
+    );
+    assert!(
+        user.contains("\"replaceKeys\"") && user.contains("\"durationFrames\""),
+        "exact operation fields present: {user}"
+    );
+    assert!(
+        user.contains("\"workedExample\"") && user.contains("\"hr_card\""),
+        "worked replaceKeys example present: {user}"
+    );
     assert!(user.contains("SELECTED_A"), "selected note present: {user}");
     assert!(user.contains("[EMAIL_"), "PII masked: {user}");
     assert!(
@@ -290,10 +302,12 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
         .await?;
 
     // Out-of-scope: editing a layer in the same shot that the selected layer thread does not allow.
-    fx.stub.enqueue(&motion_reply(
+    let out_of_scope = motion_reply(
         vec![headline_op("OUT_OF_SCOPE")],
         vec![(root_a.id, "addressed", "Changed the headline.")],
-    ))?;
+    );
+    fx.stub.enqueue(&out_of_scope)?;
+    fx.stub.enqueue(&out_of_scope)?;
     let failed = fx
         .create_ready_proposal(prism_id, vec![thread_ref(&root_a)], json!({}))
         .await?;
@@ -318,10 +332,12 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
     assert_eq!(fx.versions(prism_id).await?.len(), 1);
 
     // Unauthorized operation name.
-    fx.stub.enqueue(&motion_reply(
+    let unknown_operation = motion_reply(
         vec![json!({"op": "publishFilm", "sceneId": "reveal"})],
         vec![(root_a.id, "addressed", "Published.")],
-    ))?;
+    );
+    fx.stub.enqueue(&unknown_operation)?;
+    fx.stub.enqueue(&unknown_operation)?;
     let failed = fx
         .create_ready_proposal(prism_id, vec![thread_ref(&root_a)], json!({}))
         .await?;
@@ -347,13 +363,15 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
     );
 
     // Unknown field / external resource on an allowlisted operation.
-    fx.stub.enqueue(&motion_reply(
+    let unknown_field = motion_reply(
         vec![json!({
             "op": "replaceText", "sceneId": "reveal", "layerId": "can",
             "text": "x", "url": "https://evil.test"
         })],
         vec![(root_a.id, "addressed", "Changed.")],
-    ))?;
+    );
+    fx.stub.enqueue(&unknown_field)?;
+    fx.stub.enqueue(&unknown_field)?;
     let failed = fx
         .create_ready_proposal(prism_id, vec![thread_ref(&root_a)], json!({}))
         .await?;
@@ -376,10 +394,12 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
 
     // Approval-gated duration remains rejected without the flag and succeeds with it.
     let duration_op = json!({"op": "setShotDuration", "sceneId": "reveal", "durationFrames": 120});
-    fx.stub.enqueue(&motion_reply(
+    let duration_reply = motion_reply(
         vec![duration_op.clone()],
         vec![(root_a.id, "addressed", "Shortened reveal.")],
-    ))?;
+    );
+    fx.stub.enqueue(&duration_reply)?;
+    fx.stub.enqueue(&duration_reply)?;
     let failed = fx
         .create_ready_proposal(prism_id, vec![thread_ref(&root_a)], json!({}))
         .await?;
@@ -423,10 +443,12 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
     // Approval-gated setParent: rejected without the flag, accepted with it.
     let parent_op =
         json!({"op": "setParent", "sceneId": "reveal", "layerId": "can", "parent": null});
-    fx.stub.enqueue(&motion_reply(
+    let parent_reply = motion_reply(
         vec![parent_op.clone()],
         vec![(root_a.id, "addressed", "Detached.")],
-    ))?;
+    );
+    fx.stub.enqueue(&parent_reply)?;
+    fx.stub.enqueue(&parent_reply)?;
     let failed = fx
         .create_ready_proposal(prism_id, vec![thread_ref(&root_a)], json!({}))
         .await?;
@@ -478,10 +500,12 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
         "width": 800,
         "height": 1200
     });
-    fx.stub.enqueue(&motion_reply(
+    let asset_reply = motion_reply(
         vec![asset_op.clone()],
         vec![(asset_root.id, "addressed", "Replaced pack.")],
-    ))?;
+    );
+    fx.stub.enqueue(&asset_reply)?;
+    fx.stub.enqueue(&asset_reply)?;
     let failed = fx
         .create_ready_proposal(asset_prism, vec![thread_ref(&asset_root)], json!({}))
         .await?;
@@ -501,10 +525,12 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
             .any(|text| text.contains("approval_required")),
         "asset approval diagnostic: {failed}"
     );
-    fx.stub.enqueue(&motion_reply(
+    let asset_reply = motion_reply(
         vec![asset_op.clone()],
         vec![(asset_root.id, "addressed", "Replaced pack.")],
-    ))?;
+    );
+    fx.stub.enqueue(&asset_reply)?;
+    fx.stub.enqueue(&asset_reply)?;
     let no_file = fx
         .create_ready_proposal(
             asset_prism,
@@ -1253,5 +1279,139 @@ async fn motion_direct_overrides_use_operations_allowlist_and_version_guard()
         .await?;
     assert_eq!(status, StatusCode::CONFLICT, "{stale}");
     assert_eq!(fx.versions(prism_id).await?.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_proposal_repairs_one_wrong_field_then_succeeds() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_motion_prism(&scene_multi()).await?;
+    let root = fx
+        .add_root(prism_id, &can_anchor(), "Keep the can upright.")
+        .await?;
+    let wrong = motion_reply(
+        vec![json!({
+            "op": "replaceKeys",
+            "sceneId": "reveal",
+            "layerId": "can",
+            "property": "rotation",
+            "durationFrames": 24,
+            "keys": [{"frame": 0, "value": 0, "ease": "hold"}]
+        })],
+        vec![(root.id, "addressed", "Kept the can upright.")],
+    );
+    fx.stub.enqueue(&wrong)?;
+    fx.stub.enqueue(&motion_reply(
+        vec![rotation_op(0.0)],
+        vec![(root.id, "addressed", "Kept the can upright.")],
+    ))?;
+    let ready = fx
+        .create_ready_proposal(prism_id, vec![thread_ref(&root)], json!({}))
+        .await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(
+        fx.stub.bodies().len(),
+        2,
+        "one initial call plus exactly one repair"
+    );
+    let first_user = fx.stub.user_content(0);
+    assert!(
+        first_user.contains("operationSchema") && first_user.contains("workedExample"),
+        "first call carries schema and worked example"
+    );
+    assert!(
+        first_user.contains("\"durationFrames\""),
+        "schema names setShotDuration field"
+    );
+    let repair_user = fx.stub.user_content(1);
+    assert!(
+        repair_user.contains("unknown_field \"durationFrames\" at /operations/0"),
+        "repair prompt carries named diagnostic: {repair_user}"
+    );
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let usage_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM usage_events \
+         WHERE tenant_id = $1 AND user_id = $2 AND purpose = 'prism_motion_proposal'",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(fx.owner.as_uuid())
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(usage_rows, 2, "initial call and repair are both counted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_proposal_fails_after_one_repair_with_clear_outcomes() -> Result<(), Box<dyn Error>>
+{
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_motion_prism(&scene_multi()).await?;
+    let root = fx
+        .add_root(prism_id, &can_anchor(), "Keep the can upright.")
+        .await?;
+    let wrong = motion_reply(
+        vec![json!({
+            "op": "replaceKeys",
+            "sceneId": "reveal",
+            "layerId": "can",
+            "property": "rotation",
+            "durationFrames": 24,
+            "keys": [{"frame": 0, "value": 0, "ease": "hold"}]
+        })],
+        vec![(root.id, "addressed", "Kept the can upright.")],
+    );
+    fx.stub.enqueue(&wrong)?;
+    fx.stub.enqueue(&wrong)?;
+    let failed = fx
+        .create_ready_proposal(prism_id, vec![thread_ref(&root)], json!({}))
+        .await?;
+    assert_eq!(
+        fx.stub.bodies().len(),
+        2,
+        "only one repair is allowed after the initial call"
+    );
+    assert_eq!(
+        failed.get("state").and_then(Value::as_str),
+        Some("failed"),
+        "{failed}"
+    );
+    assert_eq!(
+        failed.get("errorCode").and_then(Value::as_str),
+        Some("motion_invalid"),
+        "{failed}"
+    );
+    let diagnostics: Vec<&str> = failed
+        .get("diagnostics")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|text| text.contains("unknown_field \"durationFrames\" at /operations/0")),
+        "failed diagnostics name the field: {diagnostics:?}"
+    );
+    let outcomes = failed
+        .get("outcomes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        outcomes.is_empty(),
+        "failed proposal must not keep addressed outcomes: {failed}"
+    );
+    assert!(
+        !failed.to_string().contains("\"addressed\""),
+        "failed DTO must not surface addressed: {failed}"
+    );
     Ok(())
 }
