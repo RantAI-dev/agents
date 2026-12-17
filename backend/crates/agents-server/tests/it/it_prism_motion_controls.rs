@@ -94,7 +94,7 @@ async fn motion_authoring_switch_gates_storyboard_and_artifact_creation() -> Tes
             &format!("/v1/chats/{chat_a}/motion/storyboards/{board_a}/draft"),
             Some(&fx.tok_a),
             Some(json!({"expectedRevision": 1})),
-            None,
+            Some(&format!("draft-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
@@ -119,7 +119,7 @@ async fn motion_authoring_switch_gates_storyboard_and_artifact_creation() -> Tes
             &format!("/v1/chats/{chat_b}/motion/storyboards/{board_b}/draft"),
             Some(&fx.tok_b),
             Some(json!({"expectedRevision": 1})),
-            None,
+            Some(&format!("draft-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{value}");

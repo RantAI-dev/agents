@@ -12,6 +12,7 @@ import {
   type ValidateDeckResponse,
 } from "@rantai/api-client";
 import type { components } from "@rantai/contracts";
+import { newKey } from "./motion/composer";
 import { starterScene } from "./motion/starter";
 
 export type DeckDocument = components["schemas"]["DeckDocument"];
@@ -206,18 +207,27 @@ export async function loadPrisms(api: RantaiApi, query?: string): Promise<PrismD
 
 export async function createPrismFrom(
   api: RantaiApi,
-  input: { title: string; kind: PrismKind; designSystemId?: string | null },
+  input: {
+    title: string;
+    kind: PrismKind;
+    designSystemId?: string | null;
+    idempotencyKey?: string;
+  },
 ): Promise<PrismDto> {
   const title = input.title.trim() || "Untitled";
   const bodyContent = starterBody(input.kind, title);
-  return api.createPrism({
-    title,
-    kind: input.kind,
-    bodyContent,
-    entryFile: entryFileFor(input.kind),
-    files: await manifestFor(input.kind, bodyContent),
-    ...(input.designSystemId ? { designSystemId: input.designSystemId } : {}),
-  });
+  const key = input.kind === "motion" ? (input.idempotencyKey ?? newKey()) : undefined;
+  return api.createPrism(
+    {
+      title,
+      kind: input.kind,
+      bodyContent,
+      entryFile: entryFileFor(input.kind),
+      files: await manifestFor(input.kind, bodyContent),
+      ...(input.designSystemId ? { designSystemId: input.designSystemId } : {}),
+    },
+    key,
+  );
 }
 
 export async function duplicatePrismFrom(

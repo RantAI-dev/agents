@@ -96,7 +96,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
     assert_eq!(version.body_content, good);
 
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -104,6 +104,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
                 "kind": "motion", "title": "Studio Motion", "entryFile": "motion.json",
                 "bodyContent": bad, "files": []
             })),
+            &format!("motion-save-{}", Uuid::now_v7()),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
@@ -114,7 +115,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
     );
 
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -122,6 +123,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
                 "kind": "motion", "title": "Studio Motion", "entryFile": "motion.json",
                 "bodyContent": good, "files": []
             })),
+            &format!("motion-save-{}", Uuid::now_v7()),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -225,7 +227,7 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
     };
     // Owner positive control: schema 1 is always accepted.
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -233,13 +235,14 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
                 "kind": "motion", "title": "Motion One", "entryFile": "motion.json",
                 "bodyContent": scene_schema(1), "files": []
             })),
+            &format!("motion-schema-{}", Uuid::now_v7()),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
     let prism_id = id(&value)?;
 
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -247,6 +250,7 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
                 "kind": "motion", "title": "Motion Two", "entryFile": "motion.json",
                 "bodyContent": scene_schema(2), "files": []
             })),
+            &format!("motion-schema-{}", Uuid::now_v7()),
         )
         .await?;
     if mode == "default" {

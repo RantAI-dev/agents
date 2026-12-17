@@ -302,7 +302,7 @@ impl Fx {
                     "kind": kind, "title": title, "entryFile": entry_file,
                     "bodyContent": body, "files": []
                 })),
-                None,
+                Some(&format!("access-create-{}", Uuid::now_v7())),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
@@ -1283,6 +1283,71 @@ async fn motion_stills_revalidate_live_file_lifecycle_for_members_and_invites()
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, b"still-v1");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_creation_requires_idempotency_key_and_other_kinds_stay_optional()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let body = json!({
+        "kind": "motion", "title": "Keyed Film", "entryFile": "motion.json",
+        "bodyContent": scene("#ffd382").to_string(), "files": []
+    });
+    let (status, missing) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(body.clone()),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(error_code(&missing), "idempotency_key_required");
+    let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM prisms WHERE tenant_id = $1")
+        .bind(fx.tenant.as_uuid())
+        .fetch_one(tx.conn())
+        .await?;
+    tx.commit().await?;
+    assert_eq!(rows, 0, "a refused creation must not leave a prism row");
+
+    // Positive control: the same request with a key creates the Motion Prism.
+    let key = format!("create-{}", Uuid::now_v7());
+    let (status, created) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(body),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created.get("kind").and_then(Value::as_str), Some("motion"));
+
+    // Non-motion Prism creation stays unchanged and needs no key.
+    let html = json!({
+        "kind": "html", "title": "Unkeyed HTML", "entryFile": "index.html",
+        "bodyContent": "<h1>Hello</h1>", "files": []
+    });
+    let (status, created_html) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(html),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created_html}");
+    assert_eq!(
+        created_html.get("kind").and_then(Value::as_str),
+        Some("html")
+    );
     Ok(())
 }
 

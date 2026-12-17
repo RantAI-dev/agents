@@ -280,7 +280,7 @@ async fn storyboard_create_edit_occ_access_and_create_draft_v1() -> Result<(), B
             &format!("{path}/draft"),
             Some(&fx.tok_owner),
             Some(json!({"expectedRevision": 2})),
-            None,
+            Some(&format!("draft-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
@@ -369,6 +369,7 @@ async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Err
         let barrier = Arc::clone(&barrier);
         let fx_ref = &fx;
         let path = path.clone();
+        let key = format!("concurrent-draft-{}", Uuid::now_v7());
         futures.push(Box::pin(async move {
             barrier.wait().await;
             fx_ref
@@ -377,7 +378,7 @@ async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Err
                     &path,
                     Some(&fx_ref.tok_owner),
                     Some(json!({"expectedRevision": 1})),
-                    None,
+                    Some(&key),
                 )
                 .await
         }));
@@ -423,7 +424,7 @@ async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Err
             &path,
             Some(&fx.tok_owner),
             Some(json!({"expectedRevision": 1})),
-            None,
+            Some(&format!("draft-replay-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{replay}");
@@ -1283,6 +1284,62 @@ async fn storyboard_asset_refs_require_actor_rights_before_metadata_or_model()
             Some(&fx.tok_owner),
             Some(json!({"expectedRevision": 3})),
             Some(&format!("draft-ok-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let ready = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(motion_prism_count(&fx).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn storyboard_draft_requires_idempotency_key_before_claiming() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (chat, created) = create_storyboard(&fx, "Bright by nature.").await?;
+    let storyboard_id: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("storyboard id")?)?;
+    let path = format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}/draft");
+    let (status, missing) = fx
+        .call(
+            Method::POST,
+            &path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 1})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(error_code(&missing), "idempotency_key_required");
+    assert_eq!(motion_prism_count(&fx).await?, 0);
+    let (status, still) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{still}");
+    assert_eq!(still.get("state").and_then(Value::as_str), Some("draft"));
+
+    // Positive control: the same draft with a key builds v1.
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let key = format!("draft-{}", Uuid::now_v7());
+    let (status, accepted) = fx
+        .call(
+            Method::POST,
+            &path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 1})),
+            Some(&key),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");

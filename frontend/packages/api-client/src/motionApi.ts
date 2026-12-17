@@ -112,10 +112,18 @@ export function createMotionMethods(
           body,
         }),
       ),
-    draftMotionStoryboard: (chatId: string, storyboardId: string, expectedRevision: number) =>
+    draftMotionStoryboard: (
+      chatId: string,
+      storyboardId: string,
+      expectedRevision: number,
+      idempotencyKey: string,
+    ) =>
       unwrap(
         client.POST("/v1/chats/{id}/motion/storyboards/{storyboardId}/draft", {
-          params: { path: { id: chatId, storyboardId } },
+          params: {
+            path: { id: chatId, storyboardId },
+            header: { "Idempotency-Key": idempotencyKey },
+          },
           body: { expectedRevision },
         }),
       ),

@@ -352,11 +352,16 @@ async fn update_motion_storyboard(
 #[utoipa::path(
     post, path = "/v1/chats/{id}/motion/storyboards/{storyboardId}/draft", tag = "prisms",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path), ("storyboardId" = Uuid, Path)),
+    params(
+        ("id" = Uuid, Path),
+        ("storyboardId" = Uuid, Path),
+        ("Idempotency-Key" = String, Header, description = "Scopes replay of one draft request")
+    ),
     request_body = CreateMotionStoryboardDraftRequest,
     responses(
         (status = 202, body = MotionStoryboardDto),
-        (status = 400), (status = 401), (status = 404), (status = 409)
+        (status = 400, description = "Missing Idempotency-Key or invalid request"),
+        (status = 401), (status = 404), (status = 409)
     )
 )]
 async fn create_motion_storyboard_draft(
@@ -377,27 +382,22 @@ async fn create_motion_storyboard_draft(
     };
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let idem_key = idempotency::optional_key(&headers)?;
+        let key = idempotency::optional_key(&headers)?
+            .ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_owned_chat(tx.conn(), tenant, principal.user_id.as_uuid(), chat_id).await?;
-        let scope_key = match idem_key {
-            Some(key) => {
-                let payload = json!({ "expectedRevision": body.expected_revision });
-                let scope = idempotency::Scope {
-                    actor: format!("user:{}", principal.user_id.as_uuid()),
-                    action: "prism.motion.storyboard.draft",
-                    resource: format!("chat:{chat_id}:storyboard:{storyboard_id}"),
-                    key,
-                    request_sha256: idempotency::request_hash(&payload)?,
-                };
-                if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope).await? {
-                    return Ok(idempotency::replay_response(replay));
-                }
-                Some(scope)
-            }
-            None => None,
+        let payload = json!({ "expectedRevision": body.expected_revision });
+        let scope_key = idempotency::Scope {
+            actor: format!("user:{}", principal.user_id.as_uuid()),
+            action: "prism.motion.storyboard.draft",
+            resource: format!("chat:{chat_id}:storyboard:{storyboard_id}"),
+            key,
+            request_sha256: idempotency::request_hash(&payload)?,
         };
+        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
+            return Ok(idempotency::replay_response(replay));
+        }
         super::motion_admission::admit_storyboard_revision(
             tx.conn(),
             tenant,
@@ -460,10 +460,8 @@ async fn create_motion_storyboard_draft(
             .await?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         let dto = storyboard_dto(&current)?;
-        if let Some(scope) = &scope_key {
-            let body_value = serde_json::to_value(&dto).map_err(|_| internal())?;
-            idempotency::store(tx.conn(), tenant, scope, 202, &body_value).await?;
-        }
+        let body_value = serde_json::to_value(&dto).map_err(|_| internal())?;
+        idempotency::store(tx.conn(), tenant, &scope_key, 202, &body_value).await?;
         tx.commit().await.map_err(|_| internal())?;
         if let Some(claim) = claim {
             super::motion_storyboard_generate::spawn_draft(

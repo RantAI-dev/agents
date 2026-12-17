@@ -286,6 +286,7 @@ describe("the storyboard card", () => {
     await h.store.createDraft();
     const post = h.seen.find((r) => r.method === "POST");
     expect(post?.body).toEqual({ expectedRevision: 1 });
+    expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
     expect(h.store.getSnapshot().board?.state).toBe("building");
     expect(h.html()).toContain("Building the draft. It opens here when it&#x27;s ready.");
     expect(h.html()).toContain('aria-busy="true"');
@@ -323,6 +324,27 @@ describe("the storyboard card", () => {
     expect(h.opened).toEqual([]);
     h.store.startEdit();
     expect(h.store.getSnapshot().edit).not.toBeNull();
+  });
+
+  test("a retried Create draft reuses the same client key", async () => {
+    let attempts = 0;
+    const h = harness({
+      draft: () => {
+        attempts += 1;
+        if (attempts === 1) return errorEnvelope(500, "internal", "Nope");
+        return json(board({ state: "building", retryAfterMs: 1200 }), 202);
+      },
+    });
+    await h.store.reload();
+    await h.store.createDraft();
+    expect(h.store.getSnapshot().problem).toEqual({ kind: "offline" });
+    await h.store.createDraft();
+    const posts = h.seen.filter((r) => r.method === "POST" && r.path.endsWith("/draft"));
+    expect(posts).toHaveLength(2);
+    expect(posts[0]?.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(posts[1]?.headers.get("Idempotency-Key")).toBe(
+      posts[0]?.headers.get("Idempotency-Key") ?? "",
+    );
   });
 
   test("a build already started elsewhere is shown, not fought over", async () => {

@@ -4608,6 +4608,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Scopes replay of one draft request",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -4632,7 +4641,7 @@
             }
           },
           "400": {
-            "description": ""
+            "description": "Missing Idempotency-Key or invalid request"
           },
           "401": {
             "description": ""
@@ -10527,6 +10536,20 @@
           "prisms"
         ],
         "operationId": "create_prism",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Required when kind is motion; scopes replay by tenant, actor, action and resource.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10549,7 +10572,7 @@
             }
           },
           "400": {
-            "description": "Invalid manifest or title"
+            "description": "Invalid manifest, title, or missing Idempotency-Key for a Motion Prism"
           },
           "401": {
             "description": "Authentication required"

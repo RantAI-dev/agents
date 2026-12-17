@@ -191,10 +191,11 @@ async fn list_prisms(
     path = "/v1/prisms",
     tag = "prisms",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Required when kind is motion; scopes replay by tenant, actor, action and resource.")),
     request_body = CreatePrismRequest,
     responses(
         (status = 200, description = "Prism and its immutable version 1", body = PrismDto),
-        (status = 400, description = "Invalid manifest or title"),
+        (status = 400, description = "Invalid manifest, title, or missing Idempotency-Key for a Motion Prism"),
         (status = 401, description = "Authentication required")
     )
 )]
@@ -228,7 +229,10 @@ async fn create_prism(
     let stored_body = body.body_content.clone().unwrap_or_default();
     let motion_key = if body.kind == PrismKind::Motion {
         match idempotency::optional_key(&headers) {
-            Ok(key) => key,
+            Ok(Some(key)) => Some(key),
+            Ok(None) => {
+                return ApiError::new(ErrorCode::IdempotencyKeyRequired).into_response(&req_id);
+            }
             Err(err) => return err.into_response(&req_id),
         }
     } else {
