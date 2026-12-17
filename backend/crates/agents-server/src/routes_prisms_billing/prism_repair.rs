@@ -715,6 +715,21 @@ async fn store_repaired_inner(
         let _ = tx.rollback().await;
         return false;
     }
+    if super::motion_version_identity::persist_version_identity(
+        tx.conn(),
+        kind == PrismKind::Motion,
+        tenant,
+        check.prism_id,
+        new_version,
+        &manifest.content_sha256,
+        ctx.design_snapshot.as_ref(),
+    )
+    .await
+    .is_err()
+    {
+        let _ = tx.rollback().await;
+        return false;
+    }
     if kind == PrismKind::Motion
         && agents_worker::motion::store_version_file_grants(
             tx.conn(),

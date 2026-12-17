@@ -21891,6 +21891,76 @@
         },
         "additionalProperties": false
       },
+      "MotionVersionIdentityDto": {
+        "type": "object",
+        "description": "Trustworthy saved-build identity of one Motion version, resolved server-side. A non-ready or\nunverifiable saved build stays explicit unavailable and never names the running engine.",
+        "required": [
+          "version",
+          "state",
+          "sourceSha256",
+          "designRevision",
+          "proofAvailable",
+          "legacyRecovered"
+        ],
+        "properties": {
+          "buildKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "designRevision": {
+            "type": "string"
+          },
+          "engineFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fontManifestHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legacyRecovered": {
+            "type": "boolean"
+          },
+          "mediaManifestSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "posterSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proofAvailable": {
+            "type": "boolean"
+          },
+          "sourceSha256": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "MoveChatProjectRequest": {
         "type": "object",
         "properties": {
@@ -23232,6 +23302,17 @@
               "null"
             ],
             "description": "The model that wrote this version, when an AI did; an AI edit of it asks for the same one."
+          },
+          "motionIdentity": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MotionVersionIdentityDto",
+                "description": "Saved-build identity for Motion versions; absent for other kinds."
+              }
+            ]
           },
           "repairStatus": {
             "type": [

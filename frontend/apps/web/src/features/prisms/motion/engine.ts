@@ -10,6 +10,8 @@ import {
   WASM_URL,
   fontAssetPath,
   initEngine,
+  engineFingerprint as readEngineFingerprint,
+  fontManifestHash as readFontManifestHash,
   toEngineError,
 } from "@rantai/motion-engine";
 import { useEffect, useSyncExternalStore } from "react";
@@ -29,6 +31,9 @@ export type EngineState =
   | { status: "loading" }
   | {
       status: "ready";
+      /** The WebAssembly build loaded on this page; playback and geometry must match it. */
+      engineFingerprint: string;
+      fontManifestHash: string;
       geometryOf: (scene: MotionScene) => MotionGeometry;
       /** The same validator the server runs (`agents-motion`), so the page has no second copy. */
       check: (body: string) => SceneCheck;
@@ -104,6 +109,8 @@ export function readyEngine(fonts: MotionFonts): Extract<EngineState, { status: 
   };
   return {
     status: "ready",
+    engineFingerprint: readEngineFingerprint(),
+    fontManifestHash: readFontManifestHash(),
     geometryOf: (scene) =>
       engineGeometry(MotionFilm.load(JSON.stringify(scene), MAX_READ_SCHEMA, fonts), scene),
     check,
@@ -147,7 +154,12 @@ export function geometryCache() {
   };
   return {
     forget,
-    get(engine: EngineState, version: number, scene: MotionScene | null): MotionGeometry | null {
+    get(
+      engine: EngineState,
+      version: number,
+      scene: MotionScene | null,
+      allowObjects = true,
+    ): MotionGeometry | null {
       if (!scene || engine.status === "loading") return null;
       if (of !== engine) {
         forget();
@@ -156,7 +168,7 @@ export function geometryCache() {
       const known = byVersion.get(version);
       if (known) return known;
       let g = frameOnlyGeometry(scene);
-      if (engine.status === "ready") {
+      if (engine.status === "ready" && allowObjects) {
         try {
           g = engine.geometryOf(scene);
         } catch {

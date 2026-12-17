@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
-use agents_kernel::{ApiError, ErrorCode, PrismId, UserId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, PrismId, UserId};
 use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -866,6 +866,16 @@ async fn accept_motion_proposal(
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Conflict))?;
+        super::motion_version_identity::persist_version_identity(
+            tx.conn(),
+            true,
+            tenant,
+            id,
+            new_version,
+            &manifest.content_sha256,
+            design_snapshot.as_ref(),
+        )
+        .await?;
         agents_worker::motion::store_version_file_grants(
             tx.conn(),
             tenant,
@@ -953,22 +963,22 @@ async fn accept_motion_proposal(
         let resolved_theme =
             agents_sandbox::ResolvedDesignPalette::from_snapshot(design_snapshot.as_ref())
                 .to_var_map();
-        let response = PrismVersionDto {
-            id: version_id,
-            version: new_version,
-            manifest_object_key: manifest.s3_object_key(),
-            content_sha256: manifest.content_sha256,
-            body_content: stored_body,
-            created_at: format_iso_utc(created),
-            entry_file: Some(entry_file),
-            language: None,
-            validation_status: "ok".to_owned(),
-            validation_diagnostics: Vec::new(),
-            repair_status: None,
+        let response = super::motion_version_identity::accepted_version_dto(
+            tx.conn(),
+            tenant,
+            id,
+            version_id,
+            new_version,
+            manifest.s3_object_key(),
+            manifest.content_sha256,
+            stored_body,
+            created,
+            entry_file,
             resolved_theme,
-            model: stored_model.map(ToOwned::to_owned),
-            lineage: lineage_json,
-        };
+            stored_model.map(ToOwned::to_owned),
+            lineage_json,
+        )
+        .await?;
         let body_value = serde_json::to_value(&response).map_err(|_| internal())?;
         idempotency::store(tx.conn(), tenant, &scope_key, 201, &body_value).await?;
         tx.commit().await.map_err(|_| internal())?;

@@ -1,4 +1,9 @@
-import type { CodeLanguage, PrismKind, RantaiApi } from "@rantai/api-client";
+import type {
+  CodeLanguage,
+  MotionVersionIdentityDto,
+  PrismKind,
+  RantaiApi,
+} from "@rantai/api-client";
 import { Badge, Button, Icon, cx } from "@rantai/ui";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { MarkdownBody } from "../workspace/MarkdownBody";
@@ -50,6 +55,8 @@ export interface PrismPreviewProps {
   onErrorsChange?: ((errors: readonly string[]) => void) | undefined;
   /** Motion review: pins, markers and click-to-pin on the player. */
   motionReview?: MotionReview | undefined;
+  /** Saved-build identity for a Motion version. */
+  motionIdentity?: MotionVersionIdentityDto | null | undefined;
 }
 
 /** One live renderer per kind; every untrusted document runs in a script-only sandbox. */
@@ -78,6 +85,7 @@ export function PrismPreview(props: PrismPreviewProps) {
         version={version}
         media={live ? motionMedia(api, prismId, version) : undefined}
         review={props.motionReview}
+        motionIdentity={props.motionIdentity}
       />
     );
   }

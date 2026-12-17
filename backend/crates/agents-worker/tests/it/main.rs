@@ -7,6 +7,8 @@ mod file_deletion;
 mod knowledge;
 mod motion;
 mod motion_export;
+mod motion_identity;
+mod motion_identity_support;
 mod motion_proposals;
 
 use std::collections::HashSet;

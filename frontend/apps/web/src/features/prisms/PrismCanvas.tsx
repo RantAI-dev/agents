@@ -517,6 +517,7 @@ export function PrismCanvas({
                     onCancelPick={() => setCommentMode(false)}
                     onErrorsChange={setConsoleErrors}
                     motionReview={motion ? review : undefined}
+                    motionIdentity={current?.motionIdentity}
                   />
                 </div>
               ) : null}

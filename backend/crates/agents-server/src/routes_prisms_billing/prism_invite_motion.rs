@@ -11,6 +11,7 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
+use super::dto::MotionVersionIdentityDto;
 use super::prism_invite_comments::{invite_scope, resolve_invite_tenant, valid_invite_token_shape};
 use crate::AppState;
 use crate::http::request_id;
@@ -24,6 +25,7 @@ struct InviteMotionDto {
     /// The saved scene JSON of the invited version, byte for byte.
     body: String,
     invited_email: String,
+    motion_identity: MotionVersionIdentityDto,
 }
 
 pub(crate) async fn invite_motion_scene(
@@ -64,18 +66,23 @@ pub(crate) async fn invite_motion_scene(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        tx.commit().await.map_err(|_| internal())?;
         let Some((kind, body)) = row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         if kind != "motion" {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
+        let motion_identity =
+            super::motion_version_identity::version_identity(tx.conn(), tenant, prism_id, version)
+                .await?
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        tx.commit().await.map_err(|_| internal())?;
         let mut response = Json(InviteMotionDto {
             title: "Motion review".to_owned(),
             version,
             body,
             invited_email: email,
+            motion_identity,
         })
         .into_response();
         let headers = response.headers_mut();

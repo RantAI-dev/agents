@@ -10,10 +10,11 @@ use uuid::Uuid;
 
 use super::artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
-    render_motion_artifacts, render_motion_proposal_artifacts,
+    render_motion_proposal_artifacts,
 };
 use super::due::motion_tenants;
 use super::mapping::map_motion_placements;
+use super::version_artifacts::render_motion_artifacts;
 use crate::WorkerError;
 
 /// Versions considered per tenant and tick for each half of the sweep.
@@ -224,9 +225,9 @@ async fn artifact_candidates(
              OR (a.state = 'rendering' \
                  AND (a.claimed_at IS NULL \
                       OR a.claimed_at < now() - make_interval(secs => $2))) \
-             OR (a.state = 'failed' AND a.attempts < $3 \
-                 AND a.updated_at < now() - make_interval(secs => $4)) \
-             OR a.state = 'unavailable' \
+             OR (a.state IN ('failed', 'unavailable') AND a.attempts < $3 \
+                 AND a.updated_at < now() - make_interval(secs => $4) \
+                 AND COALESCE(a.error_code, '') <> 'identity_unavailable') \
              OR (a.state = 'ready' \
                  AND a.source_sha256 <> v.content_sha256) \
            ) \

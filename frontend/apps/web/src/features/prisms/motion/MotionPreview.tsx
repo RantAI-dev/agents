@@ -1,3 +1,4 @@
+import type { MotionVersionIdentityDto } from "@rantai/api-client";
 import { Button } from "@rantai/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CanvasGlyph } from "../canvasGlyphs";
@@ -5,12 +6,14 @@ import { useFocusReturn } from "../focusReturn";
 import "./motionPlayer.css";
 import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
+import { VersionIdentityNotice } from "./VersionIdentityNotice";
 import { type SceneCheck, checkNow, savedScene, startEngine, useMotionEngine } from "./engine";
 import { renderPoster } from "./posters";
 import type { MotionScene } from "./scene";
 import { nowMs } from "./telemetry";
 import type { MotionReview } from "./useMotionReview";
 import { type MotionMedia, screenStyle } from "./useMotionStage";
+import { checkMotionIdentity } from "./versionIdentity";
 
 export interface MotionPreviewProps {
   body: string;
@@ -19,6 +22,8 @@ export interface MotionPreviewProps {
   version?: number | undefined;
   media?: MotionMedia | undefined;
   review?: MotionReview | undefined;
+  /** The saved-build identity of this exact version; required for a saved version to play. */
+  motionIdentity?: MotionVersionIdentityDto | null | undefined;
 }
 
 /**
@@ -32,6 +37,7 @@ export function MotionPreview({
   version = 0,
   media,
   review,
+  motionIdentity,
 }: MotionPreviewProps) {
   const engine = useMotionEngine();
   // Opening the film starts the first-preview clock: engine, fonts and first exact frame.
@@ -44,6 +50,18 @@ export function MotionPreview({
   const shown = r?.editor.draftBody ?? body;
   if (engine.status === "loading") return <MotionWaiting title={title} media={media} />;
   if (engine.status === "failed") return <MotionUnavailable media={media} />;
+  const savedVersion = prismId !== undefined && version > 0;
+  if (savedVersion) {
+    const check = checkMotionIdentity(motionIdentity, {
+      engineFingerprint: engine.engineFingerprint,
+      fontManifestHash: engine.fontManifestHash,
+    });
+    if (!check.ok) {
+      return (
+        <VersionIdentityNotice check={check} identity={motionIdentity ?? null} media={media} />
+      );
+    }
+  }
   const checked = engine.check(shown);
   if (!checked.ok) return <MotionInvalid result={checked} />;
   const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;

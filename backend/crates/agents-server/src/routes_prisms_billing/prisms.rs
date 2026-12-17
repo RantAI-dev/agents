@@ -28,23 +28,6 @@ use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_
 
 pub(super) use super::prism_save_helpers::{parse_prism_kind, prism_kind_str};
 
-type VersionListRow = (
-    Uuid,
-    i32,
-    String,
-    String,
-    DateTime<Utc>,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<DateTime<Utc>>,
-    Option<String>,
-    Option<serde_json::Value>,
-    Option<String>,
-    Option<serde_json::Value>,
-);
 type HeadVersionRow = (
     String,
     Option<String>,
@@ -326,7 +309,7 @@ async fn create_prism(
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
     .bind(&stored_body)
-    .bind(design_snapshot)
+    .bind(design_snapshot.as_ref())
     .bind(&manifest.entry_file)
     .bind(stored_language.map(|l| l.as_str()))
     .execute(tx.conn())
@@ -334,6 +317,19 @@ async fn create_prism(
     .is_err()
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+    }
+    if let Err(err) = super::motion_version_identity::persist_version_identity(
+        tx.conn(),
+        body.kind == PrismKind::Motion,
+        tenant_uuid,
+        prism_uuid,
+        1,
+        &manifest.content_sha256,
+        design_snapshot.as_ref(),
+    )
+    .await
+    {
+        return err.into_response(&req_id);
     }
     if body.kind == PrismKind::Motion
         && agents_worker::motion::store_version_file_grants(
@@ -493,7 +489,7 @@ async fn get_prism(
     {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
-    let version_rows: Vec<VersionListRow> = match sqlx::query_as(
+    let version_rows: Vec<super::motion_version_identity::VersionListRow> = match sqlx::query_as(
         "SELECT id, version, manifest_object_key, content_sha256, created_at, body_content, \
                 entry_file, language, validation_status, validation_diagnostics, \
                 validation_checked_at, repair_status, design_snapshot_json, model, lineage_json \
@@ -507,53 +503,22 @@ async fn get_prism(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let versions = version_rows
-        .into_iter()
-        .map(
-            |(
-                vid,
-                version,
-                key,
-                sha,
-                at,
-                body_content,
-                entry_file,
-                language,
-                validation_status,
-                validation_diagnostics,
-                validation_checked_at,
-                repair_status,
-                design_snapshot,
-                model,
-                lineage,
-            )| PrismVersionDto {
-                id: vid,
-                version,
-                manifest_object_key: key,
-                content_sha256: sha,
-                body_content,
-                created_at: format_iso_utc(at),
-                entry_file,
-                language,
-                validation_status: super::prism_validate::effective_status(
-                    validation_status.as_deref(),
-                    validation_checked_at,
-                    Utc::now(),
-                )
-                .to_owned(),
-                validation_diagnostics: super::prism_validate::parse_diagnostics(
-                    validation_diagnostics.as_deref(),
-                ),
-                repair_status,
-                resolved_theme: agents_sandbox::ResolvedDesignPalette::from_snapshot(
-                    design_snapshot.as_ref(),
-                )
-                .to_var_map(),
-                model,
-                lineage,
-            },
+    let is_motion = prism_row.kind == "motion";
+    let mut versions = Vec::with_capacity(version_rows.len());
+    for row in version_rows {
+        match super::motion_version_identity::version_dto(
+            tx.conn(),
+            principal.tenant_id.as_uuid(),
+            id,
+            is_motion,
+            row,
         )
-        .collect();
+        .await
+        {
+            Ok(value) => versions.push(value),
+            Err(err) => return err.into_response(&req_id),
+        }
+    }
     match tx.commit().await {
         Ok(()) => Json(PrismDetailDto {
             prism: prism_dto_from_row(prism_row, principal.user_id.as_uuid()),
@@ -867,7 +832,7 @@ async fn create_prism_version(
     .bind(&manifest.content_sha256)
     .bind(created)
     .bind(&body_content)
-    .bind(design_snapshot)
+    .bind(design_snapshot.as_ref())
     .bind(&response_entry)
     .bind(stored_language.map(|l| l.as_str()))
     .bind(origin.saved_by_person())
@@ -879,6 +844,19 @@ async fn create_prism_version(
     .is_err()
     {
         return ApiError::new(ErrorCode::Conflict).into_response(&req_id);
+    }
+    if let Err(err) = super::motion_version_identity::persist_version_identity(
+        tx.conn(),
+        kind == PrismKind::Motion,
+        principal.tenant_id.as_uuid(),
+        id,
+        version,
+        &manifest.content_sha256,
+        design_snapshot.as_ref(),
+    )
+    .await
+    {
+        return err.into_response(&req_id);
     }
     if kind == PrismKind::Motion
         && agents_worker::motion::store_version_file_grants(
@@ -908,6 +886,21 @@ async fn create_prism_version(
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    let motion_identity = if kind == PrismKind::Motion {
+        match super::motion_version_identity::version_identity(
+            tx.conn(),
+            principal.tenant_id.as_uuid(),
+            id,
+            version,
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(err) => return err.into_response(&req_id),
+        }
+    } else {
+        None
+    };
     if tx.commit().await.is_err() {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
@@ -944,6 +937,7 @@ async fn create_prism_version(
         resolved_theme,
         model: stored_model,
         lineage: lineage_json,
+        motion_identity,
     })
     .into_response()
 }

@@ -53,9 +53,10 @@ export function inviteVersion(invite: InviteMotionDto): PrismVersionDto {
     id: `invite-v${invite.version}`,
     version: invite.version,
     bodyContent: invite.body,
-    contentSha256: "",
+    contentSha256: invite.motionIdentity?.sourceSha256 ?? "",
     manifestObjectKey: "",
     createdAt: "",
+    motionIdentity: invite.motionIdentity,
   };
 }
 

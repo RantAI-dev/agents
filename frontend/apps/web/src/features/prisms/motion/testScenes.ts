@@ -1,7 +1,12 @@
 // Test-only: schema-1 films and a review harness. The Sola fixture is schema 2, so review tests use
 // this twelve-second stand-in: three 120-frame shots, a rotating can with a label, a slice, an end.
 
-import type { PrismCommentDto, PrismVersionDto, RantaiApi } from "@rantai/api-client";
+import type {
+  MotionVersionIdentityDto,
+  PrismCommentDto,
+  PrismVersionDto,
+  RantaiApi,
+} from "@rantai/api-client";
 import { diskEngine } from "@rantai/motion-engine/testing";
 import { type SeenRequest, errorEnvelope, json, mockApi } from "../../../lib/testing";
 import type { DraftStore } from "./composer";
@@ -123,6 +128,28 @@ export function reviewFilm(): MotionScene {
 
 export const PRISM_ID = "0193b5c2-0000-7000-8000-0000000000f1";
 
+export function readyIdentity(
+  version: number,
+  overrides: Partial<MotionVersionIdentityDto> = {},
+): MotionVersionIdentityDto {
+  const engine = testEngine();
+  return {
+    version,
+    state: "ready",
+    engineFingerprint: engine.engineFingerprint,
+    fontManifestHash: engine.fontManifestHash,
+    sourceSha256: "a".repeat(64),
+    mediaManifestSha256: "b".repeat(64),
+    designRevision: "design-none",
+    buildKey: "c".repeat(64),
+    posterSha256: "d".repeat(64),
+    proofAvailable: true,
+    legacyRecovered: false,
+    errorCode: null,
+    ...overrides,
+  };
+}
+
 export function versionOf(version: number, scene: MotionScene = reviewFilm()): PrismVersionDto {
   return {
     id: `v${version}`,
@@ -131,6 +158,7 @@ export function versionOf(version: number, scene: MotionScene = reviewFilm()): P
     contentSha256: "",
     createdAt: "",
     manifestObjectKey: "",
+    motionIdentity: readyIdentity(version),
   };
 }
 

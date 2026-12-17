@@ -12,6 +12,7 @@ mod export_commit;
 mod export_inputs;
 mod export_verify;
 mod files;
+mod identity;
 mod mapping;
 mod model_call;
 mod pilot;
@@ -31,6 +32,7 @@ mod storyboard_media;
 mod storyboard_sweep;
 mod sweep;
 mod switches;
+mod version_artifacts;
 
 use std::sync::OnceLock;
 
@@ -42,7 +44,7 @@ pub use admission::{
 };
 pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
-    render_motion_artifacts, render_motion_proposal_artifacts,
+    render_motion_proposal_artifacts,
 };
 pub use due::{
     export_cleanup_tenants, export_tenants, motion_tenants, proposal_tenants, storyboard_tenants,
@@ -64,6 +66,10 @@ pub use files::{
     authorize_chat_attachment, authorize_file_for_actor, authorize_replacement_asset,
     load_version_file_grants, normalize_sha256, resolve_scene_file_grants,
     revalidate_proposal_files, revalidate_version_files, store_version_file_grants,
+};
+pub use identity::{
+    IDENTITY_UNAVAILABLE_CODE, MotionVersionIdentity, is_sha256_hex,
+    persist_motion_version_identity, resolve_motion_version_identity,
 };
 pub use mapping::map_motion_placements;
 pub use model_call::ProposalLlmConfig;
@@ -104,6 +110,7 @@ pub use switches::{
     MotionCapability, MotionSwitches, capability_enabled, parse_staff_list, parse_switch,
     scorecard_staff,
 };
+pub use version_artifacts::render_motion_artifacts;
 
 static FONTS: OnceLock<Fonts> = OnceLock::new();
 

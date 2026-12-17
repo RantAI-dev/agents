@@ -169,6 +169,7 @@ export function InviteReviewLayout(p: InviteReviewLayoutProps) {
             version={p.invite.version}
             media={p.media}
             review={p.review}
+            motionIdentity={p.invite.motionIdentity}
           />
         </section>
         <aside className="ir-side" aria-label="Review">

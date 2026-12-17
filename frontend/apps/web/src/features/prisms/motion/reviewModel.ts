@@ -14,6 +14,7 @@ import {
 } from "./anchor";
 import { type EngineState, type SceneCheck, savedScene } from "./engine";
 import type { MotionScene } from "./scene";
+import { checkSavedVersion } from "./versionIdentity";
 
 export type ThreadFilter = "open" | "resolved" | "all";
 
@@ -46,8 +47,17 @@ export function scenesByVersion(
   if (engine.status === "loading") return map;
   for (const v of versions) {
     const body = v.bodyContent ?? "";
-    if (engine.status === "ready") map.set(v.version, engine.check(body));
-    else {
+    if (engine.status === "ready") {
+      if (!checkSavedVersion(v, engine).ok) {
+        const scene = savedScene(body);
+        map.set(
+          v.version,
+          scene ? { ok: true, scene } : { ok: false, code: "invalid_json", path: "" },
+        );
+      } else {
+        map.set(v.version, engine.check(body));
+      }
+    } else {
       const scene = savedScene(body);
       map.set(
         v.version,

@@ -86,8 +86,8 @@ async fn load_poster_sha(
     prism_id: Uuid,
     version: i32,
 ) -> Result<Option<String>, ApiError> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT p.kind, v.body_content FROM prisms p \
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT p.kind, v.body_content, v.content_sha256 FROM prisms p \
          JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
            AND v.version = $3 \
          WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
@@ -98,7 +98,7 @@ async fn load_poster_sha(
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| internal())?;
-    let Some((kind, body)) = row else {
+    let Some((kind, body, content_sha)) = row else {
         return Ok(None);
     };
     if kind != "motion" {
@@ -112,13 +112,16 @@ async fn load_poster_sha(
             agents_worker::motion::MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
             agents_worker::motion::MotionFileError::Internal => internal(),
         })?;
+    // The last verified proof remains viewable if the saved build later becomes unavailable.
     let sha: Option<String> = sqlx::query_scalar(
         "SELECT poster_sha256 FROM prism_motion_artifacts \
-         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 AND state = 'ready'",
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND source_sha256 = $4 AND poster_sha256 IS NOT NULL",
     )
     .bind(tenant)
     .bind(prism_id)
     .bind(version)
+    .bind(&content_sha)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| internal())?;
