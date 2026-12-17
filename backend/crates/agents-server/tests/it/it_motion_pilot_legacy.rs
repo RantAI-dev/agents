@@ -238,11 +238,13 @@ async fn run_child(admin_user: UserId) -> TestResult {
     let outcome: TestResult = async {
         let migrator_db_url = replace_database(&migrator_url, &db_name)?;
         let app_db_url = replace_database(&app_url, &db_name)?;
-        let maint_db_url = std::env::var("MAINTENANCE_DATABASE_URL")
-            .ok()
-            .filter(|url| !url.is_empty())
-            .map(|url| replace_database(&url, &db_name))
-            .transpose()?;
+        let maint_db_url = replace_database(
+            &std::env::var("MAINTENANCE_DATABASE_URL")
+                .ok()
+                .filter(|url| !url.is_empty())
+                .ok_or("missing MAINTENANCE_DATABASE_URL")?,
+            &db_name,
+        )?;
         let migrator = DbPool::connect(&migrator_db_url, 4).await?;
         migrator.migrate_up_to(86).await?;
         let has_namespace_before: bool = sqlx::query_scalar(
@@ -304,10 +306,7 @@ async fn run_child(admin_user: UserId) -> TestResult {
         assert_eq!(legacy.5, fixed, "legacy updated_at must not be touched");
 
         let app = DbPool::connect(&app_db_url, 16).await?;
-        let maint = match maint_db_url {
-            Some(url) => Some(DbPool::connect(&url, 4).await?),
-            None => None,
-        };
+        let maint = DbPool::connect(&maint_db_url, 16).await?;
         let seeded = seed_identity(&migrator, &app, admin_user).await?;
         let (router, _) = build_router_and_openapi(AppState {
             db: Some(app.clone()),
@@ -484,7 +483,7 @@ async fn run_child(admin_user: UserId) -> TestResult {
             app_slow_other.is_err(),
             "slow-frame counter accepted a non-live metric"
         );
-        if let Some(maint) = &maint {
+        {
             let maint_insert = sqlx::query(
                 "INSERT INTO motion_pilot_histograms \
                    (day, metric, dimension, bucket_namespace, bucket_counts) \
@@ -552,6 +551,243 @@ async fn run_child(admin_user: UserId) -> TestResult {
                 "worker writer positive control: {worker_ok:?}"
             );
         }
+
+        // Post-upgrade legacy overloads keep their old-edge bucket indices and must stay out of
+        // current observations and frozen pre-0087 rows.
+        let current_desktop = sqlx::query(
+            "SELECT record_motion_pilot_client_samples($1, ARRAY['warm_seek'], \
+             ARRAY['desktop'], ARRAY[8], ARRAY[1], ARRAY[0], ARRAY[0])",
+        )
+        .bind(day)
+        .execute(app.raw_pool())
+        .await;
+        assert!(
+            current_desktop.is_ok(),
+            "current client 7-arg positive control: {current_desktop:?}"
+        );
+        let legacy_desktop = sqlx::query(
+            "SELECT record_motion_pilot_client_samples($1, ARRAY['warm_seek'], \
+             ARRAY['desktop'], ARRAY[8], ARRAY[2])",
+        )
+        .bind(day)
+        .execute(app.raw_pool())
+        .await;
+        assert!(
+            legacy_desktop.is_ok(),
+            "legacy client 5-arg positive control: {legacy_desktop:?}"
+        );
+        let legacy_frozen_key = sqlx::query(
+            "SELECT record_motion_pilot_client_samples($1, ARRAY['warm_seek'], \
+             ARRAY['phone'], ARRAY[8], ARRAY[1])",
+        )
+        .bind(day)
+        .execute(app.raw_pool())
+        .await;
+        assert!(
+            legacy_frozen_key.is_ok(),
+            "legacy client frozen-key positive control: {legacy_frozen_key:?}"
+        );
+        let legacy_only = sqlx::query(
+            "SELECT record_motion_pilot_client_samples($1, ARRAY['compare_toggle'], \
+             ARRAY['desktop'], ARRAY[0], ARRAY[1])",
+        )
+        .bind(day)
+        .execute(app.raw_pool())
+        .await;
+        assert!(
+            legacy_only.is_ok(),
+            "legacy client old-writer-only positive control: {legacy_only:?}"
+        );
+        let legacy_worker = sqlx::query(
+            "SELECT record_motion_pilot_worker_histograms($1, ARRAY['export_render_ms'], \
+             ARRAY['delivery1080'], ARRAY[22], ARRAY[2], ARRAY[1])",
+        )
+        .bind(day)
+        .execute(maint.raw_pool())
+        .await;
+        assert!(
+            legacy_worker.is_ok(),
+            "legacy worker 6-arg positive control: {legacy_worker:?}"
+        );
+
+        let legacy_client_pair = sqlx::query(
+            "SELECT record_motion_pilot_client_samples($1, ARRAY['export_render_ms'], \
+             ARRAY['delivery1080'], ARRAY[22], ARRAY[1])",
+        )
+        .bind(day)
+        .execute(app.raw_pool())
+        .await;
+        assert!(
+            legacy_client_pair.is_err(),
+            "legacy client writer accepted a worker pair"
+        );
+        let legacy_worker_pair = sqlx::query(
+            "SELECT record_motion_pilot_worker_histograms($1, ARRAY['first_preview'], \
+             ARRAY['desktop'], ARRAY[0], ARRAY[1], ARRAY[0])",
+        )
+        .bind(day)
+        .execute(maint.raw_pool())
+        .await;
+        assert!(
+            legacy_worker_pair.is_err(),
+            "legacy worker writer accepted a client pair"
+        );
+        let app_worker_current = sqlx::query(
+            "SELECT record_motion_pilot_worker_histograms($1, ARRAY['export_queue_ms'], \
+             ARRAY['proof720'], ARRAY[0], ARRAY[1], ARRAY[0], ARRAY[0], ARRAY[0])",
+        )
+        .bind(day)
+        .execute(app.raw_pool())
+        .await;
+        assert!(
+            app_worker_current.is_err(),
+            "rantai_app must not call the current worker writer"
+        );
+        let maint_client_current = sqlx::query(
+            "SELECT record_motion_pilot_client_samples($1, ARRAY['first_preview'], \
+             ARRAY['desktop'], ARRAY[0], ARRAY[1], ARRAY[0], ARRAY[0])",
+        )
+        .bind(day)
+        .execute(maint.raw_pool())
+        .await;
+        assert!(
+            maint_client_current.is_err(),
+            "rantai_maintenance must not call the current client writer"
+        );
+
+        let owner_internal = sqlx::query(
+            "SELECT motion_pilot_record_batch_into('current', $1, ARRAY['warm_seek'], \
+             ARRAY['desktop'], ARRAY[8], ARRAY[0], ARRAY[0], ARRAY[0], ARRAY[0], 'client')",
+        )
+        .bind(day)
+        .execute(migrator.raw_pool())
+        .await;
+        assert!(
+            owner_internal.is_ok(),
+            "owner namespace writer positive control: {owner_internal:?}"
+        );
+        let app_forge = sqlx::query(
+            "SELECT motion_pilot_record_batch_into('current', $1, ARRAY['warm_seek'], \
+             ARRAY['desktop'], ARRAY[8], ARRAY[1], ARRAY[0], ARRAY[0], ARRAY[0], 'client')",
+        )
+        .bind(day)
+        .execute(app.raw_pool())
+        .await;
+        assert!(
+            app_forge.is_err(),
+            "rantai_app must not call the namespace writer"
+        );
+        let maint_forge = sqlx::query(
+            "SELECT motion_pilot_record_batch_into('legacy_writer', $1, \
+             ARRAY['export_render_ms'], ARRAY['delivery1080'], ARRAY[22], ARRAY[1], \
+             ARRAY[0], ARRAY[0], ARRAY[0], 'worker')",
+        )
+        .bind(day)
+        .execute(maint.raw_pool())
+        .await;
+        assert!(
+            maint_forge.is_err(),
+            "rantai_maintenance must not call the namespace writer"
+        );
+
+        let legacy_writer_desktop: CurrentRow = sqlx::query_as(
+            "SELECT bucket_counts, error_count, over_budget_count, slow_frame_count \
+             FROM motion_pilot_histograms \
+             WHERE day = $1 AND metric = 'warm_seek' AND dimension = 'desktop' \
+               AND bucket_namespace = 'legacy_writer'",
+        )
+        .bind(day)
+        .fetch_one(migrator.raw_pool())
+        .await?;
+        assert_eq!(legacy_writer_desktop, (buckets(&[(8, 2)]), 0, 0, 0));
+        let legacy_writer_frozen_key: CurrentRow = sqlx::query_as(
+            "SELECT bucket_counts, error_count, over_budget_count, slow_frame_count \
+             FROM motion_pilot_histograms \
+             WHERE day = $1 AND metric = 'warm_seek' AND dimension = 'phone' \
+               AND bucket_namespace = 'legacy_writer'",
+        )
+        .bind(day)
+        .fetch_one(migrator.raw_pool())
+        .await?;
+        assert_eq!(legacy_writer_frozen_key, (buckets(&[(8, 1)]), 0, 0, 0));
+        let legacy_writer_worker: CurrentRow = sqlx::query_as(
+            "SELECT bucket_counts, error_count, over_budget_count, slow_frame_count \
+             FROM motion_pilot_histograms \
+             WHERE day = $1 AND metric = 'export_render_ms' AND dimension = 'delivery1080' \
+               AND bucket_namespace = 'legacy_writer'",
+        )
+        .bind(day)
+        .fetch_one(migrator.raw_pool())
+        .await?;
+        assert_eq!(legacy_writer_worker, (buckets(&[(22, 2)]), 1, 0, 0));
+        let current_desktop_row: CurrentRow = sqlx::query_as(
+            "SELECT bucket_counts, error_count, over_budget_count, slow_frame_count \
+             FROM motion_pilot_histograms \
+             WHERE day = $1 AND metric = 'warm_seek' AND dimension = 'desktop' \
+               AND bucket_namespace = 'current'",
+        )
+        .bind(day)
+        .fetch_one(migrator.raw_pool())
+        .await?;
+        assert_eq!(
+            current_desktop_row,
+            (buckets(&[(8, 1)]), 0, 0, 0),
+            "legacy 5-arg write must not leak into current"
+        );
+        let current_worker_row: CurrentRow = sqlx::query_as(
+            "SELECT bucket_counts, error_count, over_budget_count, slow_frame_count \
+             FROM motion_pilot_histograms \
+             WHERE day = $1 AND metric = 'export_render_ms' AND dimension = 'delivery1080' \
+               AND bucket_namespace = 'current'",
+        )
+        .bind(day)
+        .fetch_one(migrator.raw_pool())
+        .await?;
+        assert_eq!(
+            current_worker_row,
+            (buckets(&[(22, 1)]), 0, 0, 0),
+            "legacy 6-arg write must not leak into current"
+        );
+        let legacy_after_legacy: LegacyRow = sqlx::query_as(
+            "SELECT bucket_counts, error_count, over_budget_count, slow_frame_count, \
+                    bucket_namespace, updated_at \
+             FROM motion_pilot_histograms \
+             WHERE day = $1 AND metric = 'warm_seek' AND dimension = 'phone' \
+               AND bucket_namespace = 'legacy'",
+        )
+        .bind(day)
+        .fetch_one(migrator.raw_pool())
+        .await?;
+        assert_eq!(
+            legacy_after_legacy, legacy,
+            "legacy overloads must not mutate frozen pre-0087 rows"
+        );
+
+        let repro_rows: Vec<ReadRow> = sqlx::query_as(
+            "SELECT day, metric, dimension, bucket_counts, error_count, \
+                    over_budget_count, slow_frame_count \
+             FROM read_motion_pilot_histograms($1, $1)",
+        )
+        .bind(day)
+        .fetch_all(app.raw_pool())
+        .await?;
+        assert_eq!(repro_rows.len(), 3, "only current rows are readable");
+        let find_row = |metric: &str, dimension: &str| {
+            repro_rows
+                .iter()
+                .find(|row| row.1 == metric && row.2 == dimension)
+        };
+        let desktop_read = find_row("warm_seek", "desktop").ok_or("missing current desktop")?;
+        assert_eq!(desktop_read.3, buckets(&[(8, 1)]));
+        assert_eq!((desktop_read.4, desktop_read.5, desktop_read.6), (0, 0, 0));
+        let worker_read =
+            find_row("export_render_ms", "delivery1080").ok_or("missing current export row")?;
+        assert_eq!(worker_read.3, buckets(&[(22, 1)]));
+        assert_eq!((worker_read.4, worker_read.5, worker_read.6), (0, 0, 0));
+        assert!(
+            find_row("compare_toggle", "desktop").is_none(),
+            "old-writer-only rows must not be read"
+        );
 
         let barrier = Arc::new(Barrier::new(8));
         let mut handles = Vec::new();
@@ -644,15 +880,64 @@ async fn run_child(admin_user: UserId) -> TestResult {
             "{row}"
         );
         assert_eq!(row.get("p95").and_then(Value::as_u64), Some(1000), "{row}");
-        if maint.is_some() {
-            let export_row = metric_row(&page, "export_render_ms", "delivery1080")
-                .ok_or("missing worker export row")?;
-            assert_eq!(
-                export_row.get("p95").and_then(Value::as_u64),
-                Some(90_000),
-                "{export_row}"
-            );
-        }
+        let export_row = metric_row(&page, "export_render_ms", "delivery1080")
+            .ok_or("missing worker export row")?;
+        assert_eq!(
+            export_row.get("count").and_then(Value::as_i64),
+            Some(1),
+            "{export_row}"
+        );
+        assert_eq!(
+            export_row.get("errors").and_then(Value::as_i64),
+            Some(0),
+            "{export_row}"
+        );
+        assert_eq!(
+            export_row.get("overBudgetCount").and_then(Value::as_i64),
+            Some(0),
+            "{export_row}"
+        );
+        assert_eq!(
+            export_row.get("slowFrameCount").and_then(Value::as_i64),
+            Some(0),
+            "{export_row}"
+        );
+        assert_eq!(
+            export_row.get("p95").and_then(Value::as_u64),
+            Some(90_000),
+            "{export_row}"
+        );
+        let desktop_row =
+            metric_row(&page, "warm_seek", "desktop").ok_or("missing current desktop row")?;
+        assert_eq!(
+            desktop_row.get("count").and_then(Value::as_i64),
+            Some(1),
+            "{desktop_row}"
+        );
+        assert_eq!(
+            desktop_row.get("overBudgetCount").and_then(Value::as_i64),
+            Some(0),
+            "{desktop_row}"
+        );
+        assert_eq!(
+            desktop_row.get("slowFrameCount").and_then(Value::as_i64),
+            Some(0),
+            "{desktop_row}"
+        );
+        assert_eq!(
+            desktop_row.get("p50").and_then(Value::as_u64),
+            Some(120),
+            "{desktop_row}"
+        );
+        assert_eq!(
+            desktop_row.get("p95").and_then(Value::as_u64),
+            Some(120),
+            "{desktop_row}"
+        );
+        assert!(
+            metric_row(&page, "compare_toggle", "desktop").is_none(),
+            "old-writer-only row must not appear in current scorecard: {page}"
+        );
         Ok(())
     }
     .await;

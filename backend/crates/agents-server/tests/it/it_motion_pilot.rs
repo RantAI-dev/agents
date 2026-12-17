@@ -380,7 +380,7 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
     // Date range filter: a row written for yesterday is returned only by a range containing it.
     sqlx::query(
         "SELECT record_motion_pilot_client_samples($1, ARRAY['warm_seek'], \
-         ARRAY['desktop'], ARRAY[1], ARRAY[1])",
+         ARRAY['desktop'], ARRAY[1], ARRAY[1], ARRAY[0], ARRAY[0])",
     )
     .bind(yesterday)
     .execute(fx.pool.raw_pool())
