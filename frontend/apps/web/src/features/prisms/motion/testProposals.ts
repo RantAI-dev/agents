@@ -131,5 +131,6 @@ export function compareView(
     after,
     frames: [[30, 90]],
     layers: ["reveal_headline"],
+    retimed: [],
   };
 }

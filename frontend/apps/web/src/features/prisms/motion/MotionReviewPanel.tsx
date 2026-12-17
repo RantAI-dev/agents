@@ -1,5 +1,5 @@
 import { Button, SelectMenu } from "@rantai/ui";
-import { useId } from "react";
+import { useId, useLayoutEffect } from "react";
 import { downloadText } from "../canvasFiles";
 import { CanvasGlyph } from "../canvasGlyphs";
 import { MotionComposer } from "./MotionComposer";
@@ -30,7 +30,10 @@ export function MotionReviewPanel({
   guest?: boolean;
 }) {
   const { draft, version, latest, revise, editor } = review;
+  const { setFilter } = revise;
   const pausedId = useId();
+  // Before paint: a selection the new filter hides is dropped before its count can be shown.
+  useLayoutEffect(() => setFilter(filter), [setFilter, filter]);
   const behind = version !== latest;
   // A request or unsaved edits belong to one version; switching away waits until they're done.
   const locked = revise.stage !== "select" || editor.ops.length > 0;
