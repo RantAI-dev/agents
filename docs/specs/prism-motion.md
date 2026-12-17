@@ -2,6 +2,8 @@
 
 **Proposed contract · revision 2 · 16 December 2026**
 
+[17 December acceptance addendum and release decision](../audits/motion-prism-reaudit-2026-12-17.md) clarifies replay codes, live authorization, explicit lineage, frame-only proof review, build retention and the pilot gates. Appendix B remains controlling. Keep schema-2 writes and public Motion links disabled pending the applicable release checks.
+
 [Product plan and milestones](../design/prism-motion.md) · [Offline interaction example](../design/mockups/prism-motion.html) · Executable contracts: [schema 1](../../tests/fixtures/motion-scenes.json), [schema 2](../../tests/fixtures/motion-scenes-v2.json), [Sola film](../../tests/fixtures/motion-sola.json)
 
 This document describes production behavior. The HTML example exercises the review experience locally. The backend, the deterministic motion engine (`agents-motion`), the live model and MP4 jobs described below are proposed work, except where §2 names shipped code. All limits and budgets are starting values for the pilot. Revision 2 replaces the HyperFrames renderer with our own engine and adds scene schema 2; [Appendix A](#appendix-a-changes-from-revision-1) lists every statement of revision 1 that changed or was removed.
