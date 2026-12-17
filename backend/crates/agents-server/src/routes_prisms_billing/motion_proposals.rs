@@ -355,7 +355,10 @@ async fn get_motion_proposal(
         let schedule_stills = matches!(row.state.as_str(), "validating" | "ready" | "accepted")
             && row.candidate_body.is_some()
             && MotionSwitches::from_env(tenant).proposals;
-        let dto = proposal_dto(row)?;
+        let lineage =
+            super::motion_proposal_store::proposal_lineage(tx.conn(), tenant, id, &row).await?;
+        let mut dto = proposal_dto(row)?;
+        dto.lineage = lineage;
         tx.commit().await.map_err(|_| internal())?;
         if schedule_stills {
             super::prism_motion_post::schedule_proposal_artifacts(
@@ -831,14 +834,22 @@ async fn accept_motion_proposal(
         let version_id = Uuid::now_v7();
         let created = Utc::now();
         let stored_model = proposal.model.as_deref();
+        let lineage_json = super::motion_admission::motion_lineage_json(
+            PrismKind::Motion,
+            proposal.base_version,
+            new_version,
+            &base_body,
+            &stored_body,
+            &raw_ops,
+        );
         sqlx::query(
             "INSERT INTO prism_versions \
                (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, \
                 body_content, design_snapshot_json, entry_file, language, created_at, model, \
                 saved_by_person, validation_status, validation_diagnostics, \
-                validation_checked_at, origin) \
+                validation_checked_at, origin, lineage_json) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11, false, 'ok', \
-                     '[]', now(), 'ai')",
+                     '[]', now(), 'ai', $12)",
         )
         .bind(version_id)
         .bind(tenant)
@@ -851,6 +862,7 @@ async fn accept_motion_proposal(
         .bind(&entry_file)
         .bind(created)
         .bind(stored_model)
+        .bind(&lineage_json)
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Conflict))?;
@@ -955,6 +967,7 @@ async fn accept_motion_proposal(
             repair_status: None,
             resolved_theme,
             model: stored_model.map(ToOwned::to_owned),
+            lineage: lineage_json,
         };
         let body_value = serde_json::to_value(&response).map_err(|_| internal())?;
         idempotency::store(tx.conn(), tenant, &scope_key, 201, &body_value).await?;

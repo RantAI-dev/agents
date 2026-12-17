@@ -47,6 +47,7 @@ mod it_prism_motion_comments;
 mod it_prism_motion_controls;
 mod it_prism_motion_export_regeneration;
 mod it_prism_motion_exports;
+mod it_prism_motion_lineage;
 mod it_prism_motion_proposal_recovery;
 mod it_prism_motion_proposals;
 mod it_prism_motion_races;

@@ -5,6 +5,7 @@ pub mod design_system;
 pub mod manifest;
 pub mod motion;
 pub mod motion_build;
+pub mod motion_lineage;
 pub mod motion_mapping;
 pub mod patching;
 pub mod svg;
@@ -21,6 +22,10 @@ pub use motion_build::{
     motion_build_key, motion_design_revision, motion_export_object_key,
     motion_export_staging_object_key, motion_media_manifest_sha256, motion_poster_object_key,
     motion_still_object_key, scene_build_key,
+};
+pub use motion_lineage::{
+    LINEAGE_SCHEMA, ShotLineage, ShotTombstone, VersionLineage, declared_retimes_from_operations,
+    derive_lineage, derive_lineage_json, identity_lineage, map_shot_interval,
 };
 pub use motion_mapping::{MappingOutcome, MappingState, map_motion_anchor};
 pub use patching::{

@@ -613,7 +613,67 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
             .await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(bytes, poster);
+        // Version-bound confirmed frame still (frame 0 is the rendered poster).
+        for token in [&fx.tok_owner, &fx.tok_viewer] {
+            let (status, frame_headers, frame_bytes) = fx
+                .fetch_media(
+                    &format!("/v1/prisms/{prism_id}/versions/{version}/motion/frames/0"),
+                    Some(token),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(frame_bytes, poster);
+            assert_eq!(
+                header_str(&frame_headers, header::CONTENT_TYPE),
+                "image/png"
+            );
+            assert_eq!(
+                header_str(&frame_headers, header::CACHE_CONTROL),
+                "private, max-age=604800"
+            );
+            assert_eq!(
+                header_str(
+                    &frame_headers,
+                    axum::http::HeaderName::from_static("x-motion-version")
+                ),
+                version.to_string()
+            );
+            assert_eq!(
+                header_str(
+                    &frame_headers,
+                    axum::http::HeaderName::from_static("x-motion-frame")
+                ),
+                "0"
+            );
+            assert_eq!(
+                header_str(
+                    &frame_headers,
+                    axum::http::HeaderName::from_static("x-motion-engine-fingerprint")
+                ),
+                agents_motion::ENGINE_FINGERPRINT
+            );
+        }
     }
+    // Same-tenant RBAC: a viewer without a grant on this Prism gets 404 even though a
+    // confirmed frame still exists; the owner positive control reads the same bytes.
+    let ungranted_prism = fx.create_prism().await?;
+    fx.seed_version_media(ungranted_prism, 1, b"still-v1", b"poster-v1")
+        .await?;
+    let ungranted_frame = format!("/v1/prisms/{ungranted_prism}/versions/1/motion/frames/0");
+    let (status, _, _) = fx
+        .fetch_media(&ungranted_frame, Some(&fx.tok_viewer))
+        .await?;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "ungranted viewer frame still"
+    );
+    let (status, headers, bytes) = fx
+        .fetch_media(&ungranted_frame, Some(&fx.tok_owner))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "owner positive frame still");
+    assert_eq!(bytes, b"poster-v1");
+    assert_eq!(header_str(&headers, header::CONTENT_TYPE), "image/png");
     let (status, _, _) = fx
         .fetch_media(
             &format!("/v1/prisms/{prism_id}/versions/1/motion/stills/pack"),
@@ -630,6 +690,24 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _, _) = fx
         .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/0"),
+            Some(&fx.tok_outsider),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant frame still");
+    let (status, _, _) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/1"),
+            Some(&fx.tok_owner),
+        )
+        .await?;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "unconfirmed frame has no still"
+    );
+    let (status, _, _) = fx
+        .fetch_media(
             &format!("/v1/prisms/{prism_id}/versions/1/motion/stills/unknown"),
             Some(&fx.tok_owner),
         )
@@ -638,6 +716,13 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
     let (status, _, _) = fx
         .fetch_media(
             &format!("/v1/prisms/{prism_id}/versions/99/motion/poster"),
+            Some(&fx.tok_owner),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/99/motion/frames/0"),
             Some(&fx.tok_owner),
         )
         .await?;
@@ -798,9 +883,32 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
             .await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(bytes, poster);
+        let (status, frame_headers, bytes) = fx
+            .fetch_media(&format!("/s/invite/{token}/motion/frames/0"), None)
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, poster);
+        assert_eq!(
+            header_str(
+                &frame_headers,
+                axum::http::HeaderName::from_static("x-motion-version")
+            ),
+            if token == &token_v1 { "1" } else { "2" }
+        );
+        assert_eq!(
+            header_str(
+                &frame_headers,
+                axum::http::HeaderName::from_static("x-motion-frame")
+            ),
+            "0"
+        );
     }
     let (status, _, _) = fx
         .fetch_media(&format!("/s/invite/{token_v1}/motion/stills/unknown"), None)
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = fx
+        .fetch_media(&format!("/s/invite/{token_v1}/motion/frames/1"), None)
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
@@ -842,6 +950,7 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
     for path in [
         "/s/invite/not-a-real-token/motion/stills/pack".to_owned(),
         "/s/invite/not-a-real-token/motion/poster".to_owned(),
+        "/s/invite/not-a-real-token/motion/frames/0".to_owned(),
         "/s/invite/not-a-real-token/comments".to_owned(),
         "/s/invite/not-a-real-token/motion".to_owned(),
     ] {
@@ -881,9 +990,14 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
             format!("/v1/prisms/{prism_id}/versions/1/motion/poster"),
             Some(fx.tok_owner.as_str()),
         ),
+        (
+            format!("/v1/prisms/{prism_id}/versions/1/motion/frames/0"),
+            Some(fx.tok_owner.as_str()),
+        ),
         (comments_v1.clone(), None),
         (format!("/s/invite/{token_v1}/motion/stills/pack"), None),
         (format!("/s/invite/{token_v1}/motion/poster"), None),
+        (format!("/s/invite/{token_v1}/motion/frames/0"), None),
         (format!("/s/invite/{token_v1}/motion"), None),
     ] {
         let (status, value) = fx.call(Method::GET, &path, token, None, None).await?;
@@ -1240,6 +1354,17 @@ async fn motion_stills_revalidate_live_file_lifecycle_for_members_and_invites()
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, b"still-v1");
+    for (uri, token) in [
+        (
+            format!("/v1/prisms/{prism_id}/versions/1/motion/frames/0"),
+            Some(fx.tok_owner.as_str()),
+        ),
+        (format!("/s/invite/{token}/motion/frames/0"), None),
+    ] {
+        let (status, _, bytes) = fx.fetch_media(&uri, token).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(bytes, b"poster-v1");
+    }
 
     // Expiring the source attachment fails closed on the next member and invite fetch.
     {
@@ -1259,6 +1384,11 @@ async fn motion_stills_revalidate_live_file_lifecycle_for_members_and_invites()
             Some(fx.tok_owner.as_str()),
         ),
         (format!("/s/invite/{token}/motion/stills/pack"), None),
+        (
+            format!("/v1/prisms/{prism_id}/versions/1/motion/frames/0"),
+            Some(fx.tok_owner.as_str()),
+        ),
+        (format!("/s/invite/{token}/motion/frames/0"), None),
     ] {
         let (status, _, _) = fx.fetch_media(&uri, token).await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");

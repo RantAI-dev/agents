@@ -1,6 +1,7 @@
 //! Persistence projections and expiry for Motion edit proposals.
 
 use agents_kernel::{ApiError, format_iso_utc};
+use agents_prism::derive_lineage_json;
 use agents_worker::motion::{RETRY_AFTER_MS, StoredSelectedThread};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -109,6 +110,7 @@ pub(super) fn proposal_dto(row: ProposalRow) -> Result<MotionProposalDto, ApiErr
         operations,
         outcomes,
         affected_scope: row.affected_scope_json,
+        lineage: None,
         candidate_digest: row.candidate_digest,
         candidate_body: row.candidate_body,
         error_code: row.error_code,
@@ -119,6 +121,47 @@ pub(super) fn proposal_dto(row: ProposalRow) -> Result<MotionProposalDto, ApiErr
         updated_at: format_iso_utc(row.updated_at),
         retry_after_ms,
     })
+}
+
+/// Computes the explicit lineage JSON from the proposal's base version to its candidate body.
+/// Ready/accepted proposals expose it so the compare view never infers timing from durations.
+pub(super) async fn proposal_lineage(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+    row: &ProposalRow,
+) -> Result<Option<Value>, ApiError> {
+    let Some(candidate_body) = row.candidate_body.as_deref() else {
+        return Ok(None);
+    };
+    if row.operations_json.as_array().is_none_or(Vec::is_empty) {
+        return Ok(None);
+    }
+    let base_body: Option<String> = sqlx::query_scalar(
+        "SELECT body_content FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+    )
+    .bind(tenant_id)
+    .bind(prism_id)
+    .bind(row.base_version)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|_| internal())?;
+    let Some(base_body) = base_body else {
+        return Ok(None);
+    };
+    let Some(target_version) = row.base_version.checked_add(1) else {
+        return Ok(None);
+    };
+    let operations: Vec<Value> =
+        serde_json::from_value(row.operations_json.clone()).unwrap_or_default();
+    Ok(derive_lineage_json(
+        row.base_version,
+        target_version,
+        &base_body,
+        candidate_body,
+        &operations,
+    ))
 }
 
 pub(super) async fn load_proposal(

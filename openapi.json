@@ -12172,6 +12172,75 @@
         ]
       }
     },
+    "/v1/prisms/{id}/versions/{version}/motion/frames/{frame}": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "get_motion_frame",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "frame",
+            "in": "path",
+            "description": "Confirmed film frame number; only frame 0 has a stored proof still",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Confirmed version-bound PNG still of frame 0, with X-Motion-Version and X-Motion-Frame headers",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/versions/{version}/motion/poster": {
       "get": {
         "tags": [
@@ -21331,7 +21400,9 @@
             ],
             "format": "int32"
           },
-          "affectedScope": {},
+          "affectedScope": {
+            "description": "Derived candidate scope. Its `frames` uses the same candidate FINAL timeline as each\noperation's `affectedFrames`."
+          },
           "allowAssetReplacement": {
             "type": "boolean"
           },
@@ -21383,9 +21454,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "lineage": {
+            "description": "Explicit lineage from `baseVersion` to this candidate: per-shot old/new frame maps,\ndeclared retime flags and deleted-shot tombstones. `null` until a valid candidate exists."
+          },
           "operations": {
             "type": "array",
-            "items": {}
+            "items": {},
+            "description": "Validated operations. Each operation's `affectedFrames` is a list of half-open\n`[startFrame, endFrameExclusive)` spans on the candidate's FINAL timeline (film frames),\nafter every `setShotDuration` ripple; it is never an intermediate-operation timeline."
           },
           "outcomes": {
             "type": "array",
@@ -23144,6 +23219,9 @@
               "null"
             ],
             "description": "Script runtime stored for this version (`python`, `javascript`, `typescript`); `null`\nfor non-code kinds and on rows written before it was recorded."
+          },
+          "lineage": {
+            "description": "Motion transition lineage from the previous version: per-shot frame maps, declared\n`setShotDuration` retimes and deleted-shot tombstones. `null` for non-Motion kinds, the first\nversion, historical rows and versions whose transition could not be recorded."
           },
           "manifestObjectKey": {
             "type": "string"

@@ -97,6 +97,11 @@ pub struct PrismVersionDto {
     /// The model that wrote this version, when an AI did; an AI edit of it asks for the same one.
     #[serde(default)]
     pub model: Option<String>,
+    /// Motion transition lineage from the previous version: per-shot frame maps, declared
+    /// `setShotDuration` retimes and deleted-shot tombstones. `null` for non-Motion kinds, the first
+    /// version, historical rows and versions whose transition could not be recorded.
+    #[serde(default)]
+    pub lineage: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

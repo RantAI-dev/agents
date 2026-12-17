@@ -679,12 +679,20 @@ async fn store_repaired_inner(
     let diagnostics_json =
         serde_json::to_string(&checked.diagnostics).unwrap_or_else(|_| "[]".to_owned());
     let created = Utc::now();
+    let lineage_json = super::motion_admission::motion_lineage_json(
+        kind,
+        head_version,
+        new_version,
+        &ctx.body,
+        candidate,
+        &[],
+    );
     let inserted = sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
             design_snapshot_json, entry_file, language, created_at, model, validation_status, \
-            validation_diagnostics, validation_checked_at, repair_status, origin) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), 'repaired', 'ai')",
+            validation_diagnostics, validation_checked_at, repair_status, origin, lineage_json) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), 'repaired', 'ai', $15)",
     )
     .bind(Uuid::now_v7())
     .bind(tenant)
@@ -700,6 +708,7 @@ async fn store_repaired_inner(
     .bind(ctx.model.as_deref())
     .bind(checked.status)
     .bind(&diagnostics_json)
+    .bind(&lineage_json)
     .execute(tx.conn())
     .await;
     if inserted.is_err() {

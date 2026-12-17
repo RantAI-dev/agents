@@ -1,15 +1,31 @@
 //! Server-side entry points for the single Motion write admission path and version eligibility.
 
 use agents_kernel::{ApiError, ErrorCode};
+use agents_prism::PrismKind;
 use agents_worker::motion::{
     AdmittedMotionWrite, MotionFileError, MotionWriteRequest, MotionWriteTarget,
     admit_motion_write, require_eligible_motion_version as require_eligible,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::motion_gate::require_motion_capability;
+
+/// Derives durable Motion lineage for one version transition; non-Motion Prisms record NULL.
+pub(crate) fn motion_lineage_json(
+    kind: PrismKind,
+    from_version: i32,
+    to_version: i32,
+    from_body: &str,
+    to_body: &str,
+    operations: &[Value],
+) -> Option<Value> {
+    if kind != PrismKind::Motion {
+        return None;
+    }
+    agents_prism::derive_lineage_json(from_version, to_version, from_body, to_body, operations)
+}
 
 pub(crate) async fn admit_new_motion_prism(
     conn: &mut PgConnection,
