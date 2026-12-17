@@ -13,6 +13,7 @@ import {
 import { MAX_READ_SCHEMA, engineAssets } from "./engine";
 import { type WorkerLike, createEngineClient } from "./engineClient";
 import type { MotionScene } from "./scene";
+import { motionTelemetry, nowMs } from "./telemetry";
 import type { FailureCode, PaintMode, StillBytes } from "./workerProtocol";
 
 export interface StageState {
@@ -123,7 +124,15 @@ function bind(canvas: HTMLCanvasElement, media: () => MotionMedia | undefined): 
     },
     paint: (scene, frame, mode) => {
       const { width, height } = paintSize(scene, canvas.clientWidth, window.devicePixelRatio, mode);
-      return client.paint(frame, mode, width, height);
+      const started = nowMs();
+      const painted = client.paint(frame, mode, width, height);
+      if (mode === "live") {
+        painted.then(
+          () => motionTelemetry().liveFrame(nowMs() - started),
+          () => undefined,
+        );
+      }
+      return painted;
     },
     now: () => performance.now(),
     requestFrame: (cb) => requestAnimationFrame(() => cb()),
@@ -158,6 +167,11 @@ export function useMotionStage(
     buildKey: string;
     version: number;
     media?: MotionMedia | undefined;
+    /**
+     * When the person opened this film (`nowMs()`), cleared once its first exact frame is timed.
+     * Given only for the reviewing player, whose timings are `first_preview` and `warm_seek`.
+     */
+    opening?: { at: number | null } | undefined;
   },
 ): MotionStage {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -175,6 +189,10 @@ export function useMotionStage(
   const waiters = useRef(new Set<(e: AdapterEvent) => void>());
   const media = useRef(options.media);
   media.current = options.media;
+  const opening = useRef(options.opening);
+  opening.current = options.opening;
+  const shown = useRef(false);
+  const seekAt = useRef<{ seq: number; at: number } | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt is a new canvas and worker
   useEffect(() => {
@@ -185,9 +203,22 @@ export function useMotionStage(
       return;
     }
     const { adapter: next } = bind(canvas, () => media.current);
+    const timed = (presentedSeq: number) => {
+      const open = opening.current;
+      if (!open) return;
+      if (!shown.current) {
+        shown.current = true;
+        if (open.at !== null) motionTelemetry().record("first_preview", nowMs() - open.at);
+        open.at = null;
+      } else if (seekAt.current && seekAt.current.seq === presentedSeq) {
+        motionTelemetry().record("warm_seek", nowMs() - seekAt.current.at);
+        seekAt.current = null;
+      }
+    };
     const off = next.subscribe((e) => {
       for (const w of [...waiters.current]) w(e);
       if (e.type === "presented") {
+        if (e.exact) timed(e.seq);
         last.current = {
           seq: e.seq,
           frame: e.frame,
@@ -246,6 +277,9 @@ export function useMotionStage(
     state,
     seek: (frame) => {
       seq.current += 1;
+      // Only a paused seek ends on an exact frame; one during playback paints live.
+      seekAt.current =
+        shown.current && !state.playing ? { seq: seq.current, at: nowMs() } : seekAt.current;
       adapter?.seek(frame, seq.current);
     },
     presented: () => last.current,

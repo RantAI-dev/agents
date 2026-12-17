@@ -17,6 +17,7 @@ import type { MotionGeometry } from "./geometry";
 import { clampFrame, formatTime, keyAction, stepFrame } from "./playback";
 import type { CompareView } from "./reviseStore";
 import { type MotionScene, shotAt } from "./scene";
+import { motionTelemetry, nowMs } from "./telemetry";
 import { type MotionMedia, screenStyle, useMotionStage } from "./useMotionStage";
 
 export interface MotionCompareProps {
@@ -62,6 +63,7 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
   const playing = state.playing;
   const geometry = { before: useSideGeometry(before), after: useSideGeometry(after) };
   const opened = useRef(false);
+  const toggled = useRef<number | null>(null);
 
   // Open on the first changed frame, so the edit is on screen without hunting for it.
   useEffect(() => {
@@ -76,9 +78,18 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
     redraw();
   };
   const swap = (to: CompareSide) => {
+    if (to !== side) toggled.current = nowMs();
     sync.swap(to);
     setSide(to);
   };
+  // `compare_toggle`: from the switch to the first paint of the other cut at the same frame.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `side` re-checks after each switch
+  useEffect(() => {
+    const at = toggled.current;
+    if (at === null || !state.ready || state.frame !== sync.frame) return;
+    toggled.current = null;
+    requestAnimationFrame(() => motionTelemetry().record("compare_toggle", nowMs() - at));
+  }, [side, state.ready, state.frame, sync]);
   const toggle = () => (playing ? sync.pause() : sync.play(null));
   const change = changeRange(compare.frames, total);
   const time = formatTime(frame, before.fps);

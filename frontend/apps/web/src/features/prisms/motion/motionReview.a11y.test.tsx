@@ -1,18 +1,62 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
+import { type FocusTarget, focusAfterClose } from "../focusReturn";
 import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 import { MotionRevisePanel } from "./MotionRevisePanel";
-import { type AdapterEvent, createMotionAdapter } from "./adapter";
+import { type AdapterEvent, type AdapterHost, createMotionAdapter } from "./adapter";
+import { type CompareSide, createCompareSync } from "./compare";
 import { keyAction, reviewKeyAction, stepFrame } from "./playback";
+import { ALL_ON, resetMotionSwitches } from "./switches";
 import { compareView, proposalOf, proposalRoute } from "./testProposals";
 import { memoryStorage, placedRoot, reviewFilm, reviewHarness, versionOf } from "./testScenes";
 
 const film = reviewFilm();
 const css = readFileSync(new URL("./motionReview.css", import.meta.url), "utf8");
 const reviseCss = readFileSync(new URL("./motionRevise.css", import.meta.url), "utf8");
+const playerCss = readFileSync(new URL("./motionPlayer.css", import.meta.url), "utf8");
+const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+/** An adapter on a synchronous painter, with every event it emits and every frame it paints. */
+function recordingAdapter() {
+  const events: AdapterEvent[] = [];
+  const frames: number[] = [];
+  let now = 0;
+  const host: AdapterHost = {
+    paint: (_scene, frame) => {
+      frames.push(frame);
+    },
+    prepare: () => Promise.resolve(),
+    now: () => now,
+    requestFrame: () => 1,
+    cancelFrame: () => undefined,
+  };
+  const adapter = createMotionAdapter(host);
+  adapter.subscribe((e) => events.push(e));
+  const ready = async () => {
+    adapter.load({ buildKey: "p:1", version: 1, generation: 1, scene: film });
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const playing = () => events.filter((e) => e.type === "playback");
+  const isPlaying = () => {
+    const last = playing().at(-1);
+    return last?.type === "playback" && last.playing;
+  };
+  return {
+    isPlaying,
+    adapter,
+    events,
+    frames,
+    ready,
+    playing,
+    advance: (ms: number) => {
+      now += ms;
+    },
+  };
+}
 
 /** A keyboard-only reviewer: keys go through the player's own key maps, nothing is clicked. */
 function keyboard(h: ReturnType<typeof reviewHarness>) {
@@ -306,5 +350,213 @@ describe("revise, compare and accept by keyboard", () => {
     expect(html).toMatch(/<button type="button"[^>]*>Accept as v3<\/button>/);
     expect(html).toMatch(/<button type="button"[^>]*>Discard<\/button>/);
     expect(html).toContain('aria-label="Resolve Jon Bell&#x27;s note when accepting"');
+  });
+});
+
+describe("M13 pilot coverage", () => {
+  afterEach(() => resetMotionSwitches());
+
+  test("screen-reader names: a paused review is a named live line and the film is a picture", () => {
+    const h = reviewHarness();
+    const player = () =>
+      renderToStaticMarkup(
+        <MotionPlayer scene={film} title="Sola" buildKey="p:1" version={1} review={h.snap()} />,
+      );
+    expect(player()).toContain('role="button"');
+    resetMotionSwitches({ ...ALL_ON, review: false, proposals: false });
+    const paused = player();
+    expect(paused).not.toContain('role="button"');
+    expect(paused).toMatch(/<canvas[^>]*role="img"[^>]*aria-label="Sola, Reveal at 0:00.00"/);
+    const column = renderToStaticMarkup(
+      <MotionReviewPanel review={h.snap()} filter="open" title="Sola" />,
+    );
+    // <output> is a status region: the reason is read when it appears.
+    expect(column).toMatch(
+      /<output class="mr-panel__note" id="[^"]+">Comments are paused\. Existing threads stay readable\.<\/output>/,
+    );
+    expect(column).toMatch(
+      /<output class="mr-revise-bar mr-revise-bar--paused">Agent edits are paused\.<\/output>/,
+    );
+    const compare = renderToStaticMarkup(
+      <MotionCompare compare={compareView()} title="Sola" prismId="p" version={2} />,
+    );
+    expect(compare).toContain("Before · v2");
+    expect(compare).toContain("After · v3");
+    expect(compare).toMatch(/<canvas[^>]*role="img"[^>]*aria-label="After, preview of v3, at /);
+  });
+
+  test("reduced motion: nothing plays unless the person asks", async () => {
+    const a = recordingAdapter();
+    await a.ready();
+    // Selecting a thread, a resize repaint, freezing for a pin and a version switch all stay paused.
+    a.adapter.seek(72, 1);
+    a.adapter.seek(72, 2);
+    a.adapter.freeze(3);
+    a.adapter.load({ buildKey: "p:2", version: 2, generation: 2, scene: film });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(a.playing()).toEqual([]);
+    a.adapter.play(1);
+    expect(a.playing()).toEqual([{ type: "playback", playing: true }]);
+
+    // The comparison opens, seeks and swaps without starting either cut.
+    const plays: CompareSide[] = [];
+    const sync = createCompareSync("after");
+    for (const side of ["before", "after"] as const) {
+      sync.register(side, {
+        seek: () => undefined,
+        play: () => plays.push(side),
+        pause: () => undefined,
+      });
+    }
+    sync.seek(30);
+    sync.swap("before");
+    sync.report("before", { frame: 30, playing: false, ready: true });
+    expect(plays).toEqual([]);
+    sync.play(null);
+    expect(plays).toEqual(["before"]);
+
+    // Interface motion is switched off for reduced-motion users.
+    expect(playerCss).toMatch(
+      /prefers-reduced-motion: reduce\) \{\s*\.mp-btn,\s*\.mp-shot \{\s*transition: none;/,
+    );
+    expect(reviseCss).toMatch(
+      /prefers-reduced-motion: reduce\) \{\s*\.mr-steps \[aria-current\]::before \{\s*animation: none;/,
+    );
+  });
+
+  test("focus restoration: closing returns focus to the opener, or to the film when it is gone", () => {
+    const target = (connected = true) => {
+      const t = {
+        isConnected: connected,
+        focused: 0,
+        focus: () => {
+          t.focused += 1;
+        },
+      };
+      return t;
+    };
+    const body = target();
+    const opener = target();
+    const film = target();
+    // Closing dropped focus on the body: back to the button that opened it.
+    expect(focusAfterClose(opener, body, body, () => film)).toBe(opener);
+    // Focus sat inside the removed drawer: also lost.
+    expect(focusAfterClose(opener, target(false), body, () => film)).toBe(opener);
+    // Nothing focused at all.
+    expect(focusAfterClose(opener, null, body, undefined)).toBe(opener);
+    // The opener went with the closed surface (the agent's button under the comparison): the film.
+    expect(focusAfterClose(target(false), body, body, () => film)).toBe(film);
+    expect(focusAfterClose(target(false), body, body, () => target(false))).toBeNull();
+    // A click already put focus somewhere real: leave it there.
+    const clicked: FocusTarget = target();
+    expect(focusAfterClose(opener, clicked, body, () => film)).toBeNull();
+    // The comment drawer, every canvas popover and the comparison use it.
+    expect(source("../PrismCanvas.tsx")).toContain("useFocusReturn(commentsOpen)");
+    expect(source("../CanvasMenus.tsx")).toContain("useFocusReturn(open)");
+    expect(source("./MotionPreview.tsx")).toContain(
+      "useFocusReturn(Boolean(r?.revise.compare), () => player.current)",
+    );
+  });
+
+  test("a complete review by keyboard alone: play, pause, step, pin, range, post, reply, compare", async () => {
+    const a = recordingAdapter();
+    await a.ready();
+    const h = reviewHarness();
+    let frame = 0;
+    const at = () => ({ version: 1, buildKey: "p:1", frame });
+    h.snap().bindFreeze(at);
+    const key = (k: string, shift = false) => {
+      const review = h.snap();
+      const draftOpen = review.draft !== null && !review.dismissed;
+      const r = reviewKeyAction(k, { onFilm: false, draftOpen });
+      if (r === "compose") return review.compose(at());
+      if (r === "in" || r === "out") return review.mark(r, frame);
+      if (r === "escape") return review.onEscape();
+      const move = keyAction(k, shift);
+      if (move?.kind === "toggle") {
+        if (a.isPlaying()) a.adapter.pause();
+        else a.adapter.play(1);
+      } else if (move?.kind === "step") {
+        frame = stepFrame(frame, move.delta * (move.seconds ? film.fps : 1), film.durationFrames);
+        a.adapter.seek(frame, frame + 10);
+      }
+    };
+    key(" ");
+    key(" ");
+    expect(a.playing()).toEqual([
+      { type: "playback", playing: true },
+      { type: "playback", playing: false },
+    ]);
+    key("ArrowRight", true);
+    key("ArrowRight", true);
+    for (let i = 0; i < 12; i++) key("ArrowRight");
+    expect(frame).toBe(72);
+    expect(a.frames.at(-1)).toBe(72);
+
+    key("c");
+    const label = h.snap().draft?.choices.find((c) => c.label === "Can label");
+    if (!label) throw new Error("no label choice");
+    h.snap().edit({ choiceId: label.id, text: "Hold it." });
+    for (let i = 0; i < 10; i++) key("ArrowRight");
+    key("o");
+    expect(h.snap().draft?.range).toEqual({ start: 72, endExclusive: 83, reference: 72 });
+    // The range is also typed, never dragged: both ends are named number fields.
+    const composer = renderToStaticMarkup(
+      <MotionReviewPanel review={h.snap()} filter="open" title="Sola" />,
+    );
+    expect(composer).toContain('aria-label="Start in seconds"');
+    expect(composer).toContain('aria-label="End in seconds"');
+    await h.snap().post();
+    const root = h.state.comments[0];
+    if (!root) throw new Error("no root");
+    h.snap().openReply(root.id);
+    h.snap().editReply(root.id, "Will do.");
+    await h.snap().postReply(root.id);
+    expect(h.state.comments).toHaveLength(2);
+
+    // Compare: the cut switch is a native radio group; both cuts hold the same frame.
+    const seeks: Record<CompareSide, number[]> = { before: [], after: [] };
+    const sync = createCompareSync("after");
+    for (const side of ["before", "after"] as const) {
+      sync.register(side, {
+        seek: (f) => seeks[side].push(f),
+        play: () => undefined,
+        pause: () => undefined,
+      });
+    }
+    sync.seek(72);
+    sync.swap("before");
+    expect(seeks.before.at(-1)).toBe(72);
+    expect(seeks.after.at(-1)).toBe(72);
+  });
+
+  test("no lost draft on resize: repaint, relayout and remount keep the words and frame", () => {
+    const storage = memoryStorage();
+    const h = reviewHarness({ storage });
+    h.snap().bindFreeze(() => ({ version: 1, buildKey: "p:1", frame: 72 }));
+    h.snap().compose();
+    h.snap().edit({ text: "Keep me through the resize." });
+    const key = h.snap().draft?.key;
+    // A resize repaints the same frame: the player's seek is not the composer's business.
+    h.snap().bindFreeze(() => ({ version: 1, buildKey: "p:1", frame: 140 }));
+    expect(h.snap().draft?.range.reference).toBe(72);
+    // The compact layout re-renders the column: the open composer still holds the text.
+    const wide = renderToStaticMarkup(
+      <MotionReviewPanel review={h.snap()} filter="open" title="S" />,
+    );
+    const narrow = renderToStaticMarkup(
+      <MotionReviewPanel review={h.snap()} filter="open" title="S" />,
+    );
+    for (const html of [wide, narrow]) expect(html).toContain("Keep me through the resize.");
+    // A rotation that remounts the page restores it from storage, ready to resume.
+    const after = reviewHarness({ storage }).snap();
+    expect(after.draft?.text).toBe("Keep me through the resize.");
+    expect(after.draft?.key).toBe(key);
+    expect(after.draft?.range.reference).toBe(72);
+    const resumed = renderToStaticMarkup(
+      <MotionReviewPanel review={after} filter="open" title="S" />,
+    );
+    expect(resumed).toContain(">Resume<");
   });
 });

@@ -1,5 +1,13 @@
 import { Button, SelectMenu, cx } from "@rantai/ui";
-import { type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { CanvasGlyph, type CanvasGlyphName } from "../canvasGlyphs";
 import "./motionPlayer.css";
 import "./motionReview.css";
@@ -9,6 +17,7 @@ import { startEngine } from "./engine";
 import { type Capture, capturePin } from "./pins";
 import { SPEEDS, clampFrame, formatTime, keyAction, reviewKeyAction, stepFrame } from "./playback";
 import { type MotionScene, shotAt } from "./scene";
+import { motionTelemetry, nowMs } from "./telemetry";
 import type { MotionReview } from "./useMotionReview";
 import { type MotionMedia, screenStyle, useMotionStage } from "./useMotionStage";
 import type { FailureCode } from "./workerProtocol";
@@ -22,6 +31,10 @@ export interface MotionPlayerProps {
   media?: MotionMedia | undefined;
   /** Review on this version: pins, markers, the C key and click-to-pin. */
   review?: MotionReview | undefined;
+  /** When the film was opened, for the first-preview and seek timings. */
+  opening?: { at: number | null } | undefined;
+  /** The player region, for returning focus to the film. */
+  sectionRef?: Ref<HTMLElement> | undefined;
 }
 
 function ToolButton({
@@ -82,8 +95,10 @@ export function MotionPlayer({
   version,
   media,
   review,
+  opening,
+  sectionRef,
 }: MotionPlayerProps) {
-  const stage = useMotionStage(scene, { buildKey, version, media });
+  const stage = useMotionStage(scene, { buildKey, version, media, opening });
   const [rate, setRate] = useState(1);
   const [loop, setLoop] = useState(false);
   const { frame, playing, status } = stage.state;
@@ -99,6 +114,16 @@ export function MotionPlayer({
   const size = useBoxSize(frameBox);
   const describedBy = useId();
   const ran = useRef(0);
+  const pinAsked = useRef<number | null>(null);
+  const draftPin = r?.pins.some((p) => p.draft) ?? false;
+  // `pin_visible`: from the confirmed click to the frame that shows the draft's pin.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new draft's pin is timed again
+  useEffect(() => {
+    const asked = pinAsked.current;
+    if (asked === null || !draftPin) return;
+    pinAsked.current = null;
+    requestAnimationFrame(() => motionTelemetry().record("pin_visible", nowMs() - asked));
+  }, [draftPin, draft?.key]);
 
   const freeze = () => {
     const shown = ready ? stage.freeze() : null;
@@ -155,6 +180,7 @@ export function MotionPlayer({
     const at = (frame: number) => ({ version, buildKey, frame });
     // With the inspector open a click picks the topmost layer to edit instead of starting a pin.
     const route = (c: Capture) => {
+      if (c.kind === "captured" && !r.editor.open) pinAsked.current = nowMs();
       if (!r.editor.open) r.capture(c);
       else if (c.kind === "captured" && c.hits[0]) r.editor.select(c.hits[0].layerId);
     };
@@ -189,6 +215,7 @@ export function MotionPlayer({
   const ended = !playing && frame === last;
   return (
     <section
+      ref={sectionRef}
       className="mp"
       aria-label={`${title} player`}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the player takes Space and the arrow keys when focused (spec section 4)
@@ -206,7 +233,7 @@ export function MotionPlayer({
               r && "mp-screen--review",
               r?.relocating && "mp-screen--pick",
             )}
-            {...(r?.geometry?.objects !== false && r
+            {...(r && r.geometry?.objects !== false && (r.switches.review || r.editor.open)
               ? {
                   tabIndex: 0,
                   role: "button",

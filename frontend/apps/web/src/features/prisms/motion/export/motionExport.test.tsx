@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { ChatAttachmentDto, MotionExportDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { type SeenRequest, errorEnvelope, json, mockApi } from "../../../../lib/testing";
+import { ALL_ON, resetMotionSwitches } from "../switches";
 import { MotionExportView, uploadAudio } from "./MotionExportPanel";
 import { createAudioStore } from "./audioStore";
 import { expiryLabel, percentOf } from "./exportModel";
@@ -555,5 +556,48 @@ describe("MP4 export", () => {
   test("progress is whole rendered frames", () => {
     expect(percentOf(job({ completedFrames: 359 }))).toBe(99);
     expect(percentOf(job({ frameCount: 0 }))).toBe(0);
+  });
+});
+
+describe("export paused by the server", () => {
+  afterEach(() => resetMotionSwitches());
+  const finishedJob = job({
+    id: "0190b2c4-0000-7000-8000-0000000000b2",
+    version: 2,
+    status: "succeeded",
+    outputBytes: 1_048_576,
+    outputDurationMs: 12_000,
+    expiresAt: "2026-12-24T08:00:00.000Z",
+    retryAfterMs: null,
+  });
+
+  test("the form gives way to one line; finished downloads stay listed", async () => {
+    const h = harness({ list: () => json({ data: [finishedJob], nextCursor: null }) });
+    const off = h.store.attach();
+    await h.flush();
+    expect(h.html()).toContain("Export v3");
+    resetMotionSwitches({ ...ALL_ON, export: false });
+    const html = h.html();
+    expect(html).toContain("Export is paused. Finished files can still be downloaded.");
+    expect(html).not.toContain("Export v3");
+    expect(html).not.toContain("720p proof</");
+    expect(html).toContain('aria-label="Download v2 · 1080p MP4"');
+    off();
+  });
+
+  test("a refusal at start shows the same line, never a generic error", async () => {
+    const h = harness({ create: () => errorEnvelope(403, "motion_export_disabled", "Off.") });
+    await h.store.start(3);
+    expect(h.store.getSnapshot().problem).toEqual({ kind: "paused" });
+    const html = h.html();
+    expect(html).toContain("Export is paused.");
+    expect(html).not.toContain("You can&#x27;t export this film.");
+    expect(html).not.toContain("Export v3");
+    // Control: a plain denial still says so and leaves export on.
+    resetMotionSwitches();
+    const denied = harness({ create: () => errorEnvelope(403, "forbidden", "No.") });
+    await denied.store.start(3);
+    expect(denied.html()).toContain("You can&#x27;t export this film.");
+    expect(denied.html()).not.toContain("Export is paused.");
   });
 });

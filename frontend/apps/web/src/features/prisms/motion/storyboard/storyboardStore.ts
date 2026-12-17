@@ -3,6 +3,7 @@
 // so tests drive it without a DOM.
 
 import { ApiRequestError, type MotionStoryboardDto, type RantaiApi } from "@rantai/api-client";
+import { pausedBy } from "../switches";
 import {
   type FieldProblems,
   type StoryboardEdit,
@@ -37,7 +38,9 @@ export type StoryboardProblem =
   | { kind: "locked" }
   | { kind: "invalid" }
   | { kind: "denied" }
-  | { kind: "offline" };
+  | { kind: "offline" }
+  /** The server turned drafting off; the storyboard and its edits stay. */
+  | { kind: "paused" };
 
 export type StoryboardLoad = "loading" | "ready" | "missing" | "error";
 
@@ -75,6 +78,7 @@ const POLL_MAX = 10_000;
 const POLL_DEFAULT = 1500;
 
 function problemOf(err: unknown): StoryboardProblem {
+  if (pausedBy(err, "authoring")) return { kind: "paused" };
   if (!(err instanceof ApiRequestError)) return { kind: "offline" };
   if (err.code === "prism_conflict") return { kind: "conflict", latest: null };
   if (err.code === "conflict") return { kind: "locked" };
