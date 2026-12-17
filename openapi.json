@@ -650,6 +650,63 @@
         ]
       }
     },
+    "/v1/admin/motion/scorecard": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "motion_scorecard",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive UTC start date (YYYY-MM-DD)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Inclusive UTC end date (YYYY-MM-DD)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MotionScorecardDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid date range"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Tenant admin required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/org-units": {
       "get": {
         "tags": [
@@ -13303,6 +13360,49 @@
         ]
       }
     },
+    "/v1/telemetry/motion": {
+      "post": {
+        "tags": [
+          "telemetry"
+        ],
+        "operationId": "record_motion_samples",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MotionSamplesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Samples recorded in fixed histogram buckets"
+          },
+          "400": {
+            "description": "Invalid sample shape, metric, device, count or value"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "CSRF origin rejected"
+          },
+          "429": {
+            "description": "Per-user sample request limit exceeded"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/usage/export.csv": {
       "get": {
         "tags": [
@@ -20489,7 +20589,8 @@
           "workType",
           "roleSlug",
           "isAdmin",
-          "planTier"
+          "planTier",
+          "motion"
         ],
         "properties": {
           "avatarUrl": {
@@ -20507,6 +20608,10 @@
           },
           "isAdmin": {
             "type": "boolean"
+          },
+          "motion": {
+            "$ref": "#/components/schemas/MotionSwitchesDto",
+            "description": "Effective Motion pilot capability switches for this tenant."
           },
           "nickname": {
             "type": "string"
@@ -21331,6 +21436,130 @@
         },
         "additionalProperties": false
       },
+      "MotionSampleDevice": {
+        "type": "string",
+        "enum": [
+          "desktop",
+          "phone"
+        ]
+      },
+      "MotionSampleDto": {
+        "type": "object",
+        "required": [
+          "metric",
+          "valueMs",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/MotionSampleDevice"
+          },
+          "metric": {
+            "$ref": "#/components/schemas/MotionSampleMetric"
+          },
+          "valueMs": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionSampleMetric": {
+        "type": "string",
+        "enum": [
+          "first_preview",
+          "warm_seek",
+          "live_frame",
+          "pin_visible",
+          "comment_ack",
+          "compare_toggle"
+        ]
+      },
+      "MotionSamplesRequest": {
+        "type": "object",
+        "required": [
+          "samples"
+        ],
+        "properties": {
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MotionSampleDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionScorecardDto": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MotionScorecardRowDto"
+            }
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionScorecardRowDto": {
+        "type": "object",
+        "required": [
+          "metric",
+          "device",
+          "unit",
+          "count",
+          "errors"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "device": {
+            "type": "string",
+            "description": "`desktop`/`phone` for client metrics, or `proof720`/`delivery1080` for export metrics."
+          },
+          "errors": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "p50": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "p95": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MotionStoryboardAudio": {
         "type": "object",
         "required": [
@@ -21523,6 +21752,30 @@
           },
           "notes": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MotionSwitchesDto": {
+        "type": "object",
+        "required": [
+          "authoring",
+          "review",
+          "proposals",
+          "export"
+        ],
+        "properties": {
+          "authoring": {
+            "type": "boolean"
+          },
+          "export": {
+            "type": "boolean"
+          },
+          "proposals": {
+            "type": "boolean"
+          },
+          "review": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

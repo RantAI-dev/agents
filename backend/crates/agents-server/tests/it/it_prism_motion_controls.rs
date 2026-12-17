@@ -1,0 +1,654 @@
+//! Milestone 6 capability switches: each switch refuses new work for a disabled tenant while a
+//! positive-control tenant succeeds, and reads still work for the disabled tenant.
+
+use crate::motion_controls_support::{Fx, TestResult, error_code, sha256_hex};
+use crate::motion_proposal_support::{can_anchor, motion_reply, scene_multi};
+
+use agents_worker::motion::{MotionExportClaim, ProposalLlmConfig, sweep_motion_proposals_tenant};
+use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+async fn enter(test_name: &str, env_var: &str) -> TestResult<Option<Fx>> {
+    if std::env::var("MOTION_CONTROLS_CHILD").ok().as_deref() == Some(test_name) {
+        return Ok(Some(Fx::from_env().await?));
+    }
+    if crate::common::pg_urls().is_none() {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(None);
+    }
+    let tenant_a = Uuid::now_v7();
+    let tenant_b = Uuid::now_v7();
+    let exe = std::env::current_exe()?;
+    let output = tokio::process::Command::new(exe)
+        .args([test_name, "--nocapture"])
+        .env("MOTION_CONTROLS_CHILD", test_name)
+        .env("MOTION_TEST_TENANT_A", tenant_a.to_string())
+        .env("MOTION_TEST_TENANT_B", tenant_b.to_string())
+        .env(env_var, tenant_b.to_string())
+        .output()
+        .await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "motion controls child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    Ok(None)
+}
+
+fn rotation_op() -> Value {
+    json!({
+        "op": "replaceKeys",
+        "sceneId": "reveal",
+        "layerId": "can",
+        "property": "rotation",
+        "keys": [{"frame": 0, "value": 0, "ease": "hold"}]
+    })
+}
+
+async fn assert_me_flag(fx: &Fx, token: &str, field: &str, expected: bool) -> TestResult<()> {
+    let (status, value, _) = fx
+        .call(Method::GET, "/v1/me", Some(token), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        value
+            .pointer(&format!("/motion/{field}"))
+            .and_then(Value::as_bool),
+        Some(expected),
+        "{value}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_authoring_switch_gates_storyboard_and_artifact_creation() -> TestResult {
+    let Some(fx) = enter(
+        "motion_authoring_switch_gates_storyboard_and_artifact_creation",
+        "MOTION_AUTHORING",
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    assert_me_flag(&fx, &fx.tok_a, "authoring", false).await?;
+    assert_me_flag(&fx, &fx.tok_b, "authoring", true).await?;
+    let (chat_a, board_a) = fx.seed_storyboard(fx.tenant_a, fx.owner_a).await?;
+    let (chat_b, board_b) = fx.seed_storyboard(fx.tenant_b, fx.owner_b).await?;
+
+    // Disabled tenant: Create draft is refused with the typed error; read still works.
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/chats/{chat_a}/motion/storyboards/{board_a}/draft"),
+            Some(&fx.tok_a),
+            Some(json!({"expectedRevision": 1})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, read, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/chats/{chat_a}/motion/storyboards/{board_a}"),
+            Some(&fx.tok_a),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(fx.motion_prism_count(fx.tenant_a).await?, 0);
+
+    // Positive control: tenant B builds v1.
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/chats/{chat_b}/motion/storyboards/{board_b}/draft"),
+            Some(&fx.tok_b),
+            Some(json!({"expectedRevision": 1})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    let ready = fx.wait_storyboard(&fx.tok_b, chat_b, board_b).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(fx.motion_prism_count(fx.tenant_b).await?, 1);
+
+    // Motion artifact generation from chat: disabled tenant is refused with the typed error and
+    // saves no Motion Prism; tenant B succeeds.
+    let chat_a2 = fx.create_chat(&fx.tok_a, "Artifact A").await?;
+    let (status, body) = fx
+        .post_chat_message(
+            &fx.tok_a,
+            chat_a2,
+            json!({
+                "content": "Make a film.",
+                "prismIntent": {"create": {"kind": "motion"}}
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("motion_disabled"), "{body}");
+    assert_eq!(fx.motion_prism_count(fx.tenant_a).await?, 0);
+    let chat_b2 = fx.create_chat(&fx.tok_b, "Artifact B").await?;
+    let artifact_b = format!(
+        "<rantai-artifact id=\"film-b\" kind=\"motion\" title=\"Film B\">{}</rantai-artifact>",
+        scene_multi()
+    );
+    fx.stub.enqueue(&artifact_b)?;
+    let (status, body) = fx
+        .post_chat_message(
+            &fx.tok_b,
+            chat_b2,
+            json!({
+                "content": "Make a film.",
+                "prismIntent": {"create": {"kind": "motion"}}
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("event: done"), "{body}");
+    assert!(fx.motion_prism_count(fx.tenant_b).await? >= 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_review_switch_gates_member_and_invite_comments() -> TestResult {
+    let Some(fx) = enter(
+        "motion_review_switch_gates_member_and_invite_comments",
+        "MOTION_REVIEW",
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    assert_me_flag(&fx, &fx.tok_a, "review", false).await?;
+    assert_me_flag(&fx, &fx.tok_b, "review", true).await?;
+    let prism_a = fx.create_motion_prism(&fx.tok_a, &scene_multi()).await?;
+    let prism_b = fx.create_motion_prism(&fx.tok_b, &scene_multi()).await?;
+    let anchor = can_anchor();
+
+    // Disabled tenant cannot create a root comment; B can.
+    let body = json!({
+        "version": 1,
+        "anchorKind": "motion",
+        "anchor": anchor,
+        "body": "Keep it upright.",
+    });
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_a}/comments"),
+            Some(&fx.tok_a),
+            Some(body.clone()),
+            Some(&format!("root-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let root_b = fx
+        .add_root(&fx.tok_b, prism_b, &anchor, "Keep it upright.")
+        .await?;
+
+    // Reply on a disabled tenant is refused; positive control reply in B succeeds.
+    let root_a = Uuid::now_v7();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+        sqlx::query(
+            "INSERT INTO prism_comments \
+               (id, tenant_id, prism_id, version, author_user_id, author_label, anchor_kind, \
+                anchor_json, body, status, revision) \
+             VALUES ($1, $2, $3, 1, $4, 'Owner A', 'motion', $5, 'root', 'open', 1)",
+        )
+        .bind(root_a)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_a)
+        .bind(fx.owner_a.as_uuid())
+        .bind(&anchor)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_a}/comments"),
+            Some(&fx.tok_a),
+            Some(json!({"body": "Reply A", "parentId": root_a})),
+            Some(&format!("reply-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, reply_b, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/comments"),
+            Some(&fx.tok_b),
+            Some(json!({"body": "Reply B", "parentId": root_b.id})),
+            Some(&format!("reply-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{reply_b}");
+
+    // Listing comments remains readable for the disabled tenant.
+    let (status, list_a, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_a}/comments"),
+            Some(&fx.tok_a),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{list_a}");
+
+    // Invite review: reads work, posting is refused for A and accepted for B.
+    let token_a = fx
+        .invite_token(&fx.tok_a, prism_a, "guest-a@example.test")
+        .await?;
+    let token_b = fx
+        .invite_token(&fx.tok_b, prism_b, "guest-b@example.test")
+        .await?;
+    let (status, list_invite, _) = fx
+        .call(
+            Method::GET,
+            &format!("/s/invite/{token_a}/comments"),
+            None,
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{list_invite}");
+    let invite_body = json!({
+        "version": 1,
+        "anchorKind": "motion",
+        "anchor": anchor,
+        "body": "Guest note.",
+    });
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/s/invite/{token_a}/comments"),
+            None,
+            Some(invite_body.clone()),
+            Some(&format!("guest-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/s/invite/{token_b}/comments"),
+            None,
+            Some(invite_body),
+            Some(&format!("guest-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_proposals_switch_gates_create_accept_and_worker_claims() -> TestResult {
+    let Some(fx) = enter(
+        "motion_proposals_switch_gates_create_accept_and_worker_claims",
+        "MOTION_PROPOSALS",
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    assert_me_flag(&fx, &fx.tok_a, "proposals", false).await?;
+    assert_me_flag(&fx, &fx.tok_b, "proposals", true).await?;
+    let prism_a = fx.create_motion_prism(&fx.tok_a, &scene_multi()).await?;
+    let prism_b = fx.create_motion_prism(&fx.tok_b, &scene_multi()).await?;
+    let anchor = can_anchor();
+    let root_a = fx.add_root(&fx.tok_a, prism_a, &anchor, "A note").await?;
+    let root_b = fx.add_root(&fx.tok_b, prism_b, &anchor, "B note").await?;
+    let thread = |root: &agents_server::routes_prisms_billing::dto::PrismCommentDto| {
+        let placement_revision = root
+            .placements
+            .iter()
+            .find(|placement| placement.version == 1)
+            .map_or(1, |placement| placement.placement_revision);
+        json!({
+            "rootId": root.id,
+            "threadRevision": root.revision,
+            "placementRevision": placement_revision
+        })
+    };
+
+    let create_body = json!({"expectedBaseVersion": 1, "threads": [thread(&root_a)]});
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_a}/motion/proposals"),
+            Some(&fx.tok_a),
+            Some(create_body),
+            Some(&format!("proposal-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!(
+                "/v1/prisms/{prism_a}/motion/proposals/{}/accept",
+                Uuid::now_v7()
+            ),
+            Some(&fx.tok_a),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "candidateDigest": "a".repeat(64),
+                "resolveRootIds": []
+            })),
+            Some(&format!("accept-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+
+    // Positive control in B: generate a proposal and accept it into v2.
+    fx.stub.enqueue(&motion_reply(
+        vec![rotation_op()],
+        vec![(root_b.id, "addressed", "Kept it upright.")],
+    ))?;
+    let (status, created, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/motion/proposals"),
+            Some(&fx.tok_b),
+            Some(json!({"expectedBaseVersion": 1, "threads": [thread(&root_b)]})),
+            Some(&format!("proposal-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+    let proposal_id_b: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("proposal id")?)?;
+    let mut ready = Value::Null;
+    for _ in 0..250 {
+        let (status, value, _) = fx
+            .call(
+                Method::GET,
+                &format!("/v1/prisms/{prism_b}/motion/proposals/{proposal_id_b}"),
+                Some(&fx.tok_b),
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        if !matches!(
+            value.get("state").and_then(Value::as_str),
+            Some("queued" | "generating" | "validating")
+        ) {
+            ready = value;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    let digest = ready
+        .get("candidateDigest")
+        .and_then(Value::as_str)
+        .ok_or("candidate digest")?;
+    let (status, accepted, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/motion/proposals/{proposal_id_b}/accept"),
+            Some(&fx.tok_b),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "candidateDigest": digest,
+                "resolveRootIds": [root_b.id]
+            })),
+            Some(&format!("accept-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{accepted}");
+
+    // Reads still work for the disabled tenant: seed a proposal and read it.
+    let seeded_id = Uuid::now_v7();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_proposals \
+               (id, tenant_id, prism_id, base_version, owner_user_id, state, scope, \
+                selected_threads_json, context_json, model, expires_at) \
+             VALUES ($1, $2, $3, 1, $4, 'ready', 'target_in_scene', '[]'::jsonb, \
+                     '{}'::jsonb, 'stub-model', now() + INTERVAL '1 hour')",
+        )
+        .bind(seeded_id)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_a)
+        .bind(fx.owner_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, read, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_a}/motion/proposals/{seeded_id}"),
+            Some(&fx.tok_a),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{read}");
+
+    // Queued worker proposals are left queued for the disabled tenant, never failed or claimed.
+    if let Some(maint) = fx.maint.as_ref() {
+        let queued_id = Uuid::now_v7();
+        {
+            let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+            sqlx::query(
+                "INSERT INTO prism_motion_proposals \
+                   (id, tenant_id, prism_id, base_version, owner_user_id, state, scope, \
+                    selected_threads_json, context_json, model, expires_at, updated_at) \
+                 VALUES ($1, $2, $3, 1, $4, 'queued', 'target_in_scene', '[]'::jsonb, \
+                         '{}'::jsonb, 'stub-model', now() + INTERVAL '1 hour', \
+                         now() - INTERVAL '1 hour')",
+            )
+            .bind(queued_id)
+            .bind(fx.tenant_a.as_uuid())
+            .bind(prism_a)
+            .bind(fx.owner_a.as_uuid())
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+        }
+        let report =
+            sweep_motion_proposals_tenant(maint, &ProposalLlmConfig::default(), fx.tenant_a, 50)
+                .await?;
+        assert_eq!(report, Default::default());
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM prism_motion_proposals WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(queued_id)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        assert_eq!(state, "queued");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs() -> TestResult {
+    let Some(fx) = enter(
+        "motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs",
+        "MOTION_EXPORT",
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    assert_me_flag(&fx, &fx.tok_a, "export", false).await?;
+    assert_me_flag(&fx, &fx.tok_b, "export", true).await?;
+    let scene = scene_multi();
+    let prism_a = fx.create_motion_prism(&fx.tok_a, &scene).await?;
+    let prism_b = fx.create_motion_prism(&fx.tok_b, &scene).await?;
+    let request_body = json!({"format": "mp4", "profile": "proof720"});
+
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_a}/versions/1/exports"),
+            Some(&fx.tok_a),
+            Some(request_body.clone()),
+            Some(&format!("export-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, created, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/versions/1/exports"),
+            Some(&fx.tok_b),
+            Some(request_body),
+            Some(&format!("export-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+    let job_b: Uuid = serde_json::from_value(created.get("id").cloned().ok_or("job id")?)?;
+
+    // Reads still work for the disabled tenant: finished export list, read and download.
+    let content_sha = sha256_hex(scene.to_string().as_bytes());
+    let finished = Uuid::now_v7();
+    let output = b"verified-mp4".to_vec();
+    let output_sha = sha256_hex(&output);
+    let key = agents_prism::motion_export_object_key(
+        &fx.tenant_a.as_uuid().to_string(),
+        &finished.to_string(),
+        &output_sha,
+    );
+    fx.storage
+        .put(&key, &output, "video/mp4")
+        .await
+        .map_err(|_| "store output")?;
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_exports \
+               (id, tenant_id, prism_id, version, requester_user_id, request_id, format, profile, \
+                audio_config, manifest_sha256, build_key, engine_fingerprint, status, attempts, \
+                total_frames, completed_frames, output_object_key, output_sha256, output_bytes, \
+                output_duration_ms, expires_at, created_at, updated_at, completed_at) \
+             VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'proof720', 'none', $5, 'build', $6, \
+                     'succeeded', 1, 180, 180, $7, $8, $9, 6000, now() + INTERVAL '1 day', \
+                     now(), now(), now())",
+        )
+        .bind(finished)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_a)
+        .bind(fx.owner_a.as_uuid())
+        .bind(&content_sha)
+        .bind(agents_motion::ENGINE_FINGERPRINT)
+        .bind(&key)
+        .bind(&output_sha)
+        .bind(i64::try_from(output.len())?)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_export_requests \
+               (tenant_id, prism_id, export_id, requester_user_id) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_a)
+        .bind(finished)
+        .bind(fx.owner_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, list, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_a}/exports"),
+            Some(&fx.tok_a),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let (status, read, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_a}/exports/{finished}"),
+            Some(&fx.tok_a),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let (status, bytes) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_a}/exports/{finished}/download"),
+            &fx.tok_a,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, output);
+
+    // Worker stops claiming queued exports for the disabled tenant; B is claimed (control).
+    if let Some(maint) = fx.maint.as_ref() {
+        let queued_a = Uuid::now_v7();
+        {
+            let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+            sqlx::query(
+                "INSERT INTO prism_motion_exports \
+                   (id, tenant_id, prism_id, version, requester_user_id, request_id, format, \
+                    profile, audio_config, manifest_sha256, build_key, engine_fingerprint, \
+                    status, attempts, total_frames) \
+                 VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'proof720', 'none', $5, 'build-queued', $6, \
+                         'queued', 0, 180)",
+            )
+            .bind(queued_a)
+            .bind(fx.tenant_a.as_uuid())
+            .bind(prism_a)
+            .bind(fx.owner_a.as_uuid())
+            .bind(&content_sha)
+            .bind(agents_motion::ENGINE_FINGERPRINT)
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+        }
+        let claimed_a = agents_worker::motion::claim_motion_export(maint, fx.tenant_a).await?;
+        assert_eq!(claimed_a.map(|claim: MotionExportClaim| claim.id), None);
+        {
+            let mut tx = fx.pool.begin_tenant(fx.tenant_a, None).await?;
+            let status_a: String = sqlx::query_scalar(
+                "SELECT status FROM prism_motion_exports WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(fx.tenant_a.as_uuid())
+            .bind(queued_a)
+            .fetch_one(tx.conn())
+            .await?;
+            tx.commit().await?;
+            assert_eq!(status_a, "queued");
+        }
+        let claimed_b = agents_worker::motion::claim_motion_export(maint, fx.tenant_b).await?;
+        assert_eq!(claimed_b.map(|claim| claim.id), Some(job_b));
+    }
+    Ok(())
+}

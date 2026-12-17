@@ -107,6 +107,10 @@ async fn create_motion_proposal(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Proposals,
+            principal.tenant_id,
+        )?;
         if req.expected_base_version <= 0 {
             return Err(invalid());
         }
@@ -466,6 +470,10 @@ async fn accept_motion_proposal(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Proposals,
+            principal.tenant_id,
+        )?;
         if req.expected_base_version <= 0 || !is_digest(&req.candidate_digest) {
             return Err(invalid());
         }

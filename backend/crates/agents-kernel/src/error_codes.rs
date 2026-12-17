@@ -34,6 +34,7 @@ pub enum ErrorCode {
     MotionInvalid,
     IdempotencyKeyRequired,
     IdempotencyConflict,
+    MotionDisabled,
 }
 
 #[rustfmt::skip]
@@ -69,6 +70,7 @@ impl ErrorCode {
         ErrorCode::MotionInvalid,
         ErrorCode::IdempotencyKeyRequired,
         ErrorCode::IdempotencyConflict,
+        ErrorCode::MotionDisabled,
     ];
 
     /// The string sent to clients.
@@ -104,6 +106,7 @@ impl ErrorCode {
             Self::MotionInvalid => "motion_invalid",
             Self::IdempotencyKeyRequired => "idempotency_key_required",
             Self::IdempotencyConflict => "idempotency_conflict",
+            Self::MotionDisabled => "motion_disabled",
         }
     }
 
@@ -141,6 +144,7 @@ impl ErrorCode {
             Self::MotionInvalid => 400,
             Self::IdempotencyKeyRequired => 400,
             Self::IdempotencyConflict => 409,
+            Self::MotionDisabled => 403,
         }
     }
 
@@ -178,6 +182,7 @@ impl ErrorCode {
             Self::MotionInvalid => "The Motion Prism scene is not valid.",
             Self::IdempotencyKeyRequired => "An Idempotency-Key header is required for this request.",
             Self::IdempotencyConflict => "This Idempotency-Key was already used with a different request.",
+            Self::MotionDisabled => "Motion is turned off for this workspace.",
         }
     }
 }

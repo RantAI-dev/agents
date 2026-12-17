@@ -45,6 +45,10 @@ pub(crate) async fn save_turn_storyboard(
     design_snapshot: Option<Value>,
     model: &str,
 ) -> Result<(), ApiError> {
+    super::motion_gate::require_motion_capability(
+        agents_worker::motion::MotionCapability::Authoring,
+        principal.tenant_id,
+    )?;
     let parsed: StoryboardBody = serde_json::from_str(body).map_err(|_| {
         ApiError::new(ErrorCode::InvalidRequest).message("Invalid storyboard JSON.")
     })?;

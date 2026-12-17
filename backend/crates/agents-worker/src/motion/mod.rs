@@ -4,10 +4,12 @@
 
 mod artifacts;
 mod export;
+mod export_claim;
 mod export_cleanup;
 mod export_verify;
 mod mapping;
 mod model_call;
+mod pilot;
 mod proposal_assets;
 mod proposal_generate;
 mod proposal_reply;
@@ -18,6 +20,7 @@ mod render;
 mod storyboard_generate;
 mod storyboard_sweep;
 mod sweep;
+mod switches;
 
 use std::sync::OnceLock;
 
@@ -41,6 +44,10 @@ pub use export_cleanup::{
 pub use export_verify::VerifiedReport;
 pub use mapping::map_motion_placements;
 pub use model_call::ProposalLlmConfig;
+pub use pilot::{
+    PILOT_BUCKET_COUNT, PilotDimension, PilotMetric, PilotSample, PilotScorecardRow, bucket_index,
+    percentile_from_buckets, record_export_pilot_histograms, scorecard_rows,
+};
 pub use proposal_assets::check_in_conn;
 pub use proposal_generate::{
     LlmEnv, PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS, ProposalClaim, ProposalRunOutcome,
@@ -63,6 +70,7 @@ pub use storyboard_sweep::{
     StoryboardSweepReport, sweep_motion_storyboards, sweep_motion_storyboards_tenant,
 };
 pub use sweep::{DEFAULT_BATCH_LIMIT, MotionSweepReport, sweep_motion, sweep_motion_tenant};
+pub use switches::{MotionCapability, MotionSwitches, capability_enabled, parse_switch};
 
 static FONTS: OnceLock<Fonts> = OnceLock::new();
 

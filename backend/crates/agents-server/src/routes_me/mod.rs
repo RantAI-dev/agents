@@ -32,6 +32,15 @@ const MAX_WINDOW_DAYS: i64 = 90;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotionSwitchesDto {
+    pub authoring: bool,
+    pub review: bool,
+    pub proposals: bool,
+    pub export: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MeProfileDto {
     pub user_id: Uuid,
     pub tenant_id: Uuid,
@@ -46,6 +55,8 @@ pub struct MeProfileDto {
     /// `/v1/avatars/{avatarId}` for this workspace, or `null` when none is set.
     #[serde(default)]
     pub avatar_url: Option<String>,
+    /// Effective Motion pilot capability switches for this tenant.
+    pub motion: MotionSwitchesDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -175,6 +186,7 @@ pub(crate) async fn load_profile(
             .permissions
             .iter()
             .any(|permission| permission == "audit.read" || permission == "users.manage");
+    let switches = crate::routes_prisms_billing::motion_gate::effective_switches(tenant_id);
     Ok(MeProfileDto {
         user_id: user_id.as_uuid(),
         tenant_id: tenant_id.as_uuid(),
@@ -188,6 +200,12 @@ pub(crate) async fn load_profile(
         // Plan entitlement lives in the hosted billing layer; the OSS database has no plan column.
         plan_tier: "free".to_owned(),
         avatar_url: row.6.map(|avatar_id| format!("/v1/avatars/{avatar_id}")),
+        motion: MotionSwitchesDto {
+            authoring: switches.authoring,
+            review: switches.review,
+            proposals: switches.proposals,
+            export: switches.export,
+        },
     })
 }
 

@@ -74,7 +74,7 @@ pub async fn sweep_motion_storyboards_tenant(
     tenant: TenantId,
     batch_limit: usize,
 ) -> Result<StoryboardSweepReport, WorkerError> {
-    if batch_limit == 0 {
+    if batch_limit == 0 || !super::switches::MotionSwitches::from_env(tenant.as_uuid()).authoring {
         return Ok(StoryboardSweepReport::default());
     }
     let mut report = StoryboardSweepReport::default();

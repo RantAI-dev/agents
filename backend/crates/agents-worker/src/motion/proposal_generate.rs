@@ -269,6 +269,9 @@ async fn run_generation(
     proposal_id: Uuid,
     mode: ClaimMode,
 ) -> GenResult<ProposalRunOutcome> {
+    if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).proposals {
+        return Ok(ProposalRunOutcome::Skipped);
+    }
     let Some((claim, work)) =
         claim_proposal(pool, tenant, user, prism_id, proposal_id, mode).await?
     else {

@@ -477,6 +477,25 @@ async fn motion_export_claims_once_and_verifies_output() -> Result<(), BoxError>
     assert_eq!(report.get("frameCount").and_then(Value::as_u64), Some(90));
     assert_eq!(report.get("codec").and_then(Value::as_str), Some("h264"));
     assert_eq!(fx.usage_count(job).await?, 1);
+    let day = Utc::now().date_naive();
+    let pilot_rows: Vec<(String, String, Vec<i64>, i64)> = sqlx::query_as(
+        "SELECT metric, dimension, bucket_counts, error_count \
+         FROM read_motion_pilot_histograms($1, $2)",
+    )
+    .bind(day)
+    .bind(day)
+    .fetch_all(fx.app.raw_pool())
+    .await?;
+    let recorded = |metric: &str| -> i64 {
+        pilot_rows
+            .iter()
+            .filter(|(name, dimension, _, _)| name == metric && dimension == "proof720")
+            .flat_map(|(_, _, buckets, _)| buckets.iter().copied())
+            .sum()
+    };
+    assert!(recorded("export_queue_ms") >= 1, "queue timing missing");
+    assert!(recorded("export_render_ms") >= 1, "render timing missing");
+    assert!(recorded("export_peak_rss_bytes") >= 1, "peak RSS missing");
     let key = agents_prism::motion_export_object_key(
         &fx.tenant.as_uuid().to_string(),
         &job.to_string(),
@@ -779,6 +798,7 @@ async fn motion_export_success_fence_rejects_lost_lease() -> Result<(), BoxError
         sanitized: json!({"verified": true}),
         render_ms: 17,
         duration_ms: 3_000,
+        peak_rss_bytes: Some(1024 * 1024),
     };
     let wrote = complete_motion_export_success(
         &fx.maint,
