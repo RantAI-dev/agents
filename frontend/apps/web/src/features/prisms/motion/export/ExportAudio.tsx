@@ -12,7 +12,9 @@ export interface ExportAudioProps {
   audio: AudioView;
   /** The picked file; null is "No audio", the default. */
   value: string | null;
-  onChange: (fileId: string | null) => void;
+  /** The picked file's name, for when its page is not listed. */
+  valueName: string | null;
+  onChange: (fileId: string | null, name: string | null) => void;
   onUpload: (file: UploadableFile) => void;
   onRetry: () => void;
   onMore: () => void;
@@ -22,6 +24,7 @@ export interface ExportAudioProps {
 export function ExportAudio({
   audio,
   value,
+  valueName,
   onChange,
   onUpload,
   onRetry,
@@ -29,6 +32,7 @@ export function ExportAudio({
 }: ExportAudioProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const loading = audio.status === "idle" || audio.status === "loading";
+  const listed = value === null || audio.files.some((f) => f.id === value);
   const options = [
     { value: "", label: "No audio" },
     ...audio.files.map((f: ChatAttachmentDto) => ({
@@ -40,6 +44,7 @@ export function ExportAudio({
       ? [{ value: MORE, label: audio.loadingMore ? "Loading…" : "Show older files" }]
       : []),
   ];
+  if (!listed && value) options.splice(1, 0, { value, label: valueName ?? "Picked file" });
   return (
     <div className="mx__field">
       <span className="mx__label" aria-hidden="true">
@@ -55,7 +60,7 @@ export function ExportAudio({
           display={loading ? "Loading audio…" : undefined}
           onChange={(next) => {
             if (next === MORE) onMore();
-            else onChange(next || null);
+            else onChange(next || null, options.find((o) => o.value === next)?.label ?? null);
           }}
         />
         <Button

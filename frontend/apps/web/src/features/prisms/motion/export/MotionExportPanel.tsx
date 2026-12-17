@@ -63,7 +63,7 @@ export async function uploadAudio(
 ) {
   const picked = await audioStore.upload(file);
   if (!picked) return;
-  store.setAudio(picked.id);
+  store.setAudio(picked.id, picked.filename);
   announce?.(`${picked.filename} added as the audio.`);
 }
 
@@ -188,6 +188,7 @@ function Choose({
       <ExportAudio
         audio={audio}
         value={view.audioFileId}
+        valueName={view.audioName}
         onChange={store.setAudio}
         onUpload={(file) => void uploadAudio(audioStore, store, file, announce)}
         onRetry={() => void audioStore.load()}

@@ -45,6 +45,8 @@ export type ExportProblem =
 export interface ExportView {
   profile: MotionExportProfile;
   audioFileId: string | null;
+  /** The picked file's name, kept so the menu names it even before its page is listed again. */
+  audioName: string | null;
   /** The job this tab follows: one it started, or the running one the server's list reported. */
   job: MotionExportDto | null;
   busy: "starting" | "cancelling" | null;
@@ -61,7 +63,7 @@ export interface ExportStore {
   subscribe: (listener: () => void) => () => void;
   attach: () => () => void;
   setProfile: (profile: MotionExportProfile) => void;
-  setAudio: (fileId: string | null) => void;
+  setAudio: (fileId: string | null, name?: string | null) => void;
   start: (version: number) => Promise<void>;
   cancel: () => Promise<void>;
   download: (jobId: string) => Promise<void>;
@@ -96,6 +98,7 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
   let view: ExportView = {
     profile: "proof720",
     audioFileId: null,
+    audioName: null,
     job: null,
     busy: null,
     downloading: null,
@@ -218,8 +221,12 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
       };
     },
     setProfile: (profile) => set({ profile }),
-    setAudio: (audioFileId) =>
-      set({ audioFileId, problem: view.problem?.kind === "audio" ? null : view.problem }),
+    setAudio: (audioFileId, audioName = null) =>
+      set({
+        audioFileId,
+        audioName: audioFileId ? audioName : null,
+        problem: view.problem?.kind === "audio" ? null : view.problem,
+      }),
     start: async (version) => {
       if (view.busy || isActive(view.job) || view.problem?.kind === "quota") return;
       const d = depsOf();
@@ -242,7 +249,7 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
         const problem = problemOf(err, d.now());
         if (problem.kind === "expired" && body.audioFileId) {
           // The version on screen exists, so a miss with audio picked is that file: expired or gone.
-          set({ busy: null, problem: { kind: "audio" }, audioFileId: null });
+          set({ busy: null, problem: { kind: "audio" }, audioFileId: null, audioName: null });
           return;
         }
         set({ busy: null, problem });

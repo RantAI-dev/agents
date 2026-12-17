@@ -148,6 +148,7 @@ function harness(script: Script = {}) {
       />,
     );
   return {
+    api,
     store,
     audio,
     seen,
@@ -470,8 +471,23 @@ describe("MP4 export", () => {
     expect(h.seen.at(-1)?.path).toBe(`/v1/files?kind=audio&limit=20&cursor=${AUDIO_A}`);
     expect(h.audio.getSnapshot().files.map((f) => f.filename)).toEqual(["bed.mp3", "loop.wav"]);
 
-    h.store.setAudio(AUDIO_B);
+    h.store.setAudio(AUDIO_B, "loop.wav");
     expect(h.html()).toContain("loop.wav");
+    // Reopened with only the first page listed, the menu still names the picked file.
+    const reopened = createAudioStore(h.api);
+    await reopened.load();
+    expect(
+      renderToStaticMarkup(
+        <MotionExportView
+          view={h.store.getSnapshot()}
+          store={h.store}
+          version={3}
+          audio={reopened.getSnapshot()}
+          audioStore={reopened}
+          now={NOW}
+        />,
+      ),
+    ).toMatch(/aria-label="Audio"[^>]*>[\s\S]*?loop\.wav/);
     await h.store.start(3);
     const create = h.seen.find((r) => r.method === "POST");
     expect(create?.body).toEqual({ format: "mp4", profile: "proof720", audioFileId: AUDIO_B });
