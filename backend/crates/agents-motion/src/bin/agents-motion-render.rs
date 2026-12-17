@@ -11,6 +11,8 @@ mod metrics;
 mod prepare;
 #[path = "agents-motion-render/report.rs"]
 mod report;
+#[path = "agents-motion-render/transfer.rs"]
+mod transfer;
 
 use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
@@ -402,10 +404,6 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
         .get("audio")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let allowed_outputs: &[&str] = match profile {
-        Profile::Prepare => &["poster.png", "stills", "audio", "frame.png"],
-        Profile::Proof720 | Profile::Delivery1080 => &["film.mp4", "report.json"],
-    };
     let frame = match object.get("frame") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -415,13 +413,23 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
                 .ok_or_else(|| "invalid_request".to_owned())?,
         ),
     };
+    let frame_output = frame.map(|frame| format!("frame-{frame}.png"));
     let outputs = match object.get("outputs") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(items)) => {
             let mut names = Vec::with_capacity(items.len());
             for item in items {
                 let name = item.as_str().ok_or_else(|| "invalid_request".to_owned())?;
-                if !allowed_outputs.contains(&name) || names.iter().any(|seen| seen == name) {
+                let allowed = match profile {
+                    Profile::Prepare => {
+                        matches!(name, "poster.png" | "stills" | "audio")
+                            || frame_output.as_deref() == Some(name)
+                    }
+                    Profile::Proof720 | Profile::Delivery1080 => {
+                        matches!(name, "film.mp4" | "report.json")
+                    }
+                };
+                if !allowed || names.iter().any(|seen| seen == name) {
                     return Err("invalid_request".into());
                 }
                 names.push(name.to_owned());
@@ -452,7 +460,10 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
             (start, Some(end))
         }
     };
-    if frame.is_some() != outputs.iter().any(|name| name == "frame.png")
+    if frame.is_some()
+        != frame_output
+            .as_deref()
+            .is_some_and(|expected| outputs.iter().any(|name| name == expected))
         || (frame.is_some() && profile != Profile::Prepare)
     {
         return Err("invalid_request".into());
@@ -709,7 +720,8 @@ fn render_child() -> Result<(), String> {
     let start = spec.start;
     let audio = spec.audio;
     if profile == Profile::Prepare {
-        return prepare::prepare_child(&in_dir, &out_dir, &ffmpeg, &spec);
+        prepare::prepare_child(&in_dir, &out_dir, &ffmpeg, &spec)?;
+        return transfer::emit_outputs(&out_dir, &spec);
     }
     let scene_raw = std::fs::read(in_dir.join("scene.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
@@ -935,7 +947,7 @@ fn render_child() -> Result<(), String> {
     });
     let report_json = serde_json::to_string_pretty(&report_value).unwrap_or_default();
     let _ = std::fs::write(out_dir.join("report.json"), format!("{report_json}\n"));
-    Ok(())
+    transfer::emit_outputs(&out_dir, &spec)
 }
 
 fn main() {
@@ -948,6 +960,10 @@ fn main() {
     let skip_selftest = skip_requested && cfg!(debug_assertions);
     if !skip_selftest && isolation_breached() {
         eprintln!("sandbox_unavailable");
+        std::process::exit(3);
+    }
+    if let Err(code) = transfer::require_out_boundary(&env_path("MOTION_RENDER_OUT", "/out")) {
+        eprintln!("{code}");
         std::process::exit(3);
     }
     if let Err(code) = render_child() {
@@ -1223,13 +1239,38 @@ mod tests {
         .expect("prepare outputs allowed");
         assert_eq!(prepare.profile, Profile::Prepare);
         let frame = parse_job(
-            br#"{"profile":"prepare","frames":[0,1],"frame":72,"audio":false,"outputs":["frame.png"]}"#,
+            br#"{"profile":"prepare","frames":[0,1],"frame":72,"audio":false,"outputs":["frame-72.png"]}"#,
         )
         .expect("frame output allowed");
         assert_eq!(frame.frame, Some(72));
+        assert_eq!(frame.outputs, ["frame-72.png"]);
         assert_eq!(
             parse_job(
-                br#"{"profile":"prepare","frames":[0,1],"audio":false,"outputs":["frame.png"]}"#,
+                br#"{"profile":"prepare","frames":[0,1],"audio":false,"outputs":["frame-72.png"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"prepare","frames":[0,1],"frame":72,"audio":false,"outputs":["frame-73.png"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"prepare","frames":[0,1],"frame":72,"audio":false,"outputs":["frame.png"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"prepare","frames":[0,1],"frame":72,"audio":false,"outputs":["frame-72.png","frame-73.png"]}"#,
             )
             .err()
             .as_deref(),

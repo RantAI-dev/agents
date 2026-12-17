@@ -3,6 +3,9 @@
 use crate::common::*;
 use crate::motion_proof_support::{proof_golden, proof_scene, proof_script};
 
+#[path = "motion_proof_boundary.rs"]
+mod proof_boundary;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};

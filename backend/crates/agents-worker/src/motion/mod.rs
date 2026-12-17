@@ -4,6 +4,7 @@
 
 mod admission;
 mod artifacts;
+mod child_transfer;
 mod due;
 mod export;
 mod export_claim;

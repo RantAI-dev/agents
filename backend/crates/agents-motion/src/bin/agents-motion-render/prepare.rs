@@ -56,7 +56,10 @@ pub(super) fn prepare_child(
     }
     let wants_poster = spec.outputs.iter().any(|name| name == "poster.png");
     let wants_stills = spec.outputs.iter().any(|name| name == "stills");
-    let wants_frame = spec.outputs.iter().any(|name| name == "frame.png");
+    let frame_output = spec.frame.map(|frame| format!("frame-{frame}.png"));
+    let wants_frame = frame_output
+        .as_deref()
+        .is_some_and(|expected| spec.outputs.iter().any(|name| name == expected));
     if !wants_poster && !wants_stills && !wants_frame {
         return Ok(());
     }
@@ -105,10 +108,11 @@ pub(super) fn prepare_child(
     }
     if wants_frame {
         let frame = spec.frame.ok_or_else(|| "invalid_request".to_owned())?;
+        let name = frame_output.ok_or_else(|| "invalid_request".to_owned())?;
         if u64::from(frame) >= u64::from(film.duration_frames()) {
             return Err("frame_out_of_range".into());
         }
-        render_png(&film, &stills, frame, &out_dir.join("frame.png"))?;
+        render_png(&film, &stills, frame, &out_dir.join(name))?;
     }
     if wants_poster {
         render_png(&film, &stills, 0, &out_dir.join("poster.png"))?;
@@ -160,11 +164,11 @@ mod tests {
             start: 0,
             end: 1,
             audio: false,
-            outputs: vec!["frame.png".to_owned()],
+            outputs: vec!["frame-72.png".to_owned()],
             frame: Some(72),
         };
         prepare_child(&root, &root, "ffmpeg-should-not-run", &spec).expect("frame render");
-        let png = std::fs::read(root.join("frame.png")).expect("frame png");
+        let png = std::fs::read(root.join("frame-72.png")).expect("frame png");
         let pixmap = tiny_skia::Pixmap::decode_png(&png).expect("decodable png");
         assert_eq!((pixmap.width(), pixmap.height()), (1280, 720));
         let scene =
@@ -204,6 +208,7 @@ mod tests {
                 "ffmpeg-should-not-run",
                 &JobSpec {
                     frame: Some(360),
+                    outputs: vec!["frame-360.png".to_owned()],
                     ..spec
                 }
             )

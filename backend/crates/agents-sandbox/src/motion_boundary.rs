@@ -68,6 +68,10 @@ pub fn docker_remove_args(name: &str) -> Vec<OsString> {
 
 /// Aggregate output quota enforced on every fresh `/out` staging directory (§7.6).
 pub const MOTION_OUTPUT_QUOTA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Environment flag telling the child to stream allowlisted outputs over stdout.
+pub const MOTION_RENDER_STDOUT_TRANSFER_ENV: &str = "MOTION_RENDER_STDOUT_TRANSFER";
+/// Environment flag requiring the child to verify its `/out` tmpfs boundary before rendering.
+pub const MOTION_REQUIRE_OUT_TMPFS_ENV: &str = "MOTION_REQUIRE_OUT_TMPFS";
 /// Non-root UID used when the supervisor itself runs as root, matching the image's USER.
 pub const MOTION_RENDER_UID: u32 = 65_534;
 
@@ -317,7 +321,6 @@ pub struct MotionRenderBoundary<'a> {
     pub name: &'a str,
     pub image: &'a str,
     pub in_dir: &'a Path,
-    pub out_dir: &'a Path,
     pub cpus: &'a str,
     pub memory_mib: &'a str,
     pub uid: u32,
@@ -347,18 +350,27 @@ impl MotionRenderBoundary<'_> {
         .collect();
         args.push(format!("--user={}:{}", self.uid, self.gid).into());
         args.push("--tmpfs=/work:rw,nosuid,size=2g".into());
+        args.push(
+            format!(
+                "--tmpfs={MOTION_OUT}:rw,nosuid,nodev,size={MOTION_OUTPUT_QUOTA_BYTES},mode=0700,uid={},gid={}",
+                self.uid, self.gid
+            )
+            .into(),
+        );
         args.push("--ulimit".into());
         args.push(format!("fsize={MOTION_OUTPUT_QUOTA_BYTES}:{MOTION_OUTPUT_QUOTA_BYTES}").into());
         args.push(format!("--memory={}m", self.memory_mib).into());
         args.push(format!("--cpus={}", self.cpus).into());
         args.push("-v".into());
         args.push(format!("{}:{MOTION_IN}:ro", self.in_dir.display()).into());
-        args.push("-v".into());
-        args.push(format!("{}:{MOTION_OUT}:rw", self.out_dir.display()).into());
         args.push("-e".into());
         args.push(format!("MOTION_RENDER_IN={MOTION_IN}").into());
         args.push("-e".into());
         args.push(format!("MOTION_RENDER_OUT={MOTION_OUT}").into());
+        args.push("-e".into());
+        args.push(format!("{MOTION_RENDER_STDOUT_TRANSFER_ENV}=1").into());
+        args.push("-e".into());
+        args.push(format!("{MOTION_REQUIRE_OUT_TMPFS_ENV}=1").into());
         for (name, value) in self.env {
             args.push("-e".into());
             args.push(format!("{name}={value}").into());
@@ -392,7 +404,6 @@ mod tests {
             name: "motion-render-job-1",
             image: "img@sha256:00",
             in_dir: Path::new("/j/in"),
-            out_dir: Path::new("/j/out"),
             cpus: "4",
             memory_mib: "6144",
             uid: MOTION_RENDER_UID,
@@ -408,10 +419,12 @@ mod tests {
             args.join(" "),
             "run --rm --name motion-render-job-1 --network=none --read-only --cap-drop=ALL \
              --security-opt=no-new-privileges --pids-limit=256 --user=65534:65534 \
-             --tmpfs=/work:rw,nosuid,size=2g --ulimit fsize=2147483648:2147483648 \
-             --memory=6144m --cpus=4 -v /j/in:/in:ro -v /j/out:/out:rw \
-             -e MOTION_RENDER_IN=/in -e MOTION_RENDER_OUT=/out -e MOTION_ENCODER=libx264 \
-             img@sha256:00"
+             --tmpfs=/work:rw,nosuid,size=2g \
+             --tmpfs=/out:rw,nosuid,nodev,size=2147483648,mode=0700,uid=65534,gid=65534 \
+             --ulimit fsize=2147483648:2147483648 --memory=6144m --cpus=4 \
+             -v /j/in:/in:ro -e MOTION_RENDER_IN=/in -e MOTION_RENDER_OUT=/out \
+             -e MOTION_RENDER_STDOUT_TRANSFER=1 -e MOTION_REQUIRE_OUT_TMPFS=1 \
+             -e MOTION_ENCODER=libx264 img@sha256:00"
         );
     }
 
@@ -476,6 +489,10 @@ mod tests {
         validate_private_output_dir(&dir).expect("private output passes");
         set_mode_checked(&dir, 0o755).expect("chmod");
         assert!(validate_private_output_dir(&dir).is_err());
+        assert!(
+            preflight_output_budget(&dir, 1024).is_err(),
+            "preflight must deny a non-private output directory"
+        );
         set_mode_checked(&dir, 0o700).expect("chmod back");
         let file = dir.join("film.mp4");
         write_input_file(&file, b"bytes").expect("write");

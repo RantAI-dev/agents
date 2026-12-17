@@ -1711,3 +1711,6 @@ async fn aggregate_output_is_bounded_during_render() -> Result<(), BoxError> {
     set_quota_scenario(&stub_dir, None)?;
     Ok(())
 }
+
+#[path = "motion_output_bound.rs"]
+mod output_bound;

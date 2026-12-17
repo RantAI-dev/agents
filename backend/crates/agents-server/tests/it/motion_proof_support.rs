@@ -39,28 +39,37 @@ OUT="$MOTION_RENDER_OUT"
 DIR="$MOTION_PROOF_TEST_DIR"
 FRAME=$(sed -n 's/.*"frame":\([0-9]*\).*/\1/p' "$IN/job.json")
 [ -n "$FRAME" ] || { echo invalid_request >&2; exit 1; }
+EXPECTED="frame-$FRAME.png"
 printf '%s\n' "$FRAME" >> "$DIR/frames.log"
+if [ -f "$DIR/block" ]; then
+  printf '%s\n' "$FRAME" >> "$DIR/started.log"
+  while [ ! -f "$DIR/release" ]; do sleep 0.01; done
+fi
 if [ -f "$DIR/slow" ]; then
-  while ! mkdir "$DIR/lock" 2>/dev/null; do sleep 0.005; done
+  while ! (set -C; : > "$DIR/lock") 2>/dev/null; do sleep 0.005; done
   active=$(cat "$DIR/active" 2>/dev/null || echo 0)
   active=$((active + 1))
   printf '%s\n' "$active" > "$DIR/active"
   max=$(cat "$DIR/max" 2>/dev/null || echo 0)
   if [ "$active" -gt "$max" ]; then printf '%s\n' "$active" > "$DIR/max"; fi
-  rmdir "$DIR/lock"
+  rm -f "$DIR/lock"
   sleep 0.2
-  while ! mkdir "$DIR/lock" 2>/dev/null; do sleep 0.005; done
+  while ! (set -C; : > "$DIR/lock") 2>/dev/null; do sleep 0.005; done
   active=$(cat "$DIR/active")
   active=$((active - 1))
   printf '%s\n' "$active" > "$DIR/active"
-  rmdir "$DIR/lock"
+  rm -f "$DIR/lock"
 fi
 if [ -f "$DIR/corrupt" ]; then
-  printf 'not a png' > "$OUT/frame.png"
+  printf 'not a png' > "$OUT/$EXPECTED"
+elif [ -f "$DIR/wrong_index" ]; then
+  cp "$DIR/golden/sola-f000.png" "$OUT/frame-0.png"
+  if [ -f "$DIR/wrong_index_extra" ]; then cp "$DIR/golden/sola-f000.png" "$OUT/$EXPECTED"; fi
 else
   padded=$(printf '%03d' "$FRAME")
-  cp "$DIR/golden/sola-f$padded.png" "$OUT/frame.png"
+  cp "$DIR/golden/sola-f$padded.png" "$OUT/$EXPECTED"
 fi
+printf '%s\n' "$FRAME" >> "$DIR/finished.log"
 "#
     .to_owned()
 }
