@@ -14,6 +14,8 @@ import {
 import type { MotionGeometry } from "./geometry";
 import { FRAME_CHOICE, type TargetChoice, targetStage } from "./pins";
 import { type MotionScene, shotAt } from "./scene";
+import { PAUSED_COPY, pausedBy } from "./switches";
+import { motionTelemetry, nowMs } from "./telemetry";
 
 export interface MotionDraft {
   /** Sent as `Idempotency-Key`: made once, reused by every retry of this draft. */
@@ -136,6 +138,8 @@ export type SendResult =
   | { ok: false; message: string; retry: boolean; conflict?: boolean };
 
 function failure(err: unknown, repin: boolean): Extract<SendResult, { ok: false }> {
+  // The words and the frozen frame stay in the draft; only posting is off.
+  if (pausedBy(err, "review")) return { ok: false, retry: false, message: PAUSED_COPY.review };
   if (err instanceof ApiRequestError) {
     if (err.status === 401 || err.status === 403 || err.status === 404) {
       return {
@@ -182,11 +186,13 @@ export async function sendDraft(
       });
       return { ok: true, comment: null };
     }
+    const sent = nowMs();
     const comment = await api.createPrismComment(
       d.prismId,
       { version: d.version, anchorKind: "motion", anchor: check.anchor, body: d.text.trim() },
       d.key,
     );
+    motionTelemetry().record("comment_ack", nowMs() - sent);
     return { ok: true, comment };
   } catch (err) {
     return failure(err, d.repin !== null);
@@ -206,11 +212,13 @@ export async function sendReply(
   reply: ReplyDraft,
 ): Promise<SendResult> {
   try {
+    const sent = nowMs();
     const comment = await api.createPrismComment(
       prismId,
       { version: root.version, parentId: root.id, body: reply.text.trim() },
       reply.key,
     );
+    motionTelemetry().record("comment_ack", nowMs() - sent);
     return { ok: true, comment };
   } catch (err) {
     return failure(err, false);

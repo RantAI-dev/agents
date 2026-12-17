@@ -1,8 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { errorEnvelope } from "../../../lib/testing";
 import { MotionComposer } from "./MotionComposer";
+import { MotionReviewPanel } from "./MotionReviewPanel";
+import { MotionThreads } from "./MotionThreads";
 import { sendDraft } from "./composer";
 import { pointerCapture, stageToBox } from "./pins";
+import { ALL_ON, resetMotionSwitches } from "./switches";
 import {
   PRISM_ID,
   memoryStorage,
@@ -207,5 +211,85 @@ describe("M05 composer", () => {
     expect(after.draft?.text).toBe("Remember me");
     expect(after.draft?.range.reference).toBe(72);
     expect(after.dismissed).toBe(true);
+  });
+});
+
+describe("review paused by the server", () => {
+  afterEach(() => resetMotionSwitches());
+  const PAUSED = "Comments are paused. Existing threads stay readable.";
+
+  test("Comment and pin placement are off with the reason shown; threads stay readable", async () => {
+    const h = reviewHarness();
+    h.snap().bindFreeze(() => ({ version: 1, buildKey: "p:1", frame: 72 }));
+    h.snap().compose();
+    h.snap().edit({ text: "Bigger can" });
+    await h.snap().post();
+    const root = h.state.comments[0];
+    if (!root) throw new Error("no root");
+    const commentButton =
+      /<button(?=[^>]*disabled="")(?=[^>]*aria-describedby=")[^>]*title="Comment/;
+    // Control: with review on, Comment and Reply work.
+    const on = renderToStaticMarkup(
+      <MotionReviewPanel review={h.snap()} filter="open" title="S" />,
+    );
+    expect(on).not.toContain(PAUSED);
+    expect(on).not.toMatch(commentButton);
+    expect(on).toContain(
+      '<button type="button" class="mr-link" aria-expanded="false">Reply</button>',
+    );
+
+    resetMotionSwitches({ ...ALL_ON, review: false });
+    const off = renderToStaticMarkup(
+      <MotionReviewPanel review={h.snap()} filter="open" title="S" />,
+    );
+    expect(off).toContain(PAUSED);
+    expect(off).toMatch(commentButton);
+    expect(off).toContain("Bigger can");
+    expect(off).toMatch(/<button[^>]*aria-expanded="false"[^>]*disabled=""[^>]*>Reply</);
+
+    // Neither a click on the film nor C starts a pin; the reason is announced instead.
+    h.snap().capture(clickLabel(72));
+    h.snap().compose();
+    expect(h.snap().draft).toBeNull();
+    expect(h.state.notices.at(-1)).toBe(PAUSED);
+  });
+
+  test("a refusal while posting keeps the words and frame and shows the same line", async () => {
+    const h = reviewHarness({
+      route: (req) =>
+        req.method === "POST" && req.path.endsWith("/comments")
+          ? errorEnvelope(409, "motion_review_paused", "Off.")
+          : null,
+    });
+    h.snap().capture(clickLabel(72));
+    h.snap().edit({ text: "Keep the can upright." });
+    await h.snap().post();
+    const review = h.snap();
+    expect(review.switches.review).toBe(false);
+    expect(review.draft?.text).toBe("Keep the can upright.");
+    expect(review.draft?.range.reference).toBe(72);
+    expect(review.status).toEqual({ kind: "failed", retry: false, message: PAUSED });
+    const html = renderToStaticMarkup(<MotionComposer review={review} />);
+    expect(html).toContain(PAUSED);
+    expect(html).not.toContain("Couldn&#x27;t post");
+    expect(html).toMatch(/<button type="submit"[^>]*disabled=""/);
+    expect(html).toContain("Keep the can upright.");
+  });
+
+  test("an open reply keeps its words but can't be sent", async () => {
+    const h = reviewHarness();
+    h.snap().bindFreeze(() => ({ version: 1, buildKey: "p:1", frame: 72 }));
+    h.snap().compose();
+    h.snap().edit({ text: "Root" });
+    await h.snap().post();
+    const root = h.state.comments[0];
+    if (!root) throw new Error("no root");
+    h.snap().openReply(root.id);
+    h.snap().editReply(root.id, "On it");
+    resetMotionSwitches({ ...ALL_ON, review: false });
+    const html = renderToStaticMarkup(<MotionThreads review={h.snap()} filter="open" />);
+    expect(html).toContain("On it");
+    expect(html).toContain(PAUSED);
+    expect(html).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>Post reply</);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createApiClient } from "./index";
+import { createApiClient, errorFromEnvelope } from "./index";
 
 describe("createApiClient (DOM-free)", () => {
   test("injects Authorization Bearer header when token provider returns a token", async () => {
@@ -83,6 +83,18 @@ function chunked(parts: string[], headers: Record<string, string> = {}): Respons
 }
 
 const RUN = "0193b5c2-0000-7000-8000-000000000001";
+
+describe("errorFromEnvelope", () => {
+  test("keeps a code the registry doesn't know yet, and falls back to the status's code", () => {
+    const err = errorFromEnvelope(403, {
+      error: { code: "motion_review_paused", message: "Paused.", requestId: "r" },
+    });
+    expect(err.serverCode).toBe("motion_review_paused");
+    expect(err.code).not.toBe("motion_review_paused");
+    expect(err.status).toBe(403);
+    expect(errorFromEnvelope(500, null).serverCode).toBeNull();
+  });
+});
 
 describe("SseParser", () => {
   test("reassembles frames split mid-line and across CRLF boundaries", () => {

@@ -260,10 +260,17 @@
   border-bottom: 1px solid var(--rai-hair);
 }
 .pz-topbar__title {
+  min-width: 0;
   font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* On a phone the title gives way before the close button drops to a row of its own. */
+@media (max-width: 480px) {
+  .pz-topbar {
+    flex-wrap: nowrap;
+  }
 }
 .pz-version {
   height: 28px;

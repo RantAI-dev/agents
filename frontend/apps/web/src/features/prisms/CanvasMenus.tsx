@@ -1,6 +1,7 @@
 import { Button, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CanvasGlyph } from "./canvasGlyphs";
+import { useFocusReturn } from "./focusReturn";
 
 /** An anchored popover that closes on outside click and Escape. */
 export function Popover({
@@ -17,6 +18,7 @@ export function Popover({
   className?: string;
 }) {
   const root = useRef<HTMLSpanElement>(null);
+  useFocusReturn(open);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {

@@ -23,6 +23,7 @@ import {
   threadRef,
 } from "./reviseModel";
 import type { MotionScene } from "./scene";
+import { pausedBy } from "./switches";
 
 export type ReviseStage =
   | "select"
@@ -41,7 +42,9 @@ export type ReviseProblem =
   | { kind: "denied" }
   | { kind: "invalid" }
   /** The request may not have arrived; the same key makes a retry safe. */
-  | { kind: "offline" };
+  | { kind: "offline" }
+  /** The server turned agent edits off; versions stay viewable. */
+  | { kind: "paused" };
 
 /** What the comparison plays: the base version beside the candidate the engine checked. */
 export interface CompareView {
@@ -136,6 +139,7 @@ const INITIAL: State = {
 };
 
 function problemOf(err: unknown): ReviseProblem {
+  if (pausedBy(err, "proposals")) return { kind: "paused" };
   if (!(err instanceof ApiRequestError)) return { kind: "offline" };
   if (err.code === "prism_conflict") return { kind: "newer" };
   if (err.status === 409) return { kind: "changed" };

@@ -1,6 +1,6 @@
 import type { PrismDetailDto, PrismVersionDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import "./prismCanvas.css";
 import { Popover } from "./CanvasMenus";
 import { CheckNote } from "./CheckNote";
@@ -13,9 +13,11 @@ import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
 import { canvasDownloads } from "./canvasDownloads";
 import { CanvasGlyph } from "./canvasGlyphs";
+import { useFocusReturn } from "./focusReturn";
 import { MotionReviewPanel } from "./motion/MotionReviewPanel";
 import { MotionExportPanel } from "./motion/export/MotionExportPanel";
 import { filterCounts } from "./motion/reviewModel";
+import { loadMotionSwitches } from "./motion/switches";
 import { useMotionReview } from "./motion/useMotionReview";
 import {
   type CommentThread,
@@ -153,7 +155,14 @@ export function PrismCanvas({
 
   const cmt = usePrismComments(api, prism.id, version, setNotice);
   const motion = kind === "motion";
+  // The workspace's Motion switches; an invite page learns them only from refusals.
+  useEffect(() => {
+    if (motion) void loadMotionSwitches(api);
+  }, [api, motion]);
   const reviewOpen = motion && commentsOpen;
+  const commentsToggle = useRef<HTMLButtonElement>(null);
+  // Closing the drawer returns focus to what opened it, or to its toggle if that is gone.
+  useFocusReturn(commentsOpen, () => commentsToggle.current);
   useEffect(() => onReviewOpenChange?.(reviewOpen), [reviewOpen, onReviewOpenChange]);
   const review = useMotionReview({
     enabled: motion,
@@ -348,6 +357,7 @@ export function PrismCanvas({
             </fieldset>
           ) : null}
           <Button
+            ref={commentsToggle}
             size="sm"
             variant={commentsOpen || commentMode ? "secondary" : "ghost"}
             aria-label="Comments"

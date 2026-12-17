@@ -1,10 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { ChatAttachmentDto, MotionStoryboardDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { type SeenRequest, errorEnvelope, json, mockApi } from "../../../../lib/testing";
 import { IDLE_CARD } from "../../../workspace/ArtifactCard";
 import { ChatThreadView } from "../../../workspace/ChatThreadView";
 import type { ChatThread, ThreadMessage } from "../../../workspace/chatThread";
+import { ALL_ON, resetMotionSwitches } from "../switches";
 import { StoryboardCardView } from "./MotionStoryboardCard";
 import { checkEdit, isStoryboardBody, moveShot, replaceAsset } from "./storyboardModel";
 import { createStoryboardStore } from "./storyboardStore";
@@ -332,6 +333,35 @@ describe("the storyboard card", () => {
     h.setCurrent(board({ state: "building" }));
     await h.store.createDraft();
     expect(h.store.getSnapshot().board?.state).toBe("building");
+  });
+});
+
+describe("drafting paused by the server", () => {
+  afterEach(() => resetMotionSwitches());
+  const draftButton = /<button(?=[^>]*disabled="")(?=[^>]*aria-describedby=")[^>]*>Create draft</;
+
+  test("Create draft is off with the reason shown; the storyboard stays readable", async () => {
+    const h = harness();
+    await h.store.reload();
+    expect(h.html()).not.toMatch(draftButton);
+    expect(h.html()).not.toContain("Drafting films is paused.");
+    resetMotionSwitches({ ...ALL_ON, authoring: false });
+    const html = h.html();
+    expect(html).toMatch(draftButton);
+    expect(html).toContain("Drafting films is paused.");
+    expect(html).toContain("Sola launch");
+  });
+
+  test("a refusal mid-session shows the same line and keeps the storyboard", async () => {
+    const h = harness({ draft: () => errorEnvelope(409, "motion_authoring_paused", "Off.") });
+    await h.store.reload();
+    await h.store.createDraft();
+    expect(h.store.getSnapshot().problem).toEqual({ kind: "paused" });
+    expect(h.store.getSnapshot().board?.state).toBe("draft");
+    const html = h.html();
+    expect(html).toContain("Drafting films is paused.");
+    expect(html).not.toContain("Couldn&#x27;t reach the server");
+    expect(html).toMatch(draftButton);
   });
 });
 
