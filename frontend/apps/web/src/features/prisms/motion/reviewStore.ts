@@ -304,6 +304,11 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   };
 
   const compose = (at?: FrozenFrame | null) => {
+    // Only an engine-presented frame can carry a comment; timing parsed from the body is not one.
+    if (inputs.engine.status === "failed") {
+      announce("The player didn't start, so new comments are off.");
+      return;
+    }
     const frozen = at ?? freezer?.() ?? null;
     const geometry = geometryFor(inputs.version);
     if (!geometry || !frozen) {

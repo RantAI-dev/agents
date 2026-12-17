@@ -85,6 +85,33 @@ const FAILURE_COPY: Record<FailureCode, string> = {
 };
 
 /**
+ * The player stopped: why, and a retry. Nothing else draws in its place, and no comment can be
+ * pinned until the engine presents a frame again, so the copy promises neither.
+ */
+export function PlayerFailure({
+  reason,
+  reviewing,
+  onRetry,
+}: {
+  reason: FailureCode;
+  reviewing: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="mp-fail" role="alert">
+      <span className="mp-fail__title">This film can't play right now</span>
+      <span className="mp-fail__body">
+        {FAILURE_COPY[reason]}
+        {reviewing ? " New comments need the player; threads stay readable." : ""}
+      </span>
+      <Button size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+/**
  * A frame-clocked film player. It starts paused on frame 0, draws only with the motion engine, and
  * every control works by keyboard or a single tap.
  */
@@ -269,16 +296,11 @@ export function MotionPlayer({
             Loading film…
           </output>
         ) : status === "failed" ? (
-          <div className="mp-fail" role="alert">
-            <span className="mp-fail__title">This film can't play right now</span>
-            <span className="mp-fail__body">
-              {FAILURE_COPY[stage.state.reason ?? "paint_failed"]}
-              {r ? " Comments on a whole frame still work." : ""}
-            </span>
-            <Button size="sm" onClick={retry}>
-              Retry
-            </Button>
-          </div>
+          <PlayerFailure
+            reason={stage.state.reason ?? "paint_failed"}
+            reviewing={r !== null}
+            onRetry={retry}
+          />
         ) : null}
       </div>
       <div className="mp-controls">
