@@ -63,6 +63,39 @@ pub fn capability_enabled(capability: MotionCapability, tenant_id: Uuid) -> bool
     }
 }
 
+/// `MOTION_SCORECARD_STAFF`: comma-separated user UUIDs allowed to read the platform scorecard.
+/// Unset or blank allows nobody; malformed values fail closed.
+#[must_use]
+pub fn scorecard_staff(user_id: Uuid) -> bool {
+    match std::env::var("MOTION_SCORECARD_STAFF") {
+        Ok(raw) => parse_staff_list(&raw, user_id),
+        Err(_) => false,
+    }
+}
+
+/// Parses the staff allowlist for one user. Empty and malformed values allow nobody.
+#[must_use]
+pub fn parse_staff_list(raw: &str, user_id: Uuid) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut matched = false;
+    for token in trimmed.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            return false;
+        }
+        let Ok(id) = Uuid::parse_str(token) else {
+            return false;
+        };
+        if id == user_id {
+            matched = true;
+        }
+    }
+    matched
+}
+
 /// Parses one switch value for a tenant. Unset/blank defaults on; malformed values fail closed.
 #[must_use]
 pub fn parse_switch(raw: &str, tenant_id: Uuid) -> bool {
@@ -110,6 +143,21 @@ mod tests {
         assert!(!parse_switch("not-a-list", tenant));
         assert!(!parse_switch(&format!("{tenant},not-a-uuid"), tenant));
         assert!(!parse_switch(&format!("{tenant},,"), tenant));
+    }
+
+    #[test]
+    fn staff_list_defaults_to_nobody_and_accepts_exact_user_uuids() {
+        let staff = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3333);
+        let other = Uuid::from_u128(0x4444_4444_4444_4444_8444_4444_4444_4444);
+        assert!(!parse_staff_list("", staff));
+        assert!(!parse_staff_list("  ", staff));
+        assert!(!parse_staff_list(&other.to_string(), staff));
+        assert!(parse_staff_list(&staff.to_string(), staff));
+        assert!(parse_staff_list(&format!("{other},{staff}"), staff));
+        assert!(parse_staff_list(&format!(" {staff} , {other} "), staff));
+        assert!(!parse_staff_list("on", staff));
+        assert!(!parse_staff_list(&format!("{staff},not-a-uuid"), staff));
+        assert!(!parse_staff_list(&format!("{staff},,"), staff));
     }
 
     #[test]

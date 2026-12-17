@@ -1,9 +1,9 @@
-//! `GET /v1/admin/motion/scorecard`: staff/admin percentile read over pilot histograms.
+//! `GET /v1/admin/motion/scorecard`: staff-only percentile read over pilot histograms.
 
 use std::collections::BTreeMap;
 
 use agents_kernel::{ApiError, ErrorCode};
-use agents_worker::motion::{PilotDimension, PilotMetric, PilotScorecardRow};
+use agents_worker::motion::{PilotDimension, PilotMetric, PilotScorecardRow, scorecard_staff};
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
@@ -17,7 +17,6 @@ use utoipa_axum::routes;
 
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_kb_mcp::mcp_policy::is_tenant_admin;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, internal};
 
@@ -75,7 +74,7 @@ fn parse_date(raw: Option<&str>, field: &str) -> Result<NaiveDate, ApiError> {
         (status = 200, body = MotionScorecardDto),
         (status = 400, description = "Invalid date range"),
         (status = 401, description = "Authentication required"),
-        (status = 403, description = "Tenant admin required")
+        (status = 404, description = "Scorecard is not enabled for this caller")
     )
 )]
 async fn motion_scorecard(
@@ -88,6 +87,9 @@ async fn motion_scorecard(
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        if !scorecard_staff(principal.user_id.as_uuid()) {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
         let Ok(Query(query)) = query else {
             return Err(invalid());
         };
@@ -97,10 +99,6 @@ async fn motion_scorecard(
             return Err(invalid());
         }
         let mut tx = tenant_tx(&state, &principal).await?;
-        if !is_tenant_admin(&mut tx, principal.user_id).await? {
-            tx.rollback().await.map_err(|_| internal())?;
-            return Err(ApiError::new(ErrorCode::PermissionDenied));
-        }
         let rows: Vec<(NaiveDate, String, String, Vec<i64>, i64)> = sqlx::query_as(
             "SELECT day, metric, dimension, bucket_counts, error_count \
              FROM read_motion_pilot_histograms($1, $2)",

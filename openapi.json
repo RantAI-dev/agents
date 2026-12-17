@@ -693,8 +693,8 @@
           "401": {
             "description": "Authentication required"
           },
-          "403": {
-            "description": "Tenant admin required"
+          "404": {
+            "description": "Scorecard is not enabled for this caller"
           }
         },
         "security": [

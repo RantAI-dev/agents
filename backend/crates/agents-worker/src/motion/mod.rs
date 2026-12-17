@@ -74,7 +74,10 @@ pub use storyboard_sweep::{
     StoryboardSweepReport, sweep_motion_storyboards, sweep_motion_storyboards_tenant,
 };
 pub use sweep::{DEFAULT_BATCH_LIMIT, MotionSweepReport, sweep_motion, sweep_motion_tenant};
-pub use switches::{MotionCapability, MotionSwitches, capability_enabled, parse_switch};
+pub use switches::{
+    MotionCapability, MotionSwitches, capability_enabled, parse_staff_list, parse_switch,
+    scorecard_staff,
+};
 
 static FONTS: OnceLock<Fonts> = OnceLock::new();
 

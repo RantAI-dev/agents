@@ -47,6 +47,52 @@ async fn call_json(
     Ok((status, headers, value))
 }
 
+enum StaffList {
+    SameAsAdmin,
+    UnlistedAdmin,
+    Unset,
+}
+
+async fn enter(test_name: &str, list: StaffList) -> TestResult<Option<Fx>> {
+    if std::env::var("MOTION_PILOT_CHILD").ok().as_deref() == Some(test_name) {
+        let admin = Uuid::parse_str(&std::env::var("MOTION_TEST_ADMIN_USER")?)?;
+        return Fx::new(Some(UserId::from_uuid(admin))).await;
+    }
+    if pg_urls().is_none() {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(None);
+    }
+    let admin = Uuid::now_v7();
+    let exe = std::env::current_exe()?;
+    let mut command = tokio::process::Command::new(exe);
+    command
+        .args([test_name, "--nocapture"])
+        .env("MOTION_PILOT_CHILD", test_name)
+        .env("MOTION_TEST_ADMIN_USER", admin.to_string());
+    match list {
+        StaffList::SameAsAdmin => {
+            command.env("MOTION_SCORECARD_STAFF", admin.to_string());
+        }
+        StaffList::UnlistedAdmin => {
+            command.env("MOTION_SCORECARD_STAFF", Uuid::now_v7().to_string());
+        }
+        StaffList::Unset => {
+            command.env_remove("MOTION_SCORECARD_STAFF");
+        }
+    }
+    let output = command.output().await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "motion pilot child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    Ok(None)
+}
+
 struct Fx {
     app: Router,
     pool: DbPool,
@@ -62,7 +108,7 @@ struct Fx {
 }
 
 impl Fx {
-    async fn new() -> TestResult<Option<Self>> {
+    async fn new(admin_override: Option<UserId>) -> TestResult<Option<Self>> {
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),
@@ -74,7 +120,7 @@ impl Fx {
         migrator.migrate().await?;
         let pool = DbPool::connect(&app_url, 16).await?;
         let tenant = TenantId::new();
-        let admin = UserId::new();
+        let admin = admin_override.unwrap_or_default();
         let member = UserId::new();
         let rate_user = UserId::new();
         sqlx::query("INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'Pilot A')")
@@ -195,7 +241,12 @@ fn sample(metric: &str, value_ms: f64, device: &str) -> Value {
 
 #[tokio::test]
 async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
-    let Some(fx) = Fx::new().await? else {
+    let Some(fx) = enter(
+        "motion_pilot_samples_scorecard_and_grants",
+        StaffList::SameAsAdmin,
+    )
+    .await?
+    else {
         return Ok(());
     };
     let today = Utc::now().date_naive();
@@ -305,11 +356,11 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
     assert_eq!(row.get("p95").and_then(Value::as_u64), Some(300), "{row}");
     assert_eq!(row.get("unit").and_then(Value::as_str), Some("ms"));
 
-    // Admin-only scorecard: a non-admin gets 403; invalid dates are 400.
+    // Staff-only scorecard: a non-staff member gets 404; invalid dates are 400.
     let (status, _, value) =
         call_json(&fx.app, Method::GET, &scorecard, Some(&fx.tok_member), None).await?;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-    assert_eq!(error_code(&value), "permission_denied");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    assert_eq!(error_code(&value), "not_found");
     for bad in [
         "/v1/admin/motion/scorecard?from=bad&to=2026-01-01".to_owned(),
         "/v1/admin/motion/scorecard?from=2026-01-02&to=2026-01-01".to_owned(),
@@ -440,5 +491,65 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
     }
     // Silence unused field warnings for fixture identities only used to seed rows.
     let _ = (fx.member, fx.rate_user, fx.admin);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_scorecard_listed_staff_user_gets_200() -> TestResult {
+    let Some(fx) = enter(
+        "motion_scorecard_listed_staff_user_gets_200",
+        StaffList::SameAsAdmin,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let today = Utc::now().date_naive();
+    let uri = format!("/v1/admin/motion/scorecard?from={today}&to={today}");
+    let (status, _, value) =
+        call_json(&fx.app, Method::GET, &uri, Some(&fx.tok_admin), None).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_scorecard_unlisted_tenant_admin_gets_404() -> TestResult {
+    let Some(fx) = enter(
+        "motion_scorecard_unlisted_tenant_admin_gets_404",
+        StaffList::UnlistedAdmin,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let today = Utc::now().date_naive();
+    let uri = format!("/v1/admin/motion/scorecard?from={today}&to={today}");
+    let (status, _, value) =
+        call_json(&fx.app, Method::GET, &uri, Some(&fx.tok_admin), None).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    assert_eq!(error_code(&value), "not_found");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_scorecard_with_staff_setting_unset_gets_404() -> TestResult {
+    let Some(fx) = enter(
+        "motion_scorecard_with_staff_setting_unset_gets_404",
+        StaffList::Unset,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let today = Utc::now().date_naive();
+    let uri = format!("/v1/admin/motion/scorecard?from={today}&to={today}");
+    for token in [&fx.tok_admin, &fx.tok_member] {
+        let (status, _, value) = call_json(&fx.app, Method::GET, &uri, Some(token), None).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(error_code(&value), "not_found");
+    }
+    let (status, _, value) = call_json(&fx.app, Method::GET, &uri, None, None).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert_eq!(error_code(&value), "unauthenticated");
     Ok(())
 }

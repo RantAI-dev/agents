@@ -7884,8 +7884,8 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Tenant admin required */
-            403: {
+            /** @description Scorecard is not enabled for this caller */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
