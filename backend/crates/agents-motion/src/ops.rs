@@ -185,13 +185,62 @@ fn layer_interval(scene: &Scene, shot_index: usize, layer_indices: &[usize]) -> 
     let mut frames: Vec<[i64; 2]> = Vec::new();
     for index in layer_indices {
         if let Some(layer) = shot.layers.get(*index) {
-            let range = [layer.in_frame, layer.out_frame_exclusive];
+            let range = [
+                shot.start_frame.saturating_add(layer.in_frame),
+                shot.start_frame.saturating_add(layer.out_frame_exclusive),
+            ];
             if !frames.contains(&range) {
                 frames.push(range);
             }
         }
     }
     frames
+}
+
+enum FrameSource {
+    Layers(Vec<String>),
+    ShotWindow { scene_id: String, length: i64 },
+    FromShotToEnd { scene_id: String },
+}
+
+/// Recomputes an operation's affected frames on the candidate's FINAL timeline after every
+/// `setShotDuration` ripple has been applied.
+fn final_frames(scene: &Scene, source: &FrameSource) -> Vec<[i64; 2]> {
+    match source {
+        FrameSource::Layers(layer_ids) => {
+            let mut frames: Vec<[i64; 2]> = Vec::new();
+            for shot in &scene.scenes {
+                for layer in &shot.layers {
+                    if !layer_ids.iter().any(|id| id == &layer.id) {
+                        continue;
+                    }
+                    let range = [
+                        shot.start_frame.saturating_add(layer.in_frame),
+                        shot.start_frame.saturating_add(layer.out_frame_exclusive),
+                    ];
+                    if !frames.contains(&range) {
+                        frames.push(range);
+                    }
+                }
+            }
+            frames
+        }
+        FrameSource::ShotWindow { scene_id, length } => scene
+            .scenes
+            .iter()
+            .find(|shot| &shot.id == scene_id)
+            .map(|shot| {
+                let end = shot.start_frame.saturating_add(*length);
+                vec![[shot.start_frame, end]]
+            })
+            .unwrap_or_default(),
+        FrameSource::FromShotToEnd { scene_id } => scene
+            .scenes
+            .iter()
+            .find(|shot| &shot.id == scene_id)
+            .map(|shot| vec![[shot.start_frame, scene.duration_frames]])
+            .unwrap_or_default(),
+    }
 }
 
 fn layer_ids(scene: &Scene, shot_index: usize, layer_indices: &[usize]) -> Vec<String> {
@@ -398,8 +447,10 @@ pub fn apply_operations(
     let _ = fonts;
     let mut current = scene.clone();
     let mut affected = Vec::with_capacity(ops.len());
+    let mut sources = Vec::with_capacity(ops.len());
     for (index, op) in ops.iter().enumerate() {
         let name = op.op();
+        let mut transition_span: Option<i64> = None;
         let mut entry = Affected {
             operation: index,
             scene_id: None,
@@ -611,6 +662,7 @@ pub fn apply_operations(
                 )?;
                 shot.transition = new_transition;
                 entry.scene_id = Some(scene_id);
+                transition_span = Some(old_duration.max(new_duration));
                 entry.frames = vec![[start, end]];
             }
             "setParent" => {
@@ -758,7 +810,20 @@ pub fn apply_operations(
             _ => return Err(err_detail(index, "unknown_operation", name)),
         }
         validate_result(&current, index)?;
+        let scene_id = entry.scene_id.clone().unwrap_or_default();
+        let source = match name {
+            "setTransition" => FrameSource::ShotWindow {
+                scene_id,
+                length: transition_span.unwrap_or(0),
+            },
+            "setShotDuration" => FrameSource::FromShotToEnd { scene_id },
+            _ => FrameSource::Layers(entry.layer_ids.clone()),
+        };
+        sources.push(source);
         affected.push(entry);
+    }
+    for (entry, source) in affected.iter_mut().zip(sources.iter()) {
+        entry.frames = final_frames(&current, source);
     }
     Ok(Applied {
         scene: current,

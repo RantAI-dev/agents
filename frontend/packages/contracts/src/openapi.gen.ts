@@ -3097,6 +3097,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/versions/{version}/motion/frames/{frame}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_motion_frame"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/versions/{version}/motion/poster": {
         parameters: {
             query?: never;
@@ -5555,6 +5571,8 @@ export interface components {
         MotionProposalDto: {
             /** Format: int32 */
             acceptedVersion?: number | null;
+            /** @description Derived candidate scope. Its `frames` uses the same candidate FINAL timeline as each
+             *     operation's `affectedFrames`. */
             affectedScope: unknown;
             allowAssetReplacement: boolean;
             allowDurationChange: boolean;
@@ -5571,6 +5589,12 @@ export interface components {
             expiresAt: string;
             /** Format: uuid */
             id: string;
+            /** @description Explicit lineage from `baseVersion` to this candidate: per-shot old/new frame maps,
+             *     declared retime flags and deleted-shot tombstones. `null` until a valid candidate exists. */
+            lineage?: unknown;
+            /** @description Validated operations. Each operation's `affectedFrames` is a list of half-open
+             *     `[startFrame, endFrameExclusive)` spans on the candidate's FINAL timeline (film frames),
+             *     after every `setShotDuration` ripple; it is never an intermediate-operation timeline. */
             operations: unknown[];
             outcomes: components["schemas"]["MotionProposalOutcomeDto"][];
             /** Format: int64 */
@@ -6077,6 +6101,10 @@ export interface components {
             /** @description Script runtime stored for this version (`python`, `javascript`, `typescript`); `null`
              *     for non-code kinds and on rows written before it was recorded. */
             language?: string | null;
+            /** @description Motion transition lineage from the previous version: per-shot frame maps, declared
+             *     `setShotDuration` retimes and deleted-shot tombstones. `null` for non-Motion kinds, the first
+             *     version, historical rows and versions whose transition could not be recorded. */
+            lineage?: unknown;
             manifestObjectKey: string;
             /** @description The model that wrote this version, when an AI did; an AI edit of it asks for the same one. */
             model?: string | null;
@@ -16861,6 +16889,43 @@ export interface operations {
                 content?: never;
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_motion_frame: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+                /** @description Confirmed film frame number; only frame 0 has a stored proof still */
+                frame: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Confirmed version-bound PNG still of frame 0, with X-Motion-Version and X-Motion-Frame headers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

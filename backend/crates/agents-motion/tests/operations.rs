@@ -513,3 +513,45 @@ fn unbounded_duration_and_transition_operands_fail_before_overflow() {
     .unwrap_or_else(|err| panic!("bounded duration failed: {err}"));
     validate_ok(&app.scene);
 }
+
+#[test]
+fn affected_frames_are_normalized_to_the_candidates_final_timeline() {
+    let fonts = Fonts::packaged();
+    let scene_value = json!({
+        "schema": 1, "width": 1920, "height": 1080, "fps": 30,
+        "durationFrames": 120, "background": "#ffd382", "seed": 819, "assets": [],
+        "scenes": [
+            {
+                "id": "intro", "name": "Intro", "startFrame": 0, "durationFrames": 60,
+                "layers": [{
+                    "id": "intro_title", "type": "text", "name": "Intro title", "z": 1,
+                    "inFrame": 0, "outFrameExclusive": 60, "box": [100, 100, 800, 200],
+                    "text": "Intro", "style": {"font": "brand-sans", "size": 64,
+                        "weight": 700, "fill": "#952311"}
+                }]
+            },
+            {
+                "id": "outro", "name": "Outro", "startFrame": 60, "durationFrames": 60,
+                "layers": [{
+                    "id": "outro_title", "type": "text", "name": "Outro title", "z": 1,
+                    "inFrame": 0, "outFrameExclusive": 60, "box": [100, 500, 800, 200],
+                    "text": "Outro", "style": {"font": "brand-sans", "size": 64,
+                        "weight": 700, "fill": "#952311"}
+                }]
+            }
+        ]
+    });
+    let base = common::typed_scene(&scene_value);
+    let ops = json!([
+        {"op": "replaceText", "sceneId": "outro", "layerId": "outro_title", "text": "After"},
+        {"op": "setShotDuration", "sceneId": "intro", "durationFrames": 90},
+        {"op": "replaceText", "sceneId": "intro", "layerId": "intro_title", "text": "Before"}
+    ]);
+    let applied = apply(&fonts, &base, ops).unwrap_or_else(|err| panic!("apply failed: {err}"));
+    assert_eq!(applied.scene.duration_frames, 150);
+    assert_eq!(applied.scene.scenes[0].duration_frames, 90);
+    assert_eq!(applied.scene.scenes[1].start_frame, 90);
+    assert_eq!(applied.affected[0].frames, vec![[90, 150]]);
+    assert_eq!(applied.affected[1].frames, vec![[0, 150]]);
+    assert_eq!(applied.affected[2].frames, vec![[0, 60]]);
+}

@@ -18,6 +18,7 @@ use super::dto::{
 };
 use super::idempotency;
 use super::prism_edit::{__path_delete_prism, __path_update_prism, delete_prism, update_prism};
+use super::prism_row::{PrismRow, prism_dto_from_row};
 use super::prism_save_helpers::version_content;
 use super::prism_sync::resolve_design_snapshot;
 use super::shared::{authenticate, authorize, tenant_tx};
@@ -42,6 +43,7 @@ type VersionListRow = (
     Option<String>,
     Option<serde_json::Value>,
     Option<String>,
+    Option<serde_json::Value>,
 );
 type HeadVersionRow = (
     String,
@@ -49,48 +51,6 @@ type HeadVersionRow = (
     Option<String>,
     Option<serde_json::Value>,
 );
-
-#[derive(sqlx::FromRow)]
-struct PrismRow {
-    id: Uuid,
-    owner_user_id: Uuid,
-    kind: String,
-    title: String,
-    latest_version: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    design_system_id: Option<Uuid>,
-    current_version: Option<i32>,
-    validation_status: Option<String>,
-    validation_diagnostics: Option<String>,
-    validation_checked_at: Option<DateTime<Utc>>,
-    repair_status: Option<String>,
-}
-
-fn prism_dto_from_row(row: PrismRow, viewer: Uuid) -> PrismDto {
-    PrismDto {
-        id: row.id,
-        kind: row.kind,
-        title: row.title,
-        latest_version: row.latest_version,
-        published_version: row.current_version,
-        created_at: format_iso_utc(row.created_at),
-        updated_at: Some(format_iso_utc(row.updated_at)),
-        design_system_id: row.design_system_id,
-        owned_by_me: row.owner_user_id == viewer,
-        current_version: row.current_version,
-        validation_status: super::prism_validate::effective_status(
-            row.validation_status.as_deref(),
-            row.validation_checked_at,
-            Utc::now(),
-        )
-        .to_owned(),
-        validation_diagnostics: super::prism_validate::parse_diagnostics(
-            row.validation_diagnostics.as_deref(),
-        ),
-        repair_status: row.repair_status,
-    }
-}
 
 /// SQL fragment joining the shown (current) version's check state onto a `prisms` alias `p`.
 pub(super) const CURRENT_VERSION_COLUMNS: &str = "prism_current_version(p.tenant_id, p.id) AS current_version, \
@@ -536,7 +496,7 @@ async fn get_prism(
     let version_rows: Vec<VersionListRow> = match sqlx::query_as(
         "SELECT id, version, manifest_object_key, content_sha256, created_at, body_content, \
                 entry_file, language, validation_status, validation_diagnostics, \
-                validation_checked_at, repair_status, design_snapshot_json, model \
+                validation_checked_at, repair_status, design_snapshot_json, model, lineage_json \
          FROM prism_versions WHERE tenant_id = $1 AND prism_id = $2 ORDER BY version DESC",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -565,6 +525,7 @@ async fn get_prism(
                 repair_status,
                 design_snapshot,
                 model,
+                lineage,
             )| PrismVersionDto {
                 id: vid,
                 version,
@@ -589,6 +550,7 @@ async fn get_prism(
                 )
                 .to_var_map(),
                 model,
+                lineage,
             },
         )
         .collect();
@@ -878,12 +840,24 @@ async fn create_prism_version(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
+    let lineage_json = if version > 1 {
+        super::motion_admission::motion_lineage_json(
+            kind,
+            latest_version,
+            version,
+            &head_body,
+            &body_content,
+            body.operations.as_deref().unwrap_or(&[]),
+        )
+    } else {
+        None
+    };
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, \
             body_content, design_snapshot_json, entry_file, language, saved_by_person, \
-            validation_status, origin, model) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13, $14)",
+            validation_status, origin, model, lineage_json) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13, $14, $15)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -899,6 +873,7 @@ async fn create_prism_version(
     .bind(origin.saved_by_person())
     .bind(origin.as_str())
     .bind(stored_model.as_deref())
+    .bind(&lineage_json)
     .execute(tx.conn())
     .await
     .is_err()
@@ -968,6 +943,7 @@ async fn create_prism_version(
         repair_status: view.and_then(|v| v.repair_status),
         resolved_theme,
         model: stored_model,
+        lineage: lineage_json,
     })
     .into_response()
 }

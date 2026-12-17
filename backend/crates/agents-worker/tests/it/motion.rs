@@ -238,11 +238,34 @@ impl Fx {
     ) -> Result<(), BoxError> {
         let manifest_key =
             format!("tenants/{tenant}/prisms/{prism_id}/versions/{version}/manifest.json");
+        let lineage_json = if version > 1 {
+            let previous: Option<String> = sqlx::query_scalar(
+                "SELECT body_content FROM prism_versions \
+                 WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+            )
+            .bind(tenant.as_uuid())
+            .bind(prism_id)
+            .bind(version - 1)
+            .fetch_optional(tx.conn())
+            .await?;
+            previous.and_then(|previous_body| {
+                agents_prism::derive_lineage_json(
+                    version - 1,
+                    version,
+                    &previous_body,
+                    body_text,
+                    &[],
+                )
+            })
+        } else {
+            None
+        };
         sqlx::query(
             "INSERT INTO prism_versions \
                (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-                design_snapshot_json, entry_file, language, saved_by_person, validation_status, origin) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'motion.json', 'json', true, 'pending', 'person')",
+                design_snapshot_json, entry_file, language, saved_by_person, validation_status, origin, \
+                lineage_json) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'motion.json', 'json', true, 'pending', 'person', $8)",
         )
         .bind(Uuid::now_v7())
         .bind(tenant.as_uuid())
@@ -251,6 +274,7 @@ impl Fx {
         .bind(manifest_key)
         .bind(content_sha)
         .bind(body_text)
+        .bind(&lineage_json)
         .execute(tx.conn())
         .await?;
         Ok(())

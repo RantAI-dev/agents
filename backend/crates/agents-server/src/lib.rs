@@ -328,6 +328,10 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
             "/s/invite/{token}/motion/poster",
             axum::routing::get(routes_prisms_billing::prism_motion_media::invite_motion_poster),
         )
+        .route(
+            "/s/invite/{token}/motion/frames/{frame}",
+            axum::routing::get(routes_prisms_billing::prism_motion_media::invite_motion_frame),
+        )
         .with_state(state)
         .split_for_parts();
     let router = router.layer(middleware::from_fn(http::request_id::middleware));

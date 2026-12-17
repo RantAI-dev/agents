@@ -66,9 +66,18 @@ pub struct MotionProposalDto {
     pub allow_reparenting: bool,
     pub duration_delta_frames: i32,
     pub threads: Vec<MotionProposalThreadRef>,
+    /// Validated operations. Each operation's `affectedFrames` is a list of half-open
+    /// `[startFrame, endFrameExclusive)` spans on the candidate's FINAL timeline (film frames),
+    /// after every `setShotDuration` ripple; it is never an intermediate-operation timeline.
     pub operations: Vec<Value>,
     pub outcomes: Vec<MotionProposalOutcomeDto>,
+    /// Derived candidate scope. Its `frames` uses the same candidate FINAL timeline as each
+    /// operation's `affectedFrames`.
     pub affected_scope: Value,
+    /// Explicit lineage from `baseVersion` to this candidate: per-shot old/new frame maps,
+    /// declared retime flags and deleted-shot tombstones. `null` until a valid candidate exists.
+    #[serde(default)]
+    pub lineage: Option<Value>,
     pub candidate_digest: Option<String>,
     pub candidate_body: Option<String>,
     pub error_code: Option<String>,

@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use agents_motion::schema::{Asset, Layer, Scene, Shot, Transition};
 use agents_motion::validate_scene;
 use agents_motion::{Film, Fonts, ValidateOptions};
+
+use crate::motion_lineage::{VersionLineage, map_shot_interval};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -41,12 +43,18 @@ pub struct MappingOutcome {
 }
 
 impl MappingOutcome {
-    fn review(original: &Value, reason: &'static str) -> Self {
+    /// Builds a `needs_review` projection preserving the source anchor.
+    #[must_use]
+    pub fn needs_review(original: &Value, reason: &'static str) -> Self {
         Self {
             state: MappingState::NeedsReview,
             anchor: original.clone(),
             reason: Some(reason),
         }
+    }
+
+    fn review(original: &Value, reason: &'static str) -> Self {
+        Self::needs_review(original, reason)
     }
 }
 
@@ -224,67 +232,6 @@ fn layer_is_target(shot: &Shot, layer: &Layer) -> bool {
     effective_target_id(shot, layer) == layer.id
 }
 
-fn scale_floor(value: i64, numerator: i64, denominator: i64) -> i64 {
-    if denominator <= 0 || numerator <= 0 {
-        return 0;
-    }
-    let product = i128::from(value) * i128::from(numerator);
-    i64::try_from(product / i128::from(denominator)).unwrap_or(i64::MAX)
-}
-
-fn scale_ceil(value: i64, numerator: i64, denominator: i64) -> i64 {
-    if denominator <= 0 || numerator <= 0 {
-        return 0;
-    }
-    let product = i128::from(value) * i128::from(numerator);
-    let den = i128::from(denominator);
-    i64::try_from((product + den - 1) / den).unwrap_or(i64::MAX)
-}
-
-fn scale_round(value: i64, numerator: i64, denominator: i64) -> i64 {
-    if denominator <= 0 || numerator <= 0 {
-        return 0;
-    }
-    let product = i128::from(value) * i128::from(numerator);
-    let den = i128::from(denominator);
-    i64::try_from((product + den / 2) / den).unwrap_or(i64::MAX)
-}
-
-#[derive(Debug, Clone, Copy)]
-struct LocalMap {
-    old_duration: i64,
-    new_duration: i64,
-}
-
-impl LocalMap {
-    fn map_interval(self, start: i64, end: i64, reference: i64) -> Option<(i64, i64, i64)> {
-        if self.old_duration <= 0 || self.new_duration <= 0 {
-            return None;
-        }
-        if self.old_duration == self.new_duration {
-            return Some((start, end, reference));
-        }
-        let (new_start, new_end, new_ref) = if end.saturating_sub(start) == 1 {
-            let nearest = scale_round(start, self.new_duration, self.old_duration)
-                .clamp(0, self.new_duration - 1);
-            (nearest, nearest + 1, nearest)
-        } else {
-            let new_start = scale_floor(start, self.new_duration, self.old_duration);
-            let mut new_end = scale_ceil(end, self.new_duration, self.old_duration);
-            if new_end <= new_start {
-                new_end = new_start + 1;
-            }
-            let new_ref = scale_round(reference, self.new_duration, self.old_duration);
-            (new_start, new_end, new_ref)
-        };
-        if new_start < 0 || new_end > self.new_duration || new_ref < new_start || new_ref >= new_end
-        {
-            return None;
-        }
-        Some((new_start, new_end, new_ref))
-    }
-}
-
 fn transition_descriptor(
     scene: &Scene,
     shot_index: usize,
@@ -386,14 +333,17 @@ fn validate_layer_target(
     Ok(computed)
 }
 
-/// Maps a stored anchor from `source_version` to `target_version`. Version equality returns the
-/// stored anchor as `exact`; any unprovable projection returns `needs_review` with the original.
+/// Maps a stored anchor from `source_version` to `target_version` using only the durable
+/// [`VersionLineage`] chain for those versions. Version equality returns the stored anchor as
+/// `exact`; a missing record, deleted shot, undeclared retime or any unprovable projection returns
+/// `needs_review` with the source anchor.
 #[must_use]
 pub fn map_motion_anchor(
     source_version: i32,
     target_version: i32,
     source_scene: &Scene,
     target_scene: &Scene,
+    lineage: &[VersionLineage],
     source_anchor: &Value,
 ) -> MappingOutcome {
     if source_version == target_version {
@@ -409,7 +359,42 @@ pub fn map_motion_anchor(
     if anchor.fps != source_scene.fps || anchor.fps != target_scene.fps {
         return MappingOutcome::review(source_anchor, "fps_changed");
     }
-    let Some(old_shot) = find_shot(source_scene, &anchor.scene_id) else {
+    let old_matches: Vec<&Shot> = source_scene
+        .scenes
+        .iter()
+        .filter(|shot| shot.id == anchor.scene_id)
+        .collect();
+    let new_matches: Vec<&Shot> = target_scene
+        .scenes
+        .iter()
+        .filter(|shot| shot.id == anchor.scene_id)
+        .collect();
+    if old_matches.is_empty() {
+        return MappingOutcome::review(source_anchor, "missing_scene");
+    }
+    if new_matches.is_empty() {
+        let deleted = lineage.iter().any(|record| {
+            record
+                .tombstones
+                .iter()
+                .any(|tombstone| tombstone.shot_id == anchor.scene_id)
+        });
+        return MappingOutcome::review(
+            source_anchor,
+            if deleted {
+                "shot_deleted"
+            } else {
+                "missing_scene"
+            },
+        );
+    }
+    if old_matches.len() != 1 || new_matches.len() != 1 {
+        return MappingOutcome::review(source_anchor, "ambiguous_scene");
+    }
+    let Some(old_shot) = old_matches.first().copied() else {
+        return MappingOutcome::review(source_anchor, "missing_scene");
+    };
+    let Some(new_shot) = new_matches.first().copied() else {
         return MappingOutcome::review(source_anchor, "missing_scene");
     };
     if anchor.scene_offset_frames != anchor.reference_frame - old_shot.start_frame {
@@ -429,38 +414,43 @@ pub fn map_motion_anchor(
     else {
         return MappingOutcome::review(source_anchor, "missing_scene");
     };
-    let Some(new_shot) = target_scene.scenes.get(new_shot_index) else {
-        return MappingOutcome::review(source_anchor, "missing_scene");
-    };
-    let old_start_local = anchor.start_frame - old_shot.start_frame;
-    let old_end_local = anchor.end_frame_exclusive - old_shot.start_frame;
-    let old_ref_local = anchor.reference_frame - old_shot.start_frame;
-    if old_start_local < 0
+    let old_shot_start = old_shot.start_frame;
+    let old_shot_end = old_shot_start.saturating_add(old_shot.duration_frames);
+    let old_start_local = anchor.start_frame - old_shot_start;
+    let old_end_local = anchor.end_frame_exclusive - old_shot_start;
+    let old_ref_local = anchor.reference_frame - old_shot_start;
+    if anchor.start_frame < old_shot_start
+        || anchor.end_frame_exclusive > old_shot_end
+        || old_start_local < 0
         || old_end_local > old_shot.duration_frames
         || old_ref_local < old_start_local
         || old_ref_local >= old_end_local
     {
         return MappingOutcome::review(source_anchor, "invalid_interval");
     }
-    if old_shot.duration_frames != new_shot.duration_frames && old_shot.layers != new_shot.layers {
-        return MappingOutcome::review(source_anchor, "lost_mapping");
-    }
-    let local_map = LocalMap {
-        old_duration: old_shot.duration_frames,
-        new_duration: new_shot.duration_frames,
+    let source_interval = [anchor.start_frame, anchor.end_frame_exclusive];
+    let mapped_interval = match map_shot_interval(
+        source_version,
+        target_version,
+        source_scene,
+        target_scene,
+        &anchor.scene_id,
+        source_interval,
+        lineage,
+    ) {
+        Ok(interval) => interval,
+        Err(reason) => return MappingOutcome::review(source_anchor, reason),
     };
-    let Some((new_start_local, new_end_local, new_ref_local)) =
-        local_map.map_interval(old_start_local, old_end_local, old_ref_local)
-    else {
-        return MappingOutcome::review(source_anchor, "clipped_interval");
-    };
-    let new_start = new_shot.start_frame + new_start_local;
-    let new_end = new_shot.start_frame + new_end_local;
-    let new_ref = new_shot.start_frame + new_ref_local;
+    let [new_start, new_end] = mapped_interval;
+    let new_ref = new_start + (anchor.reference_frame - anchor.start_frame);
+    let new_start_local = new_start - new_shot.start_frame;
+    let new_end_local = new_end - new_shot.start_frame;
+    let new_ref_local = new_ref - new_shot.start_frame;
     if new_start_local < 0
         || new_end_local > new_shot.duration_frames
         || new_ref < new_start
         || new_ref >= new_end
+        || new_start >= new_end
     {
         return MappingOutcome::review(source_anchor, "clipped_interval");
     }
@@ -563,7 +553,7 @@ pub fn map_motion_anchor(
     let mapped = canonical_json(
         &anchor,
         &anchor.scene_id,
-        (new_start, new_end, new_ref, new_ref - new_shot.start_frame),
+        (new_start, new_end, new_ref, new_ref_local),
         target_scene.fps,
         target_json,
     );
@@ -614,12 +604,13 @@ fn raw_target_stage(raw: &Value) -> Option<[f64; 2]> {
         .flatten()
 }
 
-/// Validates both scenes then maps the anchor. Convenience for callers that have raw scene JSON.
+/// Validates both scenes then maps the anchor with its lineage chain.
 pub fn map_motion_anchor_bytes(
     source_bytes: &[u8],
     target_bytes: &[u8],
     source_version: i32,
     target_version: i32,
+    lineage: &[VersionLineage],
     source_anchor: &Value,
 ) -> Option<MappingOutcome> {
     let options = ValidateOptions { max_schema: 2 };
@@ -630,6 +621,7 @@ pub fn map_motion_anchor_bytes(
         target_version,
         &source_scene,
         &target_scene,
+        lineage,
         source_anchor,
     ))
 }
