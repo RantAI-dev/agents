@@ -240,7 +240,7 @@ async fn project_viewable(
                   JOIN org_unit_closure c \
                     ON c.tenant_id = m.tenant_id AND c.descendant_id = m.org_unit_id \
                   WHERE m.tenant_id = $1 AND m.user_id = $3 AND c.ancestor_id = g.principal_id \
-                )))",
+                ))))",
     )
     .bind(tenant_id)
     .bind(project_id)

@@ -60,17 +60,17 @@ pub(crate) struct Fx {
     pub(crate) pool: DbPool,
     pub(crate) storage: agents_server::storage::ObjectStore,
     pub(crate) tenant: TenantId,
-    owner: UserId,
+    pub(crate) owner: UserId,
     pub(crate) editor: UserId,
-    editor2: UserId,
-    viewer: UserId,
-    downloader: UserId,
-    tok_owner: String,
+    pub(crate) editor2: UserId,
+    pub(crate) viewer: UserId,
+    pub(crate) downloader: UserId,
+    pub(crate) tok_owner: String,
     pub(crate) tok_editor: String,
-    tok_editor2: String,
-    tok_viewer: String,
-    tok_downloader: String,
-    tok_outsider: String,
+    pub(crate) tok_editor2: String,
+    pub(crate) tok_viewer: String,
+    pub(crate) tok_downloader: String,
+    pub(crate) tok_outsider: String,
     pub(crate) storage_root: PathBuf,
 }
 
@@ -245,6 +245,46 @@ impl Fx {
             tok_downloader,
             tok_outsider,
             storage_root,
+        }))
+    }
+
+    pub(crate) async fn from_env_state() -> Result<Option<Self>, Box<dyn Error>> {
+        let Some((_migrator, app_url)) = pg_urls() else {
+            return Ok(None);
+        };
+        let pool = DbPool::connect(&app_url, 12).await?;
+        let id = |name: &str| -> Result<Uuid, Box<dyn Error>> {
+            Ok(Uuid::parse_str(&std::env::var(name)?)?)
+        };
+        let tenant = TenantId::from_uuid(id("MOTION_EXPORT_CHILD_TENANT")?);
+        let storage_root = PathBuf::from(std::env::var("MOTION_EXPORT_CHILD_STORAGE")?);
+        let storage = agents_server::storage::ObjectStore::local(&storage_root);
+        let (app, _) = build_router_and_openapi(AppState {
+            db: Some(pool.clone()),
+            storage: storage.clone(),
+            ..AppState::default()
+        });
+        // A dummy drop root keeps the child from deleting the parent's shared storage directory.
+        let drop_root =
+            std::env::temp_dir().join(format!("motion-export-child-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&drop_root)?;
+        Ok(Some(Self {
+            app,
+            pool,
+            storage,
+            tenant,
+            owner: UserId::from_uuid(id("MOTION_EXPORT_CHILD_OWNER")?),
+            editor: UserId::from_uuid(id("MOTION_EXPORT_CHILD_EDITOR")?),
+            editor2: UserId::from_uuid(id("MOTION_EXPORT_CHILD_EDITOR2")?),
+            viewer: UserId::from_uuid(id("MOTION_EXPORT_CHILD_VIEWER")?),
+            downloader: UserId::from_uuid(id("MOTION_EXPORT_CHILD_DOWNLOADER")?),
+            tok_owner: std::env::var("MOTION_EXPORT_CHILD_TOK_OWNER")?,
+            tok_editor: std::env::var("MOTION_EXPORT_CHILD_TOK_EDITOR")?,
+            tok_editor2: std::env::var("MOTION_EXPORT_CHILD_TOK_EDITOR2")?,
+            tok_viewer: std::env::var("MOTION_EXPORT_CHILD_TOK_VIEWER")?,
+            tok_downloader: std::env::var("MOTION_EXPORT_CHILD_TOK_DOWNLOADER")?,
+            tok_outsider: String::new(),
+            storage_root: drop_root,
         }))
     }
 

@@ -45,6 +45,7 @@ mod it_prism_motion_artifacts;
 mod it_prism_motion_audit;
 mod it_prism_motion_comments;
 mod it_prism_motion_controls;
+mod it_prism_motion_export_reaudit;
 mod it_prism_motion_export_regeneration;
 mod it_prism_motion_exports;
 mod it_prism_motion_lineage;

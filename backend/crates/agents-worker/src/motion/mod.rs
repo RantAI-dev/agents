@@ -6,9 +6,11 @@ mod admission;
 mod artifacts;
 mod due;
 mod export;
+mod export_audio;
 mod export_claim;
 mod export_cleanup;
 mod export_commit;
+mod export_identity;
 mod export_inputs;
 mod export_verify;
 mod files;
@@ -53,11 +55,16 @@ pub use export::{
     ExportSweepReport, MotionExportClaim, claim_motion_export, process_claimed_motion_export,
     process_next_motion_export, sweep_motion_exports, sweep_motion_exports_tenant,
 };
+pub use export_audio::{FrozenExportAudio, verify_export_audio_grant};
+pub use export_claim::{heartbeat_export, update_progress};
 pub use export_cleanup::{
     EXPORT_CLEANUP_BATCH_LIMIT, ExportCleanupReport, sweep_motion_export_cleanup,
     sweep_motion_export_cleanup_tenant,
 };
 pub use export_commit::complete_motion_export_success;
+pub use export_identity::{
+    ExportArtifactRow, ExportIdentityError, ResolvedExportIdentity, resolve_saved_export_identity,
+};
 pub use export_verify::VerifiedReport;
 pub use files::{
     AuthorizedMotionFile, FrozenMotionFile, MotionFileError, MotionFileUse,

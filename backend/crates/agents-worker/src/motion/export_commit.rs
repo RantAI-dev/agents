@@ -9,14 +9,15 @@ use std::collections::BTreeMap;
 use agents_db::DbPool;
 use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
 use agents_kernel::UserId;
-use agents_motion::{ENGINE_FINGERPRINT, ValidateOptions, validate_scene};
-use agents_prism::{
-    motion_design_revision, motion_export_staging_object_key, motion_media_manifest_sha256,
-};
+use agents_motion::{ValidateOptions, validate_scene};
+use agents_prism::motion_export_staging_object_key;
 use serde_json::Value;
 
 use super::export::{EXPORT_OUTPUT_TTL_SECS, MotionExportClaim};
+use super::export_audio::{FrozenExportAudio, verify_export_audio_grant};
+use super::export_identity::{ExportArtifactRow, resolve_saved_export_identity};
 use super::export_verify::VerifiedReport;
+use super::files::revalidate_version_files;
 use crate::WorkerError;
 
 async fn refuse(tx: agents_db::TenantTx<'_>) -> Result<bool, WorkerError> {
@@ -39,11 +40,11 @@ pub async fn complete_motion_export_success(
 ) -> Result<bool, WorkerError> {
     let tenant_uuid = claim.tenant_id.as_uuid();
     let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
-    let fence: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM prism_motion_exports \
+    let fence: Option<(Option<chrono::DateTime<chrono::Utc>>,)> = sqlx::query_as(
+        "SELECT lease_expires_at FROM prism_motion_exports \
          WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND version = $4 \
            AND status = 'running' AND attempts = $5 AND lease_token = $6 \
-           AND cancel_requested = false AND lease_expires_at > now() \
+           AND cancel_requested = false \
          FOR UPDATE",
     )
     .bind(tenant_uuid)
@@ -54,7 +55,14 @@ pub async fn complete_motion_export_success(
     .bind(claim.lease_token)
     .fetch_optional(tx.conn())
     .await?;
-    if fence.is_none() {
+    let Some((Some(lease_expires_at),)) = fence else {
+        return refuse(tx).await;
+    };
+    let live: bool = sqlx::query_scalar("SELECT $1::timestamptz > clock_timestamp()")
+        .bind(lease_expires_at)
+        .fetch_one(tx.conn())
+        .await?;
+    if !live {
         return refuse(tx).await;
     }
     let expected_key = motion_export_staging_object_key(
@@ -116,9 +124,11 @@ pub async fn complete_motion_export_success(
         String,
         String,
         Option<Value>,
+        String,
     );
     let version: Option<VersionRow> = sqlx::query_as(
-        "SELECT p.kind, p.deleted_at, v.body_content, v.content_sha256, v.design_snapshot_json \
+        "SELECT p.kind, p.deleted_at, v.body_content, v.content_sha256, v.design_snapshot_json, \
+                v.validation_status \
          FROM prisms p \
          JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
            AND v.version = $3 \
@@ -129,12 +139,14 @@ pub async fn complete_motion_export_success(
     .bind(claim.version)
     .fetch_optional(tx.conn())
     .await?;
-    let Some((kind, deleted_at, body, content_sha, design_snapshot)) = version else {
+    let Some((kind, deleted_at, body, content_sha, design_snapshot, validation_status)) = version
+    else {
         return refuse(tx).await;
     };
     if kind != "motion"
         || deleted_at.is_some()
         || content_sha != claim.manifest_sha256
+        || validation_status != "ok"
         || validate_scene(body.as_bytes(), ValidateOptions { max_schema: 2 }).is_err()
     {
         return refuse(tx).await;
@@ -160,9 +172,65 @@ pub async fn complete_motion_export_success(
     {
         return refuse(tx).await;
     }
-    type ArtifactRow = (String, String, Option<String>, Option<String>, String);
+    if revalidate_version_files(
+        tx.conn(),
+        tenant_uuid,
+        claim.prism_id,
+        claim.version,
+        &scene,
+    )
+    .await
+    .is_err()
+    {
+        return refuse(tx).await;
+    }
+    if claim.audio_config != "none" {
+        let (
+            Some(file_id),
+            Some(source_kind),
+            Some(authorized_user_id),
+            Some(object_key),
+            Some(mime),
+            Some(byte_size),
+        ) = (
+            claim.audio_file_id,
+            claim.audio_source_kind.as_deref(),
+            claim.audio_authorized_user_id,
+            claim.audio_object_key.as_deref(),
+            claim.audio_mime.as_deref(),
+            claim.audio_byte_size,
+        )
+        else {
+            return refuse(tx).await;
+        };
+        let frozen = FrozenExportAudio {
+            file_id,
+            source_kind,
+            authorized_user_id,
+            config: &claim.audio_config,
+            object_key,
+            mime,
+            byte_size,
+            sha256: claim.audio_sha256.as_deref(),
+        };
+        if verify_export_audio_grant(tx.conn(), tenant_uuid, &frozen)
+            .await
+            .is_err()
+        {
+            return refuse(tx).await;
+        }
+    }
+    type ArtifactRow = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+    );
     let artifact: Option<ArtifactRow> = sqlx::query_as(
-        "SELECT state, font_manifest_hash, normalized_media_sha256, build_key, engine_fingerprint \
+        "SELECT state, source_sha256, font_manifest_hash, normalized_media_sha256, \
+                build_key, engine_fingerprint \
          FROM prism_motion_artifacts \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
     )
@@ -171,43 +239,32 @@ pub async fn complete_motion_export_success(
     .bind(claim.version)
     .fetch_optional(tx.conn())
     .await?;
-    let (font_manifest, expected_engine) = match artifact {
-        Some((state, font, media, build, engine)) => {
-            if state == "ready" {
-                let media_ok =
-                    media.as_deref() == Some(motion_media_manifest_sha256(&still_hashes).as_str());
-                if !media_ok
-                    || engine != claim.engine_fingerprint
-                    || build.as_deref() != Some(claim.build_key.as_str())
-                    || font.is_empty()
-                {
-                    return refuse(tx).await;
-                }
-                (font, engine)
-            } else {
-                (
-                    agents_motion::font_manifest_hash(),
-                    ENGINE_FINGERPRINT.to_owned(),
-                )
-            }
-        }
-        None => (
-            agents_motion::font_manifest_hash(),
-            ENGINE_FINGERPRINT.to_owned(),
-        ),
-    };
-    if expected_engine != claim.engine_fingerprint {
-        return refuse(tx).await;
-    }
-    let recomputed = agents_prism::motion_build_key(
-        body.as_bytes(),
-        &scene.assets,
+    let mapped = artifact
+        .as_ref()
+        .map(
+            |(state, source_sha, font, media, build, engine)| ExportArtifactRow {
+                state: state.clone(),
+                source_sha256: source_sha.clone(),
+                font_manifest_hash: font.clone(),
+                normalized_media_sha256: media.clone(),
+                build_key: build.clone(),
+                engine_fingerprint: engine.clone(),
+            },
+        );
+    let resolved = match resolve_saved_export_identity(
+        mapped.as_ref(),
+        &claim.manifest_sha256,
+        &body,
+        &scene,
         &still_hashes,
-        &font_manifest,
-        &motion_design_revision(design_snapshot.as_ref()),
-        &claim.engine_fingerprint,
-    );
-    if recomputed != claim.build_key {
+        design_snapshot.as_ref(),
+    ) {
+        Ok(identity) => identity,
+        Err(_) => return refuse(tx).await,
+    };
+    if resolved.build_key != claim.build_key
+        || resolved.engine_fingerprint != claim.engine_fingerprint
+    {
         return refuse(tx).await;
     }
     let updated = sqlx::query(
@@ -215,12 +272,13 @@ pub async fn complete_motion_export_success(
          SET status = 'succeeded', stage = NULL, lease_token = NULL, lease_expires_at = NULL, \
              completed_frames = total_frames, error_code = NULL, error_reason = NULL, \
              output_object_key = $7, output_sha256 = $8, output_bytes = $9, \
-             output_duration_ms = $10, verification_json = $11, completed_at = now(), \
+             output_duration_ms = $10, verification_json = $11, completed_at = clock_timestamp(), \
              output_expired_at = NULL, \
-             expires_at = now() + make_interval(secs => $12), updated_at = now() \
+             expires_at = clock_timestamp() + make_interval(secs => $12), \
+             updated_at = clock_timestamp() \
          WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND version = $4 \
            AND status = 'running' AND attempts = $5 AND lease_token = $6 \
-           AND cancel_requested = false AND lease_expires_at > now()",
+           AND cancel_requested = false AND lease_expires_at > clock_timestamp()",
     )
     .bind(tenant_uuid)
     .bind(claim.id)
@@ -241,7 +299,7 @@ pub async fn complete_motion_export_success(
         return refuse(tx).await;
     }
     let published = sqlx::query(
-        "UPDATE prism_motion_export_staging SET state = 'published', updated_at = now() \
+        "UPDATE prism_motion_export_staging SET state = 'published', updated_at = clock_timestamp() \
          WHERE tenant_id = $1 AND lease_token = $2 AND export_id = $3 AND object_key = $4 \
            AND state IN ('active', 'uploading')",
     )

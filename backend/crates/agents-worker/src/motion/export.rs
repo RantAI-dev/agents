@@ -73,18 +73,42 @@ async fn finish_export_failure(
 ) -> Result<ExportOutcome, WorkerError> {
     let tenant_uuid = claim.tenant_id.as_uuid();
     let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
-    let outcome = if failure.retryable && claim.attempts < EXPORT_ATTEMPT_CAP {
+    let locked: Option<(Option<chrono::DateTime<chrono::Utc>>,)> = sqlx::query_as(
+        "SELECT lease_expires_at FROM prism_motion_exports \
+         WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND version = $4 \
+           AND status = 'running' AND attempts = $5 AND lease_token = $6 \
+           AND cancel_requested = false \
+         FOR UPDATE",
+    )
+    .bind(tenant_uuid)
+    .bind(claim.id)
+    .bind(claim.prism_id)
+    .bind(claim.version)
+    .bind(claim.attempts)
+    .bind(claim.lease_token)
+    .fetch_optional(tx.conn())
+    .await?;
+    let live = match locked {
+        Some((Some(lease),)) => {
+            sqlx::query_scalar::<_, bool>("SELECT $1::timestamptz > clock_timestamp()")
+                .bind(lease)
+                .fetch_one(tx.conn())
+                .await?
+        }
+        _ => false,
+    };
+    let outcome = if live && failure.retryable && claim.attempts < EXPORT_ATTEMPT_CAP {
         let updated = sqlx::query(
             "UPDATE prism_motion_exports \
              SET status = 'queued', stage = NULL, lease_token = NULL, lease_expires_at = NULL, \
                  heartbeat_at = NULL, cancel_requested = false, error_code = NULL, error_reason = NULL, \
                  completed_frames = 0, \
-                 run_after = now() + make_interval(secs => $7) \
+                 run_after = clock_timestamp() + make_interval(secs => $7) \
                    + make_interval(secs => random() * $8), \
-                 updated_at = now() \
+                 updated_at = clock_timestamp() \
              WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND version = $4 \
                AND status = 'running' AND attempts = $5 AND lease_token = $6 \
-               AND cancel_requested = false AND lease_expires_at > now()",
+               AND cancel_requested = false AND lease_expires_at > clock_timestamp()",
         )
         .bind(tenant_uuid)
         .bind(claim.id)
@@ -98,14 +122,15 @@ async fn finish_export_failure(
         .await?
         .rows_affected();
         (updated == 1).then_some(ExportOutcome::Retried)
-    } else {
+    } else if live {
         let updated = sqlx::query(
             "UPDATE prism_motion_exports \
              SET status = 'failed', stage = NULL, lease_token = NULL, lease_expires_at = NULL, \
-                 error_code = $7, error_reason = $8, completed_at = now(), updated_at = now() \
+                 error_code = $7, error_reason = $8, completed_at = clock_timestamp(), \
+                 updated_at = clock_timestamp() \
              WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND version = $4 \
                AND status = 'running' AND attempts = $5 AND lease_token = $6 \
-               AND cancel_requested = false AND lease_expires_at > now()",
+               AND cancel_requested = false AND lease_expires_at > clock_timestamp()",
         )
         .bind(tenant_uuid)
         .bind(claim.id)
@@ -119,6 +144,8 @@ async fn finish_export_failure(
         .await?
         .rows_affected();
         (updated == 1).then_some(ExportOutcome::Failed)
+    } else {
+        None
     };
     let status: Option<String> = if outcome.is_none() {
         sqlx::query_scalar(

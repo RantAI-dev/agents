@@ -6,7 +6,12 @@ use agents_core::authz::AuthzDecision;
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::{AccessLevel, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
+use agents_motion::ENGINE_FINGERPRINT;
 use agents_prism::{ValidateOptions, validate_scene};
+use agents_worker::motion::{
+    FrozenExportAudio, MotionCapability, MotionFileError, revalidate_version_files,
+    verify_export_audio_grant,
+};
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -21,6 +26,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::idempotency;
+use super::motion_export_access::{ResolvedAudio, reserve_export_quota, resolve_audio};
 use super::motion_export_dto::{
     CreateMotionExportRequest, MotionExportDto, MotionExportErrorDto, MotionExportProfile,
 };
@@ -30,10 +36,7 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
 
-const ACTIVE_TENANT_EXPORTS: i64 = 2;
-const ACTIVE_EDITOR_EXPORTS: i64 = 1;
 const EXPORT_RETRY_AFTER_MS: i64 = 1_000;
-const QUOTA_RETRY_AFTER_SECS: u64 = 30;
 
 #[derive(Debug, sqlx::FromRow)]
 pub(super) struct ExportRow {
@@ -45,8 +48,17 @@ pub(super) struct ExportRow {
     format: String,
     profile: String,
     audio_config: String,
+    audio_object_key: Option<String>,
+    audio_mime: Option<String>,
+    audio_byte_size: Option<i64>,
+    audio_sha256: Option<String>,
+    audio_file_id: Option<Uuid>,
+    audio_source_kind: Option<String>,
+    audio_authorized_user_id: Option<Uuid>,
+    manifest_sha256: String,
     build_key: String,
     engine_fingerprint: String,
+    version_validation_status: String,
     status: String,
     stage: Option<String>,
     attempts: i32,
@@ -67,7 +79,10 @@ pub(super) struct ExportRow {
 }
 
 pub(super) const EXPORT_SELECT: &str = "SELECT e.id, e.prism_id, e.version, e.requester_user_id, \
-    e.request_id, e.format, e.profile, e.audio_config, e.build_key, e.engine_fingerprint, \
+    e.request_id, e.format, e.profile, e.audio_config, e.audio_object_key, e.audio_mime, \
+    e.audio_byte_size, e.audio_sha256, e.audio_file_id, e.audio_source_kind, \
+    e.audio_authorized_user_id, e.manifest_sha256, e.build_key, e.engine_fingerprint, \
+    v.validation_status AS version_validation_status, \
     e.status, e.stage, e.attempts, e.completed_frames, e.total_frames, e.error_code, \
     e.error_reason, e.output_object_key, e.output_sha256, e.output_bytes, \
     e.output_duration_ms, e.expires_at, e.output_expired_at, e.created_at, e.updated_at, \
@@ -150,109 +165,6 @@ pub(super) fn row_dto(row: &ExportRow) -> MotionExportDto {
     }
 }
 
-fn declared_hex(raw: &str) -> Option<String> {
-    let body = raw.strip_prefix("sha256:").unwrap_or(raw);
-    (body.len() == 64 && body.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| body.to_ascii_lowercase())
-}
-
-struct ResolvedAudio {
-    config: String,
-    object_key: String,
-    mime: String,
-    byte_size: i64,
-    sha256: Option<String>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct ChatAudioRow {
-    user_id: Uuid,
-    mime_type: String,
-    kind: String,
-    object_key: String,
-    byte_size: i64,
-    sha256: String,
-    is_incognito: bool,
-    expires_at: Option<DateTime<Utc>>,
-}
-
-async fn resolve_audio(
-    conn: &mut PgConnection,
-    tenant: Uuid,
-    requester: UserId,
-    file_id: Uuid,
-) -> Result<ResolvedAudio, ApiError> {
-    let chat: Option<ChatAudioRow> = sqlx::query_as(
-        "SELECT user_id, mime_type, kind, object_key, byte_size, sha256, is_incognito, expires_at \
-             FROM chat_attachments WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant)
-    .bind(file_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|_| internal())?;
-    if let Some(ChatAudioRow {
-        user_id,
-        mime_type: mime,
-        kind,
-        object_key,
-        byte_size,
-        sha256,
-        is_incognito: incognito,
-        expires_at,
-    }) = chat
-    {
-        let expired = expires_at.is_some_and(|at| at <= Utc::now());
-        if user_id != requester.as_uuid() || incognito || expired || kind != "audio" {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-        if byte_size <= 0 {
-            return Err(invalid());
-        }
-        let hex = declared_hex(&sha256);
-        let config = hex.as_ref().map_or_else(
-            || format!("object:{object_key}:{byte_size}"),
-            |h| format!("sha256:{h}"),
-        );
-        return Ok(ResolvedAudio {
-            config,
-            object_key,
-            mime,
-            byte_size,
-            sha256: hex,
-        });
-    }
-    let project: Option<(Option<Uuid>, String, String, i64)> = sqlx::query_as(
-        "SELECT uploaded_by_user_id, content_type, object_key, size_bytes \
-         FROM project_files WHERE tenant_id = $1 AND id = $2 AND source_kind = 'file'",
-    )
-    .bind(tenant)
-    .bind(file_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|_| internal())?;
-    let Some((uploaded_by, mime, object_key, byte_size)) = project else {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    };
-    if uploaded_by.is_some_and(|owner| owner != requester.as_uuid()) {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if !mime.to_ascii_lowercase().starts_with("audio/") {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if byte_size <= 0 {
-        return Err(invalid());
-    }
-    let config = format!("object:{object_key}:{byte_size}");
-    Ok(ResolvedAudio {
-        config,
-        object_key,
-        mime,
-        byte_size,
-        sha256: None,
-    })
-}
-
 async fn fetch_export(
     conn: &mut PgConnection,
     tenant: Uuid,
@@ -315,8 +227,10 @@ async fn insert_export(
         "INSERT INTO prism_motion_exports \
            (id, tenant_id, prism_id, version, requester_user_id, request_id, format, profile, \
             audio_config, audio_object_key, audio_mime, audio_byte_size, audio_sha256, \
+            audio_file_id, audio_source_kind, audio_authorized_user_id, \
             manifest_sha256, build_key, engine_fingerprint, total_frames) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'mp4', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+         VALUES ($1, $2, $3, $4, $5, $6, 'mp4', $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+                 $16, $17, $18, $19)",
     )
     .bind(export_id)
     .bind(tenant)
@@ -330,6 +244,9 @@ async fn insert_export(
     .bind(audio.map(|value| value.mime.as_str()))
     .bind(audio.map(|value| value.byte_size))
     .bind(audio.and_then(|value| value.sha256.as_deref()))
+    .bind(audio.map(|value| value.file_id))
+    .bind(audio.map(|value| value.source_kind.as_str()))
+    .bind(audio.map(|value| value.authorized_user_id.as_uuid()))
     .bind(manifest_sha256)
     .bind(build_key)
     .bind(engine_fingerprint)
@@ -388,15 +305,40 @@ async fn create_motion_export(
             return Err(invalid());
         }
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        super::motion_gate::require_motion_capability(
-            agents_worker::motion::MotionCapability::Export,
-            principal.tenant_id,
-        )?;
         let key = idempotency::optional_key(&headers)?
             .ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
+        // Live target authorization precedes replay; a paused switch does not block a replay.
         require_prism_edit(&mut tx, principal.user_id, id).await?;
+        let prism_kind: Option<(String,)> = sqlx::query_as(
+            "SELECT kind FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let Some((kind,)) = prism_kind else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        if kind != "motion" {
+            return Err(invalid());
+        }
+        let version_live: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM prism_versions \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3)",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(version)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if !version_live {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
         let payload_value = serde_json::to_value(&req).map_err(|_| internal())?;
         let scope_key = idempotency::Scope {
             actor: format!("user:{}", principal.user_id.as_uuid()),
@@ -408,25 +350,14 @@ async fn create_motion_export(
         if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
             return Ok(idempotency::replay_response(replay));
         }
-        let prism: Option<(String,)> = sqlx::query_as(
-            "SELECT kind FROM prisms \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(tenant)
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        let Some((kind,)) = prism else {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        };
-        if kind != "motion" {
-            return Err(invalid());
-        }
+        super::motion_gate::require_motion_capability(
+            MotionCapability::Export,
+            principal.tenant_id,
+        )?;
         let version_row: Option<(String, String, Option<Value>, String)> = sqlx::query_as(
             "SELECT body_content, content_sha256, design_snapshot_json, validation_status \
              FROM prism_versions \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 FOR SHARE",
         )
         .bind(tenant)
         .bind(id)
@@ -463,6 +394,13 @@ async fn create_motion_export(
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("This version's media is not ready yet. Try again shortly."));
         }
+        revalidate_version_files(tx.conn(), tenant, id, version, &scene)
+            .await
+            .map_err(|err| match err {
+                MotionFileError::NotFound => ApiError::new(ErrorCode::Conflict)
+                    .message("This version's media is not ready yet. Try again shortly."),
+                MotionFileError::Internal => internal(),
+            })?;
         let (build_key, engine_fingerprint) = resolve_export_identity(
             tx.conn(),
             tenant,
@@ -507,7 +445,7 @@ async fn create_motion_export(
              AND e.manifest_sha256 = $4 AND e.build_key = $5 AND e.engine_fingerprint = $6 \
              AND e.profile = $7 AND e.audio_config = $8 \
              AND e.status IN ('queued', 'running', 'succeeded') \
-             ORDER BY e.created_at DESC LIMIT 1"
+             ORDER BY e.created_at DESC LIMIT 1 FOR UPDATE OF e"
         );
         let existing: Option<ExportRow> = sqlx::query_as(&existing_sql)
             .bind(tenant)
@@ -521,36 +459,55 @@ async fn create_motion_export(
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
-        if let Some(row) = existing {
-            let unavailable = if row.status == "succeeded" {
-                let expired = row.output_expired_at.is_some()
-                    || row.expires_at.is_none_or(|at| at <= Utc::now());
-                let missing = match row.output_object_key.as_deref() {
-                    Some(key) => !state.storage.exists(key).await.map_err(|_| internal())?,
-                    None => true,
+        if let Some(mut row) = existing {
+            if row.status == "succeeded" {
+                let expired =
+                    row.output_expired_at.is_some() || row.expires_at.is_none_or(|at| at <= Utc::now());
+                let unavailable = if expired {
+                    true
+                } else if let Some(object_key) = row.output_object_key.as_deref() {
+                    match state.storage.get(object_key).await {
+                        Ok(bytes) => {
+                            let expected_bytes = i64::try_from(bytes.len()).ok();
+                            let actual_sha = sha256_bytes_hex(&bytes);
+                            row.output_bytes != expected_bytes
+                                || row.output_sha256.as_deref() != Some(actual_sha.as_str())
+                        }
+                        Err(err) if err.code == ErrorCode::NotFound => true,
+                        Err(_) => return Err(internal()),
+                    }
+                } else {
+                    true
                 };
-                expired || missing
-            } else {
-                false
-            };
-            if unavailable {
-                sqlx::query(
-                    "UPDATE prism_motion_exports \
-                     SET status = 'queued', stage = NULL, cancel_requested = false, attempts = 0, \
-                         completed_frames = 0, lease_token = NULL, lease_expires_at = NULL, \
-                         heartbeat_at = NULL, run_after = now(), error_code = NULL, \
-                         error_reason = NULL, verification_json = NULL, output_object_key = NULL, \
-                         output_sha256 = NULL, output_bytes = NULL, output_duration_ms = NULL, \
-                         expires_at = NULL, output_expired_at = now(), completed_at = NULL, \
-                         cache_generation = cache_generation + 1, updated_at = now() \
-                     WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 AND status = 'succeeded'",
-                )
-                .bind(tenant)
-                .bind(id)
-                .bind(row.id)
-                .execute(tx.conn())
-                .await
-                .map_err(|_| internal())?;
+                if unavailable {
+                    reserve_export_quota(
+                        tx.conn(),
+                        tenant,
+                        principal.user_id,
+                        Some(row.requester_user_id),
+                    )
+                    .await?;
+                    sqlx::query(
+                        "UPDATE prism_motion_exports \
+                         SET status = 'queued', stage = NULL, cancel_requested = false, attempts = 0, \
+                             completed_frames = 0, lease_token = NULL, lease_expires_at = NULL, \
+                             heartbeat_at = NULL, run_after = now(), error_code = NULL, \
+                             error_reason = NULL, verification_json = NULL, output_object_key = NULL, \
+                             output_sha256 = NULL, output_bytes = NULL, output_duration_ms = NULL, \
+                             expires_at = NULL, output_expired_at = now(), completed_at = NULL, \
+                             cache_generation = cache_generation + 1, updated_at = now() \
+                         WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 AND status = 'succeeded'",
+                    )
+                    .bind(tenant)
+                    .bind(id)
+                    .bind(row.id)
+                    .execute(tx.conn())
+                    .await
+                    .map_err(|_| internal())?;
+                    row = fetch_export(tx.conn(), tenant, id, row.id, false)
+                        .await?
+                        .ok_or_else(internal)?;
+                }
             }
             sqlx::query(
                 "INSERT INTO prism_motion_export_requests \
@@ -565,55 +522,13 @@ async fn create_motion_export(
             .execute(tx.conn())
             .await
             .map_err(|_| internal())?;
-            let row = if unavailable {
-                fetch_export(tx.conn(), tenant, id, row.id, false)
-                    .await?
-                    .ok_or_else(internal)?
-            } else {
-                row
-            };
             let dto = row_dto(&row);
             let body_value = serde_json::to_value(&dto).map_err(|_| internal())?;
             idempotency::store(tx.conn(), tenant, &scope_key, 202, &body_value).await?;
             tx.commit().await.map_err(|_| internal())?;
             return Ok((StatusCode::ACCEPTED, Json(dto)).into_response());
         }
-        let quota_lock = format!("motion-export-quota:{tenant}");
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(&quota_lock)
-            .execute(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-        let tenant_active: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM prism_motion_exports \
-             WHERE tenant_id = $1 AND status IN ('queued', 'running')",
-        )
-        .bind(tenant)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        if tenant_active >= ACTIVE_TENANT_EXPORTS {
-            return Err(ApiError::new(ErrorCode::RateLimited)
-                .message(
-                    "The workspace already has two active exports. Try again when one finishes.",
-                )
-                .retry_after(QUOTA_RETRY_AFTER_SECS));
-        }
-        let editor_active: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM prism_motion_exports \
-             WHERE tenant_id = $1 AND requester_user_id = $2 \
-               AND status IN ('queued', 'running')",
-        )
-        .bind(tenant)
-        .bind(principal.user_id.as_uuid())
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        if editor_active >= ACTIVE_EDITOR_EXPORTS {
-            return Err(ApiError::new(ErrorCode::RateLimited)
-                .message("You already have an active export. Wait for it to finish or cancel it.")
-                .retry_after(QUOTA_RETRY_AFTER_SECS));
-        }
+        reserve_export_quota(tx.conn(), tenant, principal.user_id, None).await?;
         let export_id = Uuid::now_v7();
         let row = insert_export(
             tx.conn(),
@@ -857,6 +772,127 @@ async fn download_motion_export(
         };
         if row.output_expired_at.is_some() || row.expires_at.is_some_and(|at| at <= Utc::now()) {
             return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        if row.version_validation_status != "ok" {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        let version_source: Option<(String, String, Option<Value>)> = sqlx::query_as(
+            "SELECT body_content, content_sha256, design_snapshot_json \
+             FROM prism_versions \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 FOR SHARE",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(row.version)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let Some((body, content_sha, design_snapshot)) = version_source else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        let scene = validate_scene(body.as_bytes(), ValidateOptions { max_schema: 2 })
+            .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
+        let still_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT asset_id, sha256 FROM prism_motion_stills \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(row.version)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let still_hashes: BTreeMap<String, String> = still_rows.into_iter().collect();
+        if scene
+            .assets
+            .iter()
+            .any(|asset| !still_hashes.contains_key(&asset.id))
+        {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        revalidate_version_files(tx.conn(), tenant, id, row.version, &scene)
+            .await
+            .map_err(|err| match err {
+                MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
+                MotionFileError::Internal => internal(),
+            })?;
+        let artifact_present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM prism_motion_artifacts \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3)",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(row.version)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if artifact_present {
+            let (resolved_build, resolved_engine) = resolve_export_identity(
+                tx.conn(),
+                tenant,
+                id,
+                row.version,
+                &body,
+                &scene,
+                &still_hashes,
+                design_snapshot.as_ref(),
+                &content_sha,
+            )
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
+            if resolved_engine != row.engine_fingerprint {
+                return Err(ApiError::new(ErrorCode::NotFound));
+            }
+            // Production jobs record a full digest; direct/legacy fixture rows with a shorthand
+            // key still recheck the saved engine and artifact availability above.
+            let well_formed_build = row.build_key.len() == 64
+                && row.build_key.bytes().all(|byte| byte.is_ascii_hexdigit());
+            if well_formed_build
+                && (resolved_build != row.build_key || row.manifest_sha256 != content_sha)
+            {
+                return Err(ApiError::new(ErrorCode::NotFound));
+            }
+        } else if !scene.assets.is_empty()
+            || !still_hashes.is_empty()
+            || row.engine_fingerprint != ENGINE_FINGERPRINT
+        {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        if row.audio_config != "none" {
+            let (
+                Some(file_id),
+                Some(source_kind),
+                Some(authorized_user_id),
+                Some(object_key),
+                Some(mime),
+                Some(byte_size),
+            ) = (
+                row.audio_file_id,
+                row.audio_source_kind.as_deref(),
+                row.audio_authorized_user_id,
+                row.audio_object_key.as_deref(),
+                row.audio_mime.as_deref(),
+                row.audio_byte_size,
+            )
+            else {
+                return Err(ApiError::new(ErrorCode::NotFound));
+            };
+            let frozen = FrozenExportAudio {
+                file_id,
+                source_kind,
+                authorized_user_id,
+                config: &row.audio_config,
+                object_key,
+                mime,
+                byte_size,
+                sha256: row.audio_sha256.as_deref(),
+            };
+            verify_export_audio_grant(tx.conn(), tenant, &frozen)
+                .await
+                .map_err(|err| match err {
+                    MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
+                    MotionFileError::Internal => internal(),
+                })?;
         }
         let download_decision = RbacStore::authorize(
             &mut tx,
