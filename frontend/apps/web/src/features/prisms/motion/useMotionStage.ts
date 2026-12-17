@@ -317,3 +317,8 @@ export function screenStyle(scene: MotionScene): CSSProperties {
   const ratio = `${scene.width} / ${scene.height}`;
   return { aspectRatio: ratio, "--mp-ratio": ratio } as CSSProperties;
 }
+
+/** The ratio alone, for a player whose compact stage is sized from its width. */
+export function ratioStyle(scene: MotionScene): CSSProperties {
+  return { "--mp-ratio": `${scene.width} / ${scene.height}` } as CSSProperties;
+}

@@ -2,7 +2,8 @@
 
 .pz-sh {
   width: 420px;
-  max-width: calc(100vw - 24px);
+  /* The app rail takes part of the viewport on phones: fit the canvas, not the screen. */
+  max-width: min(calc(100vw - 24px), calc(100cqw - 24px));
   padding: 0;
   border: 1px solid var(--rai-hair-strong);
   border-radius: 16px;

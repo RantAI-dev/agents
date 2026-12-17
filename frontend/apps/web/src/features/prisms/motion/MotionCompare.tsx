@@ -18,7 +18,7 @@ import { clampFrame, formatTime, keyAction, stepFrame } from "./playback";
 import type { CompareView } from "./reviseStore";
 import { type MotionScene, shotAt } from "./scene";
 import { motionTelemetry, nowMs } from "./telemetry";
-import { type MotionMedia, screenStyle, useMotionStage } from "./useMotionStage";
+import { type MotionMedia, ratioStyle, screenStyle, useMotionStage } from "./useMotionStage";
 
 export interface MotionCompareProps {
   compare: CompareView;
@@ -124,6 +124,7 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
   return (
     <section
       className="mp mc"
+      style={ratioStyle(before)}
       aria-label={`${title}: compare v${version} with the preview`}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the comparison takes Space and the arrow keys when focused, like the player
       tabIndex={0}

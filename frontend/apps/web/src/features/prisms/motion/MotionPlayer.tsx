@@ -19,7 +19,7 @@ import { SPEEDS, clampFrame, formatTime, keyAction, reviewKeyAction, stepFrame }
 import { type MotionScene, shotAt } from "./scene";
 import { motionTelemetry, nowMs } from "./telemetry";
 import type { MotionReview } from "./useMotionReview";
-import { type MotionMedia, screenStyle, useMotionStage } from "./useMotionStage";
+import { type MotionMedia, ratioStyle, screenStyle, useMotionStage } from "./useMotionStage";
 import type { FailureCode } from "./workerProtocol";
 
 export interface MotionPlayerProps {
@@ -217,6 +217,7 @@ export function MotionPlayer({
     <section
       ref={sectionRef}
       className="mp"
+      style={ratioStyle(scene)}
       aria-label={`${title} player`}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the player takes Space and the arrow keys when focused (spec section 4)
       tabIndex={0}
