@@ -120,6 +120,34 @@ pub(crate) fn verify_report(
     {
         return Err("verify_failed");
     }
+    let expected_frames = u64::from(claim.total_frames as u32);
+    let expected_video_bytes = expected_frames
+        .saturating_mul(u64::from(width))
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4);
+    if object.get("decodedFrames").and_then(Value::as_u64) != Some(expected_frames)
+        || object.get("decodedBytes").and_then(Value::as_u64) != Some(expected_video_bytes)
+        || object.get("blankFrames").and_then(Value::as_u64) != Some(0)
+    {
+        return Err("verify_failed");
+    }
+    let expected_audio_streams = if with_audio { 1 } else { 0 };
+    if object.get("audioStreamCount").and_then(Value::as_u64) != Some(expected_audio_streams)
+        || object.get("unexpectedStreams").and_then(Value::as_u64) != Some(0)
+    {
+        return Err("verify_failed");
+    }
+    let decoded_audio_samples = object.get("decodedAudioSamples").ok_or("verify_failed")?;
+    if with_audio {
+        let Some(samples) = decoded_audio_samples.as_u64() else {
+            return Err("verify_failed");
+        };
+        if samples.abs_diff(expected_frames.saturating_mul(1_600)) > 1_600 {
+            return Err("verify_failed");
+        }
+    } else if !decoded_audio_samples.is_null() {
+        return Err("verify_failed");
+    }
     let min_psnr = object
         .get("minPsnr")
         .and_then(Value::as_f64)
@@ -169,6 +197,12 @@ pub(crate) fn verify_report(
         "pixFmt",
         "minPsnr",
         "audioOffsetSamples",
+        "decodedFrames",
+        "decodedBytes",
+        "decodedAudioSamples",
+        "audioStreamCount",
+        "unexpectedStreams",
+        "blankFrames",
         "timingsMs",
         "peakRssKiB",
         "verified",
@@ -233,4 +267,107 @@ pub(crate) fn verify_output_files(
         return Err(JobFailure::new("internal", "verify_failed", false));
     }
     Ok((film, verified))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "unit tests assert fixed verification report fixtures"
+    )]
+    use super::*;
+    use serde_json::json;
+
+    fn claim(with_audio: bool) -> MotionExportClaim {
+        MotionExportClaim {
+            id: uuid::Uuid::now_v7(),
+            tenant_id: agents_kernel::TenantId::new(),
+            prism_id: uuid::Uuid::now_v7(),
+            version: 1,
+            requester_user_id: uuid::Uuid::now_v7(),
+            request_id: "req".to_owned(),
+            profile: "proof720".to_owned(),
+            audio_config: if with_audio { "sha256:aa" } else { "none" }.to_owned(),
+            audio_object_key: None,
+            audio_mime: None,
+            audio_byte_size: None,
+            audio_sha256: None,
+            manifest_sha256: "a".repeat(64),
+            build_key: "b".repeat(64),
+            engine_fingerprint: "motion-engine/1".to_owned(),
+            total_frames: 90,
+            attempts: 1,
+            lease_token: uuid::Uuid::now_v7(),
+            queue_ms: 0,
+        }
+    }
+
+    fn base_report(with_audio: bool) -> serde_json::Value {
+        json!({
+            "verified": true,
+            "engineFingerprint": "motion-engine/1",
+            "profile": "proof720",
+            "width": 1280,
+            "height": 720,
+            "frameCount": 90,
+            "durationMs": 3000,
+            "codec": "h264",
+            "pixFmt": "yuv420p",
+            "minPsnr": 42.0,
+            "audioOffsetSamples": if with_audio { json!(0) } else { json!(null) },
+            "decodedFrames": 90,
+            "decodedBytes": 90_i64 * 1280 * 720 * 4,
+            "decodedAudioSamples": if with_audio { json!(90 * 1600) } else { json!(null) },
+            "audioStreamCount": if with_audio { 1 } else { 0 },
+            "unexpectedStreams": 0,
+            "blankFrames": 0,
+            "timingsMs": {"render": 1, "encode": 1, "verify": 1, "total": 3},
+            "peakRssKiB": 1024,
+        })
+    }
+
+    #[test]
+    fn mandatory_report_facts_are_required_individually() {
+        let claim = claim(false);
+        let report = base_report(false);
+        verify_report(&report, &claim, 1280, 720, false).expect("positive control verifies");
+        for key in [
+            "decodedFrames",
+            "decodedBytes",
+            "decodedAudioSamples",
+            "audioStreamCount",
+            "unexpectedStreams",
+            "blankFrames",
+        ] {
+            let mut broken = report.clone();
+            if let Some(object) = broken.as_object_mut() {
+                object.remove(key);
+            }
+            assert_eq!(
+                verify_report(&broken, &claim, 1280, 720, false).err(),
+                Some("verify_failed"),
+                "missing mandatory fact {key} must fail verification"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_sample_fact_and_stream_presence_are_mandatory() {
+        let claim = claim(true);
+        let report = base_report(true);
+        verify_report(&report, &claim, 1280, 720, true).expect("audio positive control");
+        let mut bad_samples = report.clone();
+        bad_samples["decodedAudioSamples"] = json!(1);
+        assert_eq!(
+            verify_report(&bad_samples, &claim, 1280, 720, true).err(),
+            Some("verify_failed")
+        );
+        let mut bad_stream = report;
+        bad_stream["audioStreamCount"] = json!(0);
+        assert_eq!(
+            verify_report(&bad_stream, &claim, 1280, 720, true).err(),
+            Some("verify_failed")
+        );
+    }
 }

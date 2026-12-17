@@ -8,6 +8,8 @@ mod due;
 mod export;
 mod export_claim;
 mod export_cleanup;
+mod export_commit;
+mod export_inputs;
 mod export_verify;
 mod files;
 mod mapping;
@@ -48,14 +50,14 @@ pub use due::{
 pub use export::{
     EXPORT_ATTEMPT_CAP, EXPORT_CLAIM_LEASE_SECS, EXPORT_HEARTBEAT_INTERVAL_MS,
     EXPORT_MAX_OUTPUT_BYTES, EXPORT_RETRY_BACKOFF_SECS, EXPORT_RETRY_JITTER_SECS, ExportOutcome,
-    ExportSweepReport, MotionExportClaim, claim_motion_export, complete_motion_export_success,
-    process_claimed_motion_export, process_next_motion_export, sweep_motion_exports,
-    sweep_motion_exports_tenant,
+    ExportSweepReport, MotionExportClaim, claim_motion_export, process_claimed_motion_export,
+    process_next_motion_export, sweep_motion_exports, sweep_motion_exports_tenant,
 };
 pub use export_cleanup::{
     EXPORT_CLEANUP_BATCH_LIMIT, ExportCleanupReport, sweep_motion_export_cleanup,
     sweep_motion_export_cleanup_tenant,
 };
+pub use export_commit::complete_motion_export_success;
 pub use export_verify::VerifiedReport;
 pub use files::{
     AuthorizedMotionFile, FrozenMotionFile, MotionFileError, MotionFileUse,

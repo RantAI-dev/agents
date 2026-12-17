@@ -64,11 +64,29 @@ echo "motion-render-ci: building agents-eval"
 (cd backend && cargo build --locked -p agents-eval)
 eval_bin="${CARGO_TARGET_DIR:-$PWD/backend/target}/debug/agents-eval"
 
+image_map="$(jq -cn --arg fp "$fingerprint" --arg img "$image" '{($fp):$img}')"
+neg_tmp="$tools/fail-closed"
+mkdir -p "$neg_tmp"
+echo "motion-render-ci: checking fail-closed supervisor configuration"
+if MOTION_RENDER_IMAGES='{}' MOTION_RENDER_FFMPEG="$tools/ffmpeg" MOTION_RENDER_FFPROBE="$tools/ffprobe" \
+  TMPDIR="$neg_tmp" "$eval_bin" --suite motion-render >/dev/null 2>&1; then
+  echo "motion-render-ci: missing-image configuration was accepted" >&2
+  exit 1
+fi
+if MOTION_RENDER_IMAGES="$image_map" RANTAI_SANDBOX_DOCKER_BIN="$tools/no-such-docker" \
+  MOTION_RENDER_FFMPEG="$tools/ffmpeg" MOTION_RENDER_FFPROBE="$tools/ffprobe" TMPDIR="$neg_tmp" \
+  "$eval_bin" --suite motion-render >/dev/null 2>&1; then
+  echo "motion-render-ci: unavailable runtime was accepted" >&2
+  exit 1
+fi
+echo "motion-render-ci: fail-closed checks ok"
+
 echo "motion-render-ci: running the motion-render suite against $image"
 summary="$tools/summary.json"
 suite_start=$SECONDS
 status=0
-MOTION_RENDER_IMAGE="$image" MOTION_RENDER_FFMPEG="$tools/ffmpeg" MOTION_RENDER_FFPROBE="$tools/ffprobe" \
+MOTION_RENDER_IMAGE="$image" MOTION_RENDER_IMAGES="$image_map" \
+  MOTION_RENDER_FFMPEG="$tools/ffmpeg" MOTION_RENDER_FFPROBE="$tools/ffprobe" \
   "$eval_bin" --suite motion-render > "$summary" || status=$?
 suite_s=$((SECONDS - suite_start))
 
@@ -87,7 +105,8 @@ jq -r '
       "M12 proof720 audio bed: \($s.audioReport.frameCount) frames verified=\($s.audioReport.verified) minPsnr=\($s.audioReport.minPsnr) offset=\($s.audioOffsetSamples) samples, child wall \($s.audioChildWallMs) ms",
       "isolation self-test exit (hardened runs): \($s.isolationSelfTestExit), \($s.audioIsolationSelfTestExit)",
       "E07: \($s.isolationChecks | if type == "array" then map("\(.name)=exit \(.exitCode) \(.code)") | join(", ") else tostring end)",
-      "M11 negatives: \($s.negativeChecks | map("\(.name)=\(.actualCode)") | join(", "))")
+      "M11 negatives: \($s.negativeChecks | map("\(.name)=\(.actualCode)") | join(", "))",
+      "supervisor checks: \($s.supervisorChecks | map("\(.name)=\(.actualCode)") | join(", "))")
   end' "$summary"
 if [ "$status" -ne 0 ]; then
   echo "motion-render-ci: FAIL (agents-eval exit $status)" >&2

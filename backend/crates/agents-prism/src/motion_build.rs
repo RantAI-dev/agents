@@ -56,6 +56,17 @@ pub fn motion_build_key(
     sha256_hex(hasher.finalize().as_slice())
 }
 
+/// SHA-256 over the ordered asset-id to normalized-still-hash manifest.
+#[must_use]
+pub fn motion_media_manifest_sha256(still_hashes: &BTreeMap<String, String>) -> String {
+    let mut hasher = Sha256::new();
+    for (asset_id, sha) in still_hashes {
+        feed(&mut hasher, "asset.id", asset_id.as_bytes());
+        feed(&mut hasher, "asset.still", sha.as_bytes());
+    }
+    sha256_hex(hasher.finalize().as_slice())
+}
+
 /// Hash of the frozen design snapshot used as the version's design revision.
 #[must_use]
 pub fn motion_design_revision(design_snapshot: Option<&Value>) -> String {
@@ -102,6 +113,18 @@ pub fn motion_poster_object_key(tenant_id: &str, sha256: &str) -> String {
 #[must_use]
 pub fn motion_export_object_key(tenant_id: &str, export_id: &str, sha256: &str) -> String {
     format!("tenants/{tenant_id}/motion/exports/{export_id}/{sha256}.mp4")
+}
+
+/// Tenant-private staging key for one attempt's uploaded MP4. The lease token makes every attempt
+/// unique so loser cleanup can only ever remove its own unreferenced bytes.
+#[must_use]
+pub fn motion_export_staging_object_key(
+    tenant_id: &str,
+    export_id: &str,
+    lease_token: &str,
+    sha256: &str,
+) -> String {
+    format!("tenants/{tenant_id}/motion/exports/{export_id}/staging/{lease_token}/{sha256}.mp4")
 }
 
 #[cfg(test)]
@@ -163,6 +186,10 @@ mod tests {
         assert_eq!(
             motion_export_object_key("t1", "job1", "abc"),
             "tenants/t1/motion/exports/job1/abc.mp4"
+        );
+        assert_eq!(
+            motion_export_staging_object_key("t1", "job1", "lease1", "abc"),
+            "tenants/t1/motion/exports/job1/staging/lease1/abc.mp4"
         );
         assert_eq!(motion_design_revision(None), "design-none");
     }

@@ -18,7 +18,8 @@ pub use design_system::{DesignSystemSpec, compile_design_prompt};
 pub use manifest::{ManifestFileEntry, PrismVersionManifest, build_manifest, manifest_object_key};
 pub use motion::{MotionError, Scene, ValidateOptions, validate_scene};
 pub use motion_build::{
-    motion_build_key, motion_design_revision, motion_export_object_key, motion_poster_object_key,
+    motion_build_key, motion_design_revision, motion_export_object_key,
+    motion_export_staging_object_key, motion_media_manifest_sha256, motion_poster_object_key,
     motion_still_object_key, scene_build_key,
 };
 pub use motion_mapping::{MappingOutcome, MappingState, map_motion_anchor};

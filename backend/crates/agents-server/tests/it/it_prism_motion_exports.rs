@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
     for byte in digest {
@@ -55,23 +55,23 @@ fn scene() -> Value {
     })
 }
 
-struct Fx {
+pub(crate) struct Fx {
     app: Router,
-    pool: DbPool,
-    storage: agents_server::storage::ObjectStore,
-    tenant: TenantId,
+    pub(crate) pool: DbPool,
+    pub(crate) storage: agents_server::storage::ObjectStore,
+    pub(crate) tenant: TenantId,
     owner: UserId,
-    editor: UserId,
+    pub(crate) editor: UserId,
     editor2: UserId,
     viewer: UserId,
     downloader: UserId,
     tok_owner: String,
-    tok_editor: String,
+    pub(crate) tok_editor: String,
     tok_editor2: String,
     tok_viewer: String,
     tok_downloader: String,
     tok_outsider: String,
-    storage_root: PathBuf,
+    pub(crate) storage_root: PathBuf,
 }
 
 impl Drop for Fx {
@@ -81,7 +81,7 @@ impl Drop for Fx {
 }
 
 impl Fx {
-    async fn new(suffix: &str) -> Result<Option<Self>, Box<dyn Error>> {
+    pub(crate) async fn new(suffix: &str) -> Result<Option<Self>, Box<dyn Error>> {
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),
@@ -248,7 +248,7 @@ impl Fx {
         }))
     }
 
-    async fn raw(
+    pub(crate) async fn raw(
         &self,
         method: Method,
         uri: &str,
@@ -277,7 +277,7 @@ impl Fx {
             .await?)
     }
 
-    async fn call(
+    pub(crate) async fn call(
         &self,
         method: Method,
         uri: &str,
@@ -302,7 +302,7 @@ impl Fx {
         Ok((status, value, headers))
     }
 
-    async fn create_prism(&self, versions: i32) -> Result<Uuid, Box<dyn Error>> {
+    pub(crate) async fn create_prism(&self, versions: i32) -> Result<Uuid, Box<dyn Error>> {
         let prism_id = Uuid::now_v7();
         let body = scene().to_string();
         let content_sha = sha256_hex(body.as_bytes());
@@ -360,7 +360,12 @@ impl Fx {
         Ok(prism_id)
     }
 
-    async fn grant(&self, prism_id: Uuid, user: UserId, level: &str) -> Result<(), Box<dyn Error>> {
+    pub(crate) async fn grant(
+        &self,
+        prism_id: Uuid,
+        user: UserId,
+        level: &str,
+    ) -> Result<(), Box<dyn Error>> {
         let mut tx = self
             .pool
             .begin_tenant(self.tenant, Some(self.owner))
@@ -387,7 +392,7 @@ impl Fx {
         clippy::too_many_arguments,
         reason = "one parameter per seeded export column under test"
     )]
-    async fn seed_export(
+    pub(crate) async fn seed_export(
         &self,
         prism_id: Uuid,
         version: i32,
@@ -502,7 +507,7 @@ impl Fx {
     }
 }
 
-fn job_body(profile: &str) -> Value {
+pub(crate) fn job_body(profile: &str) -> Value {
     json!({ "format": "mp4", "profile": profile })
 }
 

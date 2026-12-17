@@ -68,6 +68,127 @@ pub struct MotionExportClaim {
     pub queue_ms: i64,
 }
 
+/// Outcome of one lease heartbeat and cancellation poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttemptPoll {
+    Live,
+    CancelledOrLost,
+    TimedOut,
+}
+
+/// One export attempt's single deadline, heartbeat and cancellation probe.
+pub(crate) struct AttemptControl<'a> {
+    pub(crate) pool: &'a DbPool,
+    pub(crate) claim: &'a MotionExportClaim,
+    pub(crate) deadline: tokio::time::Instant,
+}
+
+impl AttemptControl<'_> {
+    pub(crate) async fn poll(&self) -> Result<AttemptPoll, WorkerError> {
+        if tokio::time::Instant::now() >= self.deadline {
+            return Ok(AttemptPoll::TimedOut);
+        }
+        if heartbeat_export(self.pool, self.claim).await? {
+            Ok(AttemptPoll::Live)
+        } else {
+            Ok(AttemptPoll::CancelledOrLost)
+        }
+    }
+}
+
+/// Polls the single attempt deadline/heartbeat, with an optional debug-only stage barrier for
+/// integration tests to cancel at a named phase boundary.
+pub(crate) async fn stage_gate(
+    stage: &str,
+    control: &AttemptControl<'_>,
+) -> Result<AttemptPoll, WorkerError> {
+    #[cfg(debug_assertions)]
+    {
+        let pause_dir =
+            std::env::var_os("MOTION_EXPORT_TEST_PAUSE_DIR").map(std::path::PathBuf::from);
+        let pause_stage = std::env::var("MOTION_EXPORT_TEST_PAUSE_STAGE").ok();
+        if let Some(dir) = pause_dir
+            && pause_stage.as_deref() == Some(stage)
+        {
+            let marker = dir.join(format!("{stage}.reached"));
+            let release = dir.join(format!("{stage}.release"));
+            if !marker.exists() {
+                let _ = std::fs::write(&marker, b"1");
+                loop {
+                    let poll = control.poll().await?;
+                    if poll != AttemptPoll::Live {
+                        return Ok(poll);
+                    }
+                    if release.exists() {
+                        return Ok(poll);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = stage;
+    control.poll().await
+}
+
+pub(crate) async fn heartbeat_export(
+    pool: &DbPool,
+    claim: &MotionExportClaim,
+) -> Result<bool, WorkerError> {
+    let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
+    let updated = sqlx::query(
+        "UPDATE prism_motion_exports \
+         SET lease_expires_at = now() + make_interval(secs => $6), heartbeat_at = now(), updated_at = now() \
+         WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND status = 'running' \
+           AND attempts = $4 AND lease_token = $5 AND cancel_requested = false \
+           AND lease_expires_at > now() \
+         RETURNING id",
+    )
+    .bind(claim.tenant_id.as_uuid())
+    .bind(claim.id)
+    .bind(claim.prism_id)
+    .bind(claim.attempts)
+    .bind(claim.lease_token)
+    .bind(EXPORT_CLAIM_LEASE_SECS)
+    .fetch_optional(tx.conn())
+    .await?
+    .is_some();
+    tx.commit().await?;
+    Ok(updated)
+}
+
+pub(crate) async fn update_progress(
+    pool: &DbPool,
+    claim: &MotionExportClaim,
+    stage: &str,
+    completed: i32,
+) {
+    if !matches!(stage, "preparing" | "rendering" | "encoding" | "verifying") {
+        return;
+    }
+    let Ok(mut tx) = pool.begin_tenant(claim.tenant_id, None).await else {
+        return;
+    };
+    let _ = sqlx::query(
+        "UPDATE prism_motion_exports \
+         SET stage = $6, completed_frames = $7, updated_at = now() \
+         WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND status = 'running' \
+           AND attempts = $4 AND lease_token = $5 AND cancel_requested = false \
+           AND lease_expires_at > now()",
+    )
+    .bind(claim.tenant_id.as_uuid())
+    .bind(claim.id)
+    .bind(claim.prism_id)
+    .bind(claim.attempts)
+    .bind(claim.lease_token)
+    .bind(stage)
+    .bind(completed.clamp(0, claim.total_frames))
+    .execute(tx.conn())
+    .await;
+    let _ = tx.commit().await;
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct ClaimRow {
     id: Uuid,
@@ -193,6 +314,29 @@ pub async fn claim_motion_export(
     .bind(EXPORT_CLAIM_LEASE_SECS)
     .fetch_optional(tx.conn())
     .await?;
+    if let Some(row) = &row {
+        sqlx::query(
+            "INSERT INTO prism_motion_export_staging \
+               (tenant_id, prism_id, export_id, attempt, lease_token, state, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, 'active', now(), now())",
+        )
+        .bind(tenant_uuid)
+        .bind(row.prism_id)
+        .bind(row.id)
+        .bind(row.attempts)
+        .bind(row.lease_token)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO motion_export_tenant_service (tenant_id, last_served_at, updated_at) \
+             VALUES ($1, now(), now()) \
+             ON CONFLICT (tenant_id) DO UPDATE SET \
+               last_served_at = now(), updated_at = now()",
+        )
+        .bind(tenant_uuid)
+        .execute(tx.conn())
+        .await?;
+    }
     tx.commit().await?;
     if let Some(row) = &row {
         tracing::info!(
