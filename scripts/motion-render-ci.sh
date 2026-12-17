@@ -58,7 +58,7 @@ container="$(docker create "$image")"
 docker cp -q "$container:/usr/local/bin/ffmpeg" "$tools/ffmpeg"
 docker cp -q "$container:/usr/local/bin/ffprobe" "$tools/ffprobe"
 docker rm "$container" >/dev/null
-ffmpeg_version="$("$tools/ffmpeg" -hide_banner -version | head -n 1)"
+ffmpeg_version="$("$tools/ffmpeg" -hide_banner -version | sed -n 1p)"
 
 echo "motion-render-ci: building agents-eval"
 (cd backend && cargo build --locked -p agents-eval)

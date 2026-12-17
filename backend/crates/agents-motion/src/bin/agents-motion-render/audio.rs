@@ -11,6 +11,8 @@ pub(super) const SAMPLES_PER_FRAME: i64 = 1_600;
 pub(super) const MAX_LAG: i64 = 2_400;
 pub(super) const TOLERANCE_SAMPLES: u64 = 1_600;
 pub(super) const WINDOW_SAMPLES: usize = 48_000;
+/// Peaks closer than this are one peak (a correlation peak spans several samples).
+pub(super) const RIVAL_MIN_DISTANCE: i64 = 16;
 
 /// True when a correlation lag lies within the one-frame (1,600 sample) tolerance.
 pub(super) fn lag_within_one_frame(lag: i64) -> bool {
@@ -53,7 +55,7 @@ pub(super) fn informative_window_start(reference: &[i32]) -> Option<usize> {
 
 /// Find the alignment lag for a reference bed against decoded MP4 audio.
 ///
-/// A silent reference is ambiguous rather than "first maximum wins"; a non-silent reference whose
+/// A silent or periodic reference is ambiguous rather than "first maximum wins"; a non-silent reference whose
 /// best correlation is not positive fails verification.
 pub(super) fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<AudioLag, &'static str> {
     let Some(start) = informative_window_start(reference) else {
@@ -68,6 +70,7 @@ pub(super) fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<Audio
     let step = if window_len < 8_192 { 1 } else { 4 };
     let mut best_lag = 0_i64;
     let mut best_score = i128::MIN;
+    let mut scores = Vec::with_capacity(4_801);
     for lag in -MAX_LAG..=MAX_LAG {
         let mut score = 0_i128;
         let mut index = start;
@@ -82,6 +85,7 @@ pub(super) fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<Audio
             }
             index = index.saturating_add(step);
         }
+        scores.push((lag, score));
         if score > best_score {
             best_score = score;
             best_lag = lag;
@@ -89,6 +93,14 @@ pub(super) fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<Audio
     }
     if best_score <= 0 {
         return Err("verify_failed");
+    }
+    // A periodic bed (a steady tone) peaks once per period with near-equal scores, so its offset
+    // can't be read from the samples: treat a rival peak away from the best one as ambiguous.
+    if scores.iter().any(|(lag, score)| {
+        (lag - best_lag).abs() > RIVAL_MIN_DISTANCE
+            && score.saturating_mul(100) >= best_score.saturating_mul(99)
+    }) {
+        return Ok(AudioLag::Ambiguous);
     }
     Ok(AudioLag::Clear(best_lag))
 }
@@ -226,6 +238,20 @@ mod tests {
         assert_eq!(
             verify_audio_samples(&short, &stereo(&reference), 2).map(|_| ()),
             Err("verify_failed")
+        );
+    }
+
+    #[test]
+    fn periodic_bed_is_ambiguous_not_a_guessed_lag() {
+        let reference: Vec<i32> = (0..96_000)
+            .map(|index| {
+                let t = f64::from(index) / 48_000.0;
+                ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 8_000.0).round() as i32
+            })
+            .collect();
+        assert_eq!(
+            best_audio_lag(&reference, &reference),
+            Ok(AudioLag::Ambiguous)
         );
     }
 }

@@ -249,7 +249,7 @@ fn verify_decode_and_extremes(
     Ok((first_psnr, last_psnr, total_bytes))
 }
 
-fn sine_wav(samples: u64, rate: u32) -> Vec<u8> {
+fn noise_wav(samples: u64, rate: u32) -> Vec<u8> {
     let data_bytes = samples.saturating_mul(4).min(u64::from(u32::MAX));
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
     out.extend_from_slice(b"RIFF");
@@ -264,10 +264,13 @@ fn sine_wav(samples: u64, rate: u32) -> Vec<u8> {
     out.extend_from_slice(&16_u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
-    for index in 0..samples {
-        let t = index as f64 / f64::from(rate);
-        let left = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 8_000.0).round() as i16;
-        let right = ((2.0 * std::f64::consts::PI * 660.0 * t).sin() * 8_000.0).round() as i16;
+    let mut state = 0x2468_ace1_u32;
+    for _ in 0..samples {
+        // Deterministic noise, not a tone: a periodic bed's offset can't be measured (§7.9).
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let left = (((state >> 16) as u16 as i32 - 32_768) * 8_000 / 32_768) as i16;
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let right = (((state >> 16) as u16 as i32 - 32_768) * 8_000 / 32_768) as i16;
         out.extend_from_slice(&left.to_le_bytes());
         out.extend_from_slice(&right.to_le_bytes());
     }
@@ -320,6 +323,9 @@ fn mono_samples(bytes: &[u8]) -> Vec<i32> {
         .collect()
 }
 
+/// Peaks closer than this are one peak (a correlation peak spans several samples).
+const RIVAL_MIN_DISTANCE: i64 = 16;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AudioLag {
     Clear(i64),
@@ -338,6 +344,7 @@ fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<AudioLag, String
     let step = if window_len < 8_192 { 1 } else { 4 };
     let mut best_lag = 0_i64;
     let mut best_score = i128::MIN;
+    let mut scores = Vec::with_capacity(4_801);
     for lag in -2_400_i64..=2_400 {
         let mut score = 0_i128;
         let mut index = start;
@@ -352,6 +359,7 @@ fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<AudioLag, String
             }
             index = index.saturating_add(step);
         }
+        scores.push((lag, score));
         if score > best_score {
             best_score = score;
             best_lag = lag;
@@ -359,6 +367,14 @@ fn best_audio_lag(reference: &[i32], decoded: &[i32]) -> Result<AudioLag, String
     }
     if best_score <= 0 {
         return Err("verify_failed".into());
+    }
+    // A periodic bed (a steady tone) peaks once per period with near-equal scores, so its offset
+    // can't be read from the samples: treat a rival peak away from the best one as ambiguous.
+    if scores.iter().any(|(lag, score)| {
+        (lag - best_lag).abs() > RIVAL_MIN_DISTANCE
+            && score.saturating_mul(100) >= best_score.saturating_mul(99)
+    }) {
+        return Ok(AudioLag::Ambiguous);
     }
     Ok(AudioLag::Clear(best_lag))
 }
@@ -734,7 +750,7 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
         "outputs": ["film.mp4", "report.json"],
     });
     write_render_inputs(&audio_in, &audio_out, &scene_json, &audio_job)?;
-    let audio_wav = sine_wav(360 * 1_600, 48_000);
+    let audio_wav = noise_wav(360 * 1_600, 48_000);
     write_input_file(&audio_in.join("audio.wav"), &audio_wav)?;
     let (audio_isolation_exit, audio_child_wall_ms) = runner.render(&audio_in, &audio_out)?;
     let audio_video = audio_out.join("film.mp4");
@@ -863,7 +879,20 @@ mod tests {
     #![allow(clippy::panic, reason = "test assertions fail explicitly")]
     use super::*;
 
+    /// Deterministic noise: aperiodic, so its correlation has one clear peak.
     fn tone(start: usize, length: usize, total: usize) -> Vec<i32> {
+        let mut out = vec![0_i32; total];
+        let end = start.saturating_add(length).min(total);
+        let mut state = 0x1234_5678_u32;
+        for slot in out.iter_mut().take(end).skip(start) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *slot = (i32::from((state >> 16) as u16) - 32_768) * 8_000 / 32_768;
+        }
+        out
+    }
+
+    /// A steady tone peaks once per period with near-equal scores: its offset is unreadable.
+    fn sine(start: usize, length: usize, total: usize) -> Vec<i32> {
         let mut out = vec![0_i32; total];
         let end = start.saturating_add(length).min(total);
         for (index, slot) in out.iter_mut().enumerate().take(end).skip(start) {
@@ -871,6 +900,15 @@ mod tests {
             *slot = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 8_000.0).round() as i32;
         }
         out
+    }
+
+    #[test]
+    fn periodic_bed_is_ambiguous_not_a_guessed_lag() {
+        let reference = sine(0, 96_000, 96_000);
+        assert_eq!(
+            best_audio_lag(&reference, &reference),
+            Ok(AudioLag::Ambiguous)
+        );
     }
 
     #[test]
