@@ -66,6 +66,24 @@ export function newDraft(init: {
   };
 }
 
+/** A changed intent (text, target, range) gets a fresh key; an unchanged retry keeps it. */
+export function withChangedKey(before: MotionDraft, after: MotionDraft): MotionDraft {
+  if (
+    before.text === after.text &&
+    before.choiceId === after.choiceId &&
+    before.range.start === after.range.start &&
+    before.range.endExclusive === after.range.endExclusive &&
+    before.range.reference === after.range.reference &&
+    before.version === after.version &&
+    before.prismId === after.prismId &&
+    before.repin?.rootId === after.repin?.rootId &&
+    before.repin?.expectedRevision === after.repin?.expectedRevision
+  ) {
+    return after;
+  }
+  return { ...after, key: newKey() };
+}
+
 export function draftChoice(d: MotionDraft): TargetChoice {
   return d.choices.find((c) => c.id === d.choiceId) ?? FRAME_CHOICE;
 }
@@ -180,10 +198,16 @@ export async function sendDraft(
   }
   try {
     if (d.repin) {
-      await api.putPrismCommentPlacement(d.prismId, d.repin.rootId, d.version, {
-        anchor: check.anchor,
-        expectedPlacementRevision: d.repin.expectedRevision,
-      });
+      await api.putPrismCommentPlacement(
+        d.prismId,
+        d.repin.rootId,
+        d.version,
+        {
+          anchor: check.anchor,
+          expectedPlacementRevision: d.repin.expectedRevision,
+        },
+        d.key,
+      );
       return { ok: true, comment: null };
     }
     const sent = nowMs();

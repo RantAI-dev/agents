@@ -222,6 +222,36 @@ describe("createRantaiApi", () => {
     expect(seen[0]?.headers.get("Idempotency-Key")).toBe("idem-123");
   });
 
+  test("putPrismCommentPlacement sends its required Idempotency-Key header", async () => {
+    const { api, seen } = mockApi(() =>
+      json({
+        version: 2,
+        anchor: { schema: 1 },
+        mappingState: "manually_pinned",
+        placementRevision: 1,
+        provenance: {},
+        updatedAt: "2026-12-16T10:00:00.000Z",
+      }),
+    );
+    const placed = await api.putPrismCommentPlacement(
+      "p-1",
+      "root-1",
+      2,
+      { anchor: { schema: 1 }, expectedPlacementRevision: 0 },
+      "repin-key-7",
+    );
+    expect(placed.placementRevision).toBe(1);
+    expect(seen[0]?.method).toBe("PUT");
+    expect(seen[0]?.url).toBe(
+      "https://app.example.test/v1/prisms/p-1/comments/root-1/placements/2",
+    );
+    expect(seen[0]?.headers.get("Idempotency-Key")).toBe("repin-key-7");
+    expect(JSON.parse(seen[0]?.body ?? "{}")).toEqual({
+      anchor: { schema: 1 },
+      expectedPlacementRevision: 0,
+    });
+  });
+
   test("maps the error envelope to ApiRequestError", async () => {
     const { api } = mockApi(() =>
       json(

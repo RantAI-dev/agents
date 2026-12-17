@@ -449,7 +449,7 @@ async fn manual_placement_takes_precedence_and_survives_the_next_version()
                 "anchor": manual_anchor,
                 "expectedPlacementRevision": initial.1
             })),
-            None,
+            Some(&format!("repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{pinned}");
