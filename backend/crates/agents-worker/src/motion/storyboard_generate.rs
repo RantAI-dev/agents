@@ -14,8 +14,10 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::admission::{MotionWriteRequest, MotionWriteTarget, admit_motion_write};
 use super::model_call::ProposalLlmConfig;
 use super::motion_max_schema;
+use super::store_version_file_grants;
 use super::storyboard_dispatch::{
     AssetMeta, SnapshotError, StoryboardDispatch, load_storyboard_snapshot, normalize_hash,
 };
@@ -388,6 +390,26 @@ async fn finish_ready(
         tx.rollback().await.map_err(|_| "internal")?;
         return Ok(StoryboardRunOutcome::Superseded);
     }
+    let admitted = match admit_motion_write(
+        tx.conn(),
+        MotionWriteRequest {
+            tenant_id: tenant_uuid,
+            actor_user_id: snapshot.owner_user_id,
+            capability: super::MotionCapability::Authoring,
+            target: MotionWriteTarget::NewPrism,
+            body,
+            carry_from: None,
+        },
+    )
+    .await
+    {
+        Ok(admitted) => admitted,
+        Err(err) if err.code == agents_kernel::ErrorCode::MotionDisabled => {
+            tx.rollback().await.map_err(|_| "internal")?;
+            return Ok(StoryboardRunOutcome::Skipped);
+        }
+        Err(_) => return Err("motion_invalid"),
+    };
     let prism_id = Uuid::now_v7();
     let created = Utc::now();
     let entry_file = "motion.json".to_owned();
@@ -442,6 +464,9 @@ async fn finish_ready(
     .execute(tx.conn())
     .await
     .map_err(|_| "internal")?;
+    store_version_file_grants(tx.conn(), tenant_uuid, prism_id, 1, &admitted.file_grants)
+        .await
+        .map_err(|_| "internal")?;
     RbacStore::upsert_resource_grant(
         &mut tx,
         "prism",

@@ -21,6 +21,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::prism_repair_finish::finish_failed;
+pub use super::prism_repair_finish::finish_failed_for_test;
 use super::prism_save::{content_type_for, entry_file_for, parse_stored_language};
 use super::prism_save_helpers::is_active_tenant_member;
 use super::prism_validate::{
@@ -285,6 +287,14 @@ async fn claim_repair(
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         return Ok(None);
     }
+    if kind == "motion" && !agents_worker::motion::MotionSwitches::from_env(tenant).authoring {
+        // A disabled authoring switch pauses repair without claiming, failing or spending an
+        // attempt; the next pass after re-enable resumes the same logical repair.
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        return Ok(None);
+    }
     let claimed = sqlx::query(
         "UPDATE chat_prism_occurrences SET repair_status = 'repairing', repair_claimed_at = now() \
          WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
@@ -338,73 +348,6 @@ async fn claim_repair(
         design_snapshot,
         claimed_at,
     }))
-}
-
-/// Records a failed repair on the occurrence and the version it tried to fix.
-async fn finish_failed(
-    state: &AppState,
-    principal: &Principal,
-    check: &PendingPrismCheck,
-    claimed_at: DateTime<Utc>,
-) {
-    let tenant = principal.tenant_id.as_uuid();
-    let Ok(mut tx) = tenant_tx(state, principal).await else {
-        return;
-    };
-    let updated = sqlx::query(
-        "UPDATE chat_prism_occurrences SET repair_status = 'failed' \
-         WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
-           AND repair_status = 'repairing' AND repair_claimed_at = $5",
-    )
-    .bind(tenant)
-    .bind(check.chat_id)
-    .bind(&check.message_id)
-    .bind(check.ordinal)
-    .bind(claimed_at)
-    .execute(tx.conn())
-    .await;
-    if !updated.is_ok_and(|result| result.rows_affected() == 1) {
-        let _ = tx.rollback().await;
-        return;
-    }
-    let _ = sqlx::query(
-        "UPDATE prism_versions SET repair_status = 'failed' \
-         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
-           AND validation_status = 'invalid' \
-           AND COALESCE(repair_status, '') <> 'repaired'",
-    )
-    .bind(tenant)
-    .bind(check.prism_id)
-    .bind(check.version)
-    .execute(tx.conn())
-    .await;
-    let _ = tx.commit().await;
-}
-
-/// Test hook for exercising stale-claim `finish_failed` races deterministically.
-#[doc(hidden)]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "test hook mirroring PendingPrismCheck fields"
-)]
-pub async fn finish_failed_for_test(
-    state: &AppState,
-    principal: &Principal,
-    chat_id: Uuid,
-    message_id: String,
-    ordinal: i32,
-    prism_id: Uuid,
-    version: i32,
-    claimed_at: DateTime<Utc>,
-) {
-    let check = PendingPrismCheck {
-        chat_id,
-        message_id,
-        ordinal,
-        prism_id,
-        version,
-    };
-    finish_failed(state, principal, &check, claimed_at).await;
 }
 
 /// Test hook for exercising `store_repaired` concurrency races against grant revocation,
@@ -685,6 +628,27 @@ async fn store_repaired_inner(
         let _ = tx.rollback().await;
         return false;
     }
+    let admitted_grants = if kind == PrismKind::Motion {
+        match super::motion_admission::admit_existing_motion_prism(
+            tx.conn(),
+            tenant,
+            principal.user_id.as_uuid(),
+            check.prism_id,
+            Some(head_version),
+            candidate,
+            Some((check.prism_id, head_version)),
+        )
+        .await
+        {
+            Ok(admitted) => admitted.file_grants,
+            Err(_) => {
+                let _ = tx.rollback().await;
+                return false;
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let Some(new_version) = head_version.checked_add(1) else {
         let _ = tx.rollback().await;
         return false;
@@ -739,6 +703,20 @@ async fn store_repaired_inner(
     .execute(tx.conn())
     .await;
     if inserted.is_err() {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    if kind == PrismKind::Motion
+        && agents_worker::motion::store_version_file_grants(
+            tx.conn(),
+            tenant,
+            check.prism_id,
+            new_version,
+            &admitted_grants,
+        )
+        .await
+        .is_err()
+    {
         let _ = tx.rollback().await;
         return false;
     }

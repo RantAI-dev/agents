@@ -36,6 +36,8 @@ pub struct MotionScorecardRowDto {
     pub unit: String,
     pub count: i64,
     pub errors: i64,
+    pub over_budget_count: i64,
+    pub slow_frame_count: i64,
     pub p50: Option<u64>,
     pub p95: Option<u64>,
 }
@@ -99,8 +101,19 @@ async fn motion_scorecard(
             return Err(invalid());
         }
         let mut tx = tenant_tx(&state, &principal).await?;
-        let rows: Vec<(NaiveDate, String, String, Vec<i64>, i64)> = sqlx::query_as(
-            "SELECT day, metric, dimension, bucket_counts, error_count \
+        #[derive(sqlx::FromRow)]
+        struct HistogramRow {
+            day: NaiveDate,
+            metric: String,
+            dimension: String,
+            bucket_counts: Vec<i64>,
+            error_count: i64,
+            over_budget_count: i64,
+            slow_frame_count: i64,
+        }
+        let rows: Vec<HistogramRow> = sqlx::query_as(
+            "SELECT day, metric, dimension, bucket_counts, error_count, \
+                    over_budget_count, slow_frame_count \
              FROM read_motion_pilot_histograms($1, $2)",
         )
         .bind(from)
@@ -109,42 +122,56 @@ async fn motion_scorecard(
         .await
         .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
-        let mut grouped: BTreeMap<(PilotMetric, PilotDimension), (Vec<i64>, i64)> = BTreeMap::new();
-        for (_, metric, dimension, bucket_counts, error_count) in rows {
+        type Grouped = (Vec<i64>, i64, i64, i64);
+        let mut grouped: BTreeMap<(PilotMetric, PilotDimension), Grouped> = BTreeMap::new();
+        for row in rows {
+            let _ = row.day;
             let (Some(metric), Some(dimension)) = (
-                PilotMetric::parse(&metric),
-                PilotDimension::parse(&dimension),
+                PilotMetric::parse(&row.metric),
+                PilotDimension::parse(&row.dimension),
             ) else {
                 continue;
             };
             let entry = grouped
                 .entry((metric, dimension))
-                .or_insert_with(|| (vec![0; bucket_counts.len()], 0));
-            if entry.0.len() < bucket_counts.len() {
-                entry.0.resize(bucket_counts.len(), 0);
+                .or_insert_with(|| (vec![0; row.bucket_counts.len()], 0, 0, 0));
+            if entry.0.len() < row.bucket_counts.len() {
+                entry.0.resize(row.bucket_counts.len(), 0);
             }
-            for (index, count) in bucket_counts.into_iter().enumerate() {
+            for (index, count) in row.bucket_counts.into_iter().enumerate() {
                 if let Some(slot) = entry.0.get_mut(index) {
                     *slot = slot.saturating_add(count);
                 }
             }
-            entry.1 = entry.1.saturating_add(error_count);
+            entry.1 = entry.1.saturating_add(row.error_count);
+            entry.2 = entry.2.saturating_add(row.over_budget_count);
+            entry.3 = entry.3.saturating_add(row.slow_frame_count);
         }
         let data = grouped
             .into_iter()
-            .map(|((metric, dimension), (bucket_counts, errors))| {
-                let row =
-                    PilotScorecardRow::from_aggregate(metric, dimension, &bucket_counts, errors);
-                MotionScorecardRowDto {
-                    metric: metric.as_str().to_owned(),
-                    device: dimension.as_str().to_owned(),
-                    unit: metric.unit().to_owned(),
-                    count: row.count,
-                    errors: row.errors,
-                    p50: row.p50,
-                    p95: row.p95,
-                }
-            })
+            .map(
+                |((metric, dimension), (bucket_counts, errors, over_budget, slow_frames))| {
+                    let row = PilotScorecardRow::from_aggregate_with_counts(
+                        metric,
+                        dimension,
+                        &bucket_counts,
+                        errors,
+                        over_budget,
+                        slow_frames,
+                    );
+                    MotionScorecardRowDto {
+                        metric: metric.as_str().to_owned(),
+                        device: dimension.as_str().to_owned(),
+                        unit: metric.unit().to_owned(),
+                        count: row.count,
+                        errors: row.errors,
+                        over_budget_count: row.over_budget_count,
+                        slow_frame_count: row.slow_frame_count,
+                        p50: row.p50,
+                        p95: row.p95,
+                    }
+                },
+            )
             .collect();
         Ok(Json(MotionScorecardDto {
             from: from.format("%Y-%m-%d").to_string(),

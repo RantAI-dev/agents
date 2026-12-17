@@ -487,6 +487,11 @@ async fn motion_proposal_rejects_out_of_scope_unknown_and_unapproved_operations(
     );
 
     // Approved asset replacement: explicit approval required and the file must be authorized.
+    fx.seed_attachment(
+        Uuid::parse_str("00000000-0000-4000-8000-000000000001")?,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await?;
     let asset_prism = fx.create_motion_prism(&scene_with_asset()).await?;
     let asset_root = fx
         .add_root(asset_prism, &photo_anchor(), "Swap the pack shot.")
@@ -1427,5 +1432,93 @@ async fn motion_proposal_fails_after_one_repair_with_clear_outcomes() -> Result<
         !failed.to_string().contains("\"addressed\""),
         "failed DTO must not surface addressed: {failed}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_asset_replacement_requires_actor_file_rights_and_matches_metadata()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let base_attachment = Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
+    fx.seed_attachment(
+        base_attachment,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await?;
+    let prism_id = fx.create_motion_prism(&scene_with_asset()).await?;
+
+    // Another user's same-tenant upload cannot be selected by its opaque ID.
+    let other_attachment = Uuid::now_v7();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query(
+            "INSERT INTO chat_attachments \
+               (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
+                object_key, extracted_text, page_count, visual_page_keys, is_incognito) \
+             VALUES ($1, $2, $3, 'other.png', 'image/png', 'image', 20480, $4, \
+                     'seed/other.png', '', 1, '[]', false)",
+        )
+        .bind(other_attachment)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(fx.other.as_uuid())
+        .bind("d".repeat(64))
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let replacing = |file_id: Uuid, hash: &str| {
+        json!({
+            "expectedBaseVersion": 1,
+            "approvedOperations": ["replaceApprovedAsset"],
+            "operations": [{
+                "op": "replaceApprovedAsset", "assetId": "pack", "fileId": file_id,
+                "hash": format!("sha256:{hash}"), "mime": "image/png", "bytes": 20480,
+                "width": 800, "height": 1200
+            }]
+        })
+    };
+    let (status, denied) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/versions"),
+            Some(&fx.tok_owner),
+            Some(replacing(other_attachment, &"d".repeat(64))),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{denied}");
+    assert_eq!(error_code(&denied), "invalid_request");
+    assert_eq!(fx.versions(prism_id).await?.len(), 1);
+
+    // A mismatched client hash cannot authorize a different content identity.
+    let (status, mismatched) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/versions"),
+            Some(&fx.tok_owner),
+            Some(replacing(base_attachment, &"e".repeat(64))),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{mismatched}");
+    assert_eq!(fx.versions(prism_id).await?.len(), 1);
+
+    // Positive owner control with matching metadata.
+    let owner_attachment = Uuid::now_v7();
+    fx.seed_attachment_meta(owner_attachment, &"f".repeat(64), "image/png", 20480)
+        .await?;
+    let (status, saved) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/versions"),
+            Some(&fx.tok_owner),
+            Some(replacing(owner_attachment, &"f".repeat(64))),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(fx.versions(prism_id).await?.len(), 2);
     Ok(())
 }

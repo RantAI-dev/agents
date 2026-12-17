@@ -96,7 +96,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
     assert_eq!(version.body_content, good);
 
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -104,6 +104,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
                 "kind": "motion", "title": "Studio Motion", "entryFile": "motion.json",
                 "bodyContent": bad, "files": []
             })),
+            &format!("motion-save-{}", Uuid::now_v7()),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
@@ -114,7 +115,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
     );
 
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -122,6 +123,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
                 "kind": "motion", "title": "Studio Motion", "entryFile": "motion.json",
                 "bodyContent": good, "files": []
             })),
+            &format!("motion-save-{}", Uuid::now_v7()),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -135,7 +137,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
             Method::POST,
             &format!("/v1/prisms/{}/versions", prism.id),
             &fx.tok_owner,
-            Some(json!({ "bodyContent": bad })),
+            Some(json!({ "expectedBaseVersion": 1, "bodyContent": bad })),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
@@ -150,7 +152,7 @@ async fn invalid_motion_scene_is_refused_and_a_valid_one_is_saved() -> TestResul
             Method::POST,
             &format!("/v1/prisms/{}/versions", prism.id),
             &fx.tok_owner,
-            Some(json!({ "bodyContent": good })),
+            Some(json!({ "expectedBaseVersion": 1, "bodyContent": good })),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -225,7 +227,7 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
     };
     // Owner positive control: schema 1 is always accepted.
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -233,13 +235,14 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
                 "kind": "motion", "title": "Motion One", "entryFile": "motion.json",
                 "bodyContent": scene_schema(1), "files": []
             })),
+            &format!("motion-schema-{}", Uuid::now_v7()),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
     let prism_id = id(&value)?;
 
     let (status, value) = fx
-        .call(
+        .call_with_key(
             Method::POST,
             "/v1/prisms",
             &fx.tok_owner,
@@ -247,6 +250,7 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
                 "kind": "motion", "title": "Motion Two", "entryFile": "motion.json",
                 "bodyContent": scene_schema(2), "files": []
             })),
+            &format!("motion-schema-{}", Uuid::now_v7()),
         )
         .await?;
     if mode == "default" {
@@ -267,7 +271,7 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
                 Method::POST,
                 &format!("/v1/prisms/{prism_id}/versions"),
                 &fx.tok_owner,
-                Some(json!({ "bodyContent": scene_schema(2) })),
+                Some(json!({ "expectedBaseVersion": 1, "bodyContent": scene_schema(2) })),
             )
             .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
@@ -282,7 +286,7 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
                 Method::POST,
                 &format!("/v1/prisms/{prism_id}/versions"),
                 &fx.tok_owner,
-                Some(json!({ "bodyContent": scene_schema(1) })),
+                Some(json!({ "expectedBaseVersion": 1, "bodyContent": scene_schema(1) })),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
@@ -301,10 +305,110 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
                 Method::POST,
                 &format!("/v1/prisms/{prism_id}/versions"),
                 &fx.tok_owner,
-                Some(json!({ "bodyContent": scene_schema(2) })),
+                Some(json!({ "expectedBaseVersion": 1, "bodyContent": scene_schema(2) })),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
     }
+    Ok(())
+}
+
+async fn motion_prism_count(fx: &Fx) -> Result<i64, Box<dyn Error>> {
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM prisms WHERE tenant_id = $1 AND kind = 'motion'")
+            .bind(fx.tenant_a.as_uuid())
+            .fetch_one(tx.conn())
+            .await?;
+    tx.commit().await?;
+    Ok(count)
+}
+
+/// Explicit chat save is a Motion writer: capability gates it and the schema ceiling is
+/// enforced before a version row is inserted.
+#[tokio::test]
+async fn motion_explicit_save_is_switch_gated_and_schema_checked_before_insert() -> TestResult {
+    if std::env::var("MOTION_SAVE_CHILD").is_err() {
+        let exe = std::env::current_exe()?;
+        for mode in ["off", "on"] {
+            let mut command = tokio::process::Command::new(&exe);
+            command
+                .args([
+                    "motion_explicit_save_is_switch_gated_and_schema_checked_before_insert",
+                    "--nocapture",
+                ])
+                .env("MOTION_SAVE_CHILD", mode)
+                .env_remove("MOTION_MAX_SCHEMA");
+            if mode == "off" {
+                command.env("MOTION_AUTHORING", "off");
+            } else {
+                command.env_remove("MOTION_AUTHORING");
+            }
+            let output = command.output().await?;
+            assert!(
+                output.status.success(),
+                "{mode} save child failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return Ok(());
+    }
+    let mode = std::env::var("MOTION_SAVE_CHILD")?;
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let good = motion_scene(30);
+    let chat = fx.chat(false).await?;
+    let message = fx
+        .message(
+            chat,
+            &tag("film", "motion", "Film", &good),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    if mode == "off" {
+        let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+        assert_eq!(
+            value.pointer("/error/code").and_then(Value::as_str),
+            Some("motion_disabled")
+        );
+        assert_eq!(motion_prism_count(&fx).await?, 0);
+        return Ok(());
+    }
+    let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(motion_prism_count(&fx).await?, 1);
+
+    let chat_schema2 = fx.chat(false).await?;
+    let schema2_message = fx
+        .message(
+            chat_schema2,
+            &tag("film", "motion", "Film", &scene_schema(2)),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    let (status, value) = fx
+        .save(&fx.tok_owner, chat_schema2, schema2_message, 0, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("motion_invalid")
+    );
+    assert_eq!(
+        value.pointer("/error/details/code").and_then(Value::as_str),
+        Some("schema_unsupported")
+    );
+    assert_eq!(
+        motion_prism_count(&fx).await?,
+        1,
+        "schema-2 draft must not become a stored version or new Prism"
+    );
     Ok(())
 }

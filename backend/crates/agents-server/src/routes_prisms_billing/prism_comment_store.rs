@@ -180,16 +180,143 @@ pub(crate) fn comment_dto(
     }
 }
 
-/// Hides workspace author ids and emails from external invitees; their own guest email stays.
-pub(crate) fn sanitize_for_invite(mut record: CommentRecord, invite_email: &str) -> CommentRecord {
-    let keep_email = record.author_user_id.is_none()
-        && record
-            .author_email
-            .as_deref()
-            .is_some_and(|email| email.eq_ignore_ascii_case(invite_email));
-    if !keep_email {
-        record.author_email = None;
+/// Safe display label for a workspace member shown to an external invitee.
+fn member_label(display_name: Option<&str>) -> String {
+    let name = display_name.unwrap_or_default().trim();
+    if name.is_empty() || name.contains('@') {
+        "Workspace member".to_owned()
+    } else {
+        name.chars().take(120).collect()
     }
-    record.author_user_id = None;
-    record
+}
+
+/// Dedicated invite projection: guest aliases instead of addresses, public-safe member labels,
+/// no internal author ids and no later-version identifiers. Applied to roots, replies and replay.
+pub(crate) struct InviteProjection {
+    member_labels: HashMap<Uuid, String>,
+    guest_aliases: HashMap<String, String>,
+    next_guest: usize,
+}
+
+impl InviteProjection {
+    pub(crate) async fn load(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        records: &[CommentRecord],
+        invite_email: &str,
+    ) -> Result<Self, ApiError> {
+        let mut user_ids: Vec<Uuid> = records
+            .iter()
+            .filter_map(|record| record.author_user_id)
+            .collect();
+        user_ids.sort_unstable();
+        user_ids.dedup();
+        let mut member_labels = HashMap::new();
+        if !user_ids.is_empty() {
+            let rows: Vec<(Uuid, String)> =
+                sqlx::query_as("SELECT id, display_name FROM users WHERE id = ANY($1)")
+                    .bind(&user_ids)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            for (id, display_name) in rows {
+                member_labels.insert(id, member_label(Some(&display_name)));
+            }
+        }
+        let mut guest_aliases = HashMap::new();
+        let mut next_guest = 0_usize;
+        for record in records {
+            if record.author_user_id.is_some() {
+                continue;
+            }
+            let key = record
+                .author_email
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .filter(|email| !email.is_empty())
+                .unwrap_or_else(|| {
+                    if !invite_email.is_empty() {
+                        invite_email.to_ascii_lowercase()
+                    } else {
+                        "guest".to_owned()
+                    }
+                });
+            guest_aliases.entry(key).or_insert_with(|| {
+                next_guest += 1;
+                format!("Guest {next_guest}")
+            });
+        }
+        let _ = tenant_id;
+        Ok(Self {
+            member_labels,
+            guest_aliases,
+            next_guest,
+        })
+    }
+
+    pub(crate) fn project(
+        &mut self,
+        mut record: CommentRecord,
+        invite_email: &str,
+    ) -> CommentRecord {
+        if let Some(user_id) = record.author_user_id {
+            record.author_label = self
+                .member_labels
+                .get(&user_id)
+                .cloned()
+                .unwrap_or_else(|| "Workspace member".to_owned());
+        } else {
+            let key = record
+                .author_email
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .filter(|email| !email.is_empty())
+                .unwrap_or_else(|| {
+                    if !invite_email.is_empty() {
+                        invite_email.to_ascii_lowercase()
+                    } else {
+                        "guest".to_owned()
+                    }
+                });
+            let alias = self.guest_aliases.get(&key).cloned().unwrap_or_else(|| {
+                self.next_guest += 1;
+                let alias = format!("Guest {}", self.next_guest);
+                self.guest_aliases.insert(key, alias.clone());
+                alias
+            });
+            record.author_label = alias;
+        }
+        record.author_user_id = None;
+        record.author_email = None;
+        record.resolved_in_version = None;
+        record
+    }
+}
+
+/// Projects one freshly created invite comment for the response returned to that guest.
+pub(crate) async fn project_invite_records(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    records: Vec<CommentRecord>,
+    invite_email: &str,
+) -> Result<Vec<CommentRecord>, ApiError> {
+    let mut projection = InviteProjection::load(conn, tenant_id, &records, invite_email).await?;
+    Ok(records
+        .into_iter()
+        .map(|record| projection.project(record, invite_email))
+        .collect())
+}
+
+/// Removes internal actor/version history from a placement shown through an invite.
+pub(crate) fn sanitize_invite_placement(
+    mut placement: PrismCommentPlacementDto,
+) -> PrismCommentPlacementDto {
+    let source = placement
+        .provenance
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("original")
+        .to_owned();
+    placement.provenance = serde_json::json!({ "source": source });
+    placement
 }

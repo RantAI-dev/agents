@@ -15,6 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::files::{MotionFileError, revalidate_proposal_files, revalidate_version_files};
 use super::render::{RenderFailure, render_prepare};
 
 type LockedProposal = (
@@ -72,10 +73,17 @@ pub(crate) fn poster_dimensions(width: i64, height: i64) -> Option<(u32, u32)> {
     }
 }
 
-struct StoredSource {
-    object_key: String,
-    mime: String,
-    byte_size: i64,
+#[derive(Debug, Clone, Copy)]
+enum ArtifactFiles {
+    Version { prism_id: Uuid, version: i32 },
+    Proposal { prism_id: Uuid, proposal_id: Uuid },
+}
+
+fn file_error_code(error: MotionFileError) -> &'static str {
+    match error {
+        MotionFileError::NotFound => "asset_unavailable",
+        MotionFileError::Internal => "internal",
+    }
 }
 
 async fn load_asset_sources(
@@ -83,63 +91,41 @@ async fn load_asset_sources(
     store: &ObjectStore,
     tenant: TenantId,
     scene: &agents_motion::schema::Scene,
+    files: ArtifactFiles,
 ) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
     if scene.assets.is_empty() {
         return Ok(Vec::new());
     }
     let tenant_uuid = tenant.as_uuid();
-    let mut stored = Vec::with_capacity(scene.assets.len());
-    {
+    let authorized = {
         let mut tx = pool
             .begin_tenant(tenant, None)
             .await
             .map_err(|_| "internal")?;
-        for asset in &scene.assets {
-            let file_id = Uuid::parse_str(asset.file_id.trim()).map_err(|_| "asset_unavailable")?;
-            let chat_row: Option<(String, String, i64)> = sqlx::query_as(
-                "SELECT object_key, mime_type, byte_size FROM chat_attachments \
-                 WHERE tenant_id = $1 AND id = $2",
-            )
-            .bind(tenant_uuid)
-            .bind(file_id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| "internal")?;
-            let row = if let Some((object_key, mime, byte_size)) = chat_row {
-                StoredSource {
-                    object_key,
-                    mime,
-                    byte_size,
-                }
-            } else {
-                let project_row: Option<(String, String, i64)> = sqlx::query_as(
-                    "SELECT object_key, content_type, size_bytes FROM project_files \
-                     WHERE tenant_id = $1 AND id = $2",
-                )
-                .bind(tenant_uuid)
-                .bind(file_id)
-                .fetch_optional(tx.conn())
-                .await
-                .map_err(|_| "internal")?;
-                let Some((object_key, mime, byte_size)) = project_row else {
-                    return Err("asset_unavailable");
-                };
-                StoredSource {
-                    object_key,
-                    mime,
-                    byte_size,
-                }
-            };
-            stored.push(row);
+        let authorized = match files {
+            ArtifactFiles::Version { prism_id, version } => {
+                revalidate_version_files(tx.conn(), tenant_uuid, prism_id, version, scene).await
+            }
+            ArtifactFiles::Proposal {
+                prism_id,
+                proposal_id,
+            } => {
+                revalidate_proposal_files(tx.conn(), tenant_uuid, prism_id, proposal_id, scene)
+                    .await
+            }
         }
+        .map_err(file_error_code)?;
         tx.commit().await.map_err(|_| "internal")?;
-    }
+        authorized
+    };
     let mut out = Vec::with_capacity(scene.assets.len());
-    for (asset, source) in scene.assets.iter().zip(stored) {
-        if source.mime != asset.mime {
+    for asset in &scene.assets {
+        let Some(source) = authorized.get(&asset.id) else {
             return Err("asset_unavailable");
-        }
-        if source.byte_size < 0 || u64::try_from(source.byte_size).ok() != Some(asset.bytes) {
+        };
+        if !source.mime.eq_ignore_ascii_case(&asset.mime)
+            || u64::try_from(source.byte_size).ok() != Some(asset.bytes)
+        {
             return Err("asset_unavailable");
         }
         let expected = normalize_declared_hash(&asset.hash).ok_or("asset_unavailable")?;
@@ -340,7 +326,15 @@ pub async fn render_motion_artifacts(
         .await;
         return Err("invalid_render_target");
     };
-    let sources = match load_asset_sources(pool, store, tenant, &scene).await {
+    let sources = match load_asset_sources(
+        pool,
+        store,
+        tenant,
+        &scene,
+        ArtifactFiles::Version { prism_id, version },
+    )
+    .await
+    {
         Ok(sources) => sources,
         Err(code) => {
             mark_failure(pool, tenant, prism_id, version, claim, code).await;
@@ -683,7 +677,18 @@ pub async fn render_motion_proposal_artifacts(
             return Err("motion_invalid");
         }
     };
-    let sources = match load_asset_sources(pool, store, tenant, &scene).await {
+    let sources = match load_asset_sources(
+        pool,
+        store,
+        tenant,
+        &scene,
+        ArtifactFiles::Proposal {
+            prism_id,
+            proposal_id,
+        },
+    )
+    .await
+    {
         Ok(sources) => sources,
         Err(code) => {
             mark_proposal_failure(pool, tenant, prism_id, proposal_id, claim, code).await;

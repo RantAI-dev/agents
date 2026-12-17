@@ -56,6 +56,7 @@ pub(crate) async fn save_turn_storyboard(
     validate_storyboard_content(
         tx.conn(),
         tenant,
+        principal.user_id.as_uuid(),
         &parsed.title,
         &parsed.shots,
         &parsed.audio,

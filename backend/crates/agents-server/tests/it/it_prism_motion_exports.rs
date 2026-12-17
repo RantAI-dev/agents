@@ -331,7 +331,7 @@ impl Fx {
                    (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, \
                     body_content, design_snapshot_json, entry_file, language, saved_by_person, \
                     validation_status, origin) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'motion.json', 'json', true, 'pending', 'person')",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'motion.json', 'json', true, 'ok', 'person')",
             )
             .bind(Uuid::now_v7())
             .bind(self.tenant.as_uuid())
@@ -1735,5 +1735,135 @@ async fn motion_export_list_is_visible_to_requesters_newest_first_and_paged()
         }
     }
     assert_eq!(paged, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_export_and_share_require_eligible_version_and_typed_json_413()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new("eligible").await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_prism(1).await?;
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE prism_versions SET validation_status = 'pending' \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let export_path = format!("/v1/prisms/{prism_id}/versions/1/exports");
+    let export_body = json!({"format": "mp4", "profile": "proof720"});
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &export_path,
+            Some(&fx.tok_owner),
+            Some(&export_body),
+            Some("eligible-export"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(error_code(&value), "conflict");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/public-links"),
+            Some(&fx.tok_owner),
+            Some(&json!({"version": 1})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(error_code(&value), "conflict");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/grants"),
+            Some(&fx.tok_owner),
+            Some(&json!({
+                "principalKind": "user",
+                "email": "eligible-guest@external.example",
+                "accessLevel": "view",
+                "version": 1
+            })),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(error_code(&value), "conflict");
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE prism_versions SET validation_status = 'ok' \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, created, _) = fx
+        .call(
+            Method::POST,
+            &export_path,
+            Some(&fx.tok_owner),
+            Some(&export_body),
+            Some("eligible-export"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+    let (status, invite, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/grants"),
+            Some(&fx.tok_owner),
+            Some(&json!({
+                "principalKind": "user",
+                "email": "eligible-guest@external.example",
+                "accessLevel": "view",
+                "version": 1
+            })),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{invite}");
+    let (status, link, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/public-links"),
+            Some(&fx.tok_owner),
+            Some(&json!({"version": 1})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{link}");
+    assert_eq!(error_code(&link), "conflict");
+    assert_eq!(
+        link.pointer("/error/message").and_then(Value::as_str),
+        Some("Public links aren't available for Motion yet. Invite people instead."),
+        "{link}"
+    );
+
+    let oversized = json!({
+        "format": "mp4", "profile": "proof720", "extra": "x".repeat(1_100_000)
+    });
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &export_path,
+            Some(&fx.tok_owner),
+            Some(&oversized),
+            Some("oversized-export"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
+    assert_eq!(error_code(&value), "payload_too_large");
     Ok(())
 }

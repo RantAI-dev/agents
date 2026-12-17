@@ -86,7 +86,7 @@ pub(crate) async fn load_asset_meta_actor(
     let rows: Vec<(Uuid, String, String, i64, String, String)> = sqlx::query_as(
         "SELECT id, filename, mime_type, byte_size, sha256, object_key FROM chat_attachments \
          WHERE tenant_id = $1 AND id = ANY($2) AND user_id = $3 \
-           AND (expires_at IS NULL OR expires_at > now())",
+           AND NOT is_incognito AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(tenant_id)
     .bind(&wanted)

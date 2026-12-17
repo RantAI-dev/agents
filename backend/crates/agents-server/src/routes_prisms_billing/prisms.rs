@@ -2,11 +2,10 @@
 
 use agents_db::rbac::{AccessLevel, AuthzRequest, OrgUnitStore, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, PrismId, format_iso_utc};
-use agents_prism::patching::apply_data_rid_patches;
 use agents_prism::{PrismKind, build_manifest};
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use utoipa_axum::router::OpenApiRouter;
@@ -15,10 +14,13 @@ use uuid::Uuid;
 
 use super::dto::{
     CreatePrismRequest, CreatePrismVersionRequest, PrismDetailDto, PrismDto, PrismListQuery,
-    PrismVersionDto, PrismsPage, UpdatePrismRequest,
+    PrismVersionDto, PrismsPage,
 };
+use super::idempotency;
+use super::prism_edit::{__path_delete_prism, __path_update_prism, delete_prism, update_prism};
+use super::prism_save_helpers::version_content;
 use super::prism_sync::resolve_design_snapshot;
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -91,9 +93,9 @@ fn prism_dto_from_row(row: PrismRow, viewer: Uuid) -> PrismDto {
 }
 
 /// SQL fragment joining the shown (current) version's check state onto a `prisms` alias `p`.
-const CURRENT_VERSION_COLUMNS: &str = "prism_current_version(p.tenant_id, p.id) AS current_version, \
+pub(super) const CURRENT_VERSION_COLUMNS: &str = "prism_current_version(p.tenant_id, p.id) AS current_version, \
      cv.validation_status, cv.validation_diagnostics, cv.validation_checked_at, cv.repair_status";
-const CURRENT_VERSION_JOIN: &str = "LEFT JOIN prism_versions cv \
+pub(super) const CURRENT_VERSION_JOIN: &str = "LEFT JOIN prism_versions cv \
      ON cv.tenant_id = p.tenant_id AND cv.prism_id = p.id \
      AND cv.version = prism_current_version(p.tenant_id, p.id)";
 
@@ -189,10 +191,11 @@ async fn list_prisms(
     path = "/v1/prisms",
     tag = "prisms",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Required when kind is motion; scopes replay by tenant, actor, action and resource.")),
     request_body = CreatePrismRequest,
     responses(
         (status = 200, description = "Prism and its immutable version 1", body = PrismDto),
-        (status = 400, description = "Invalid manifest or title"),
+        (status = 400, description = "Invalid manifest, title, or missing Idempotency-Key for a Motion Prism"),
         (status = 401, description = "Authentication required")
     )
 )]
@@ -201,9 +204,13 @@ async fn create_prism(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<CreatePrismRequest>,
+    payload: Result<Json<CreatePrismRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
+    let body = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
     let principal = match authenticate(&state, &method, &uri, &headers).await {
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
@@ -220,7 +227,20 @@ async fn create_prism(
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
     }
     let stored_body = body.body_content.clone().unwrap_or_default();
-    if let Err(err) = super::prism_save_helpers::validate_motion_body(body.kind, &stored_body) {
+    let motion_key = if body.kind == PrismKind::Motion {
+        match idempotency::optional_key(&headers) {
+            Ok(Some(key)) => Some(key),
+            Ok(None) => {
+                return ApiError::new(ErrorCode::IdempotencyKeyRequired).into_response(&req_id);
+            }
+            Err(err) => return err.into_response(&req_id),
+        }
+    } else {
+        None
+    };
+    if body.kind != PrismKind::Motion
+        && let Err(err) = super::prism_save_helpers::validate_motion_body(body.kind, &stored_body)
+    {
         return err.into_response(&req_id);
     }
     if body.kind == PrismKind::Code
@@ -266,6 +286,47 @@ async fn create_prism(
     {
         return err.into_response(&req_id);
     }
+    let tenant_uuid = principal.tenant_id.as_uuid();
+    let scope_key = match &motion_key {
+        Some(key) => {
+            let payload = match serde_json::to_value(&body) {
+                Ok(value) => value,
+                Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+            };
+            let scope = match idempotency::request_hash(&payload) {
+                Ok(request_sha256) => idempotency::Scope {
+                    actor: format!("user:{}", principal.user_id.as_uuid()),
+                    action: "prism.motion.create",
+                    resource: "prisms".to_owned(),
+                    key: key.clone(),
+                    request_sha256,
+                },
+                Err(err) => return err.into_response(&req_id),
+            };
+            match idempotency::begin(tx.conn(), tenant_uuid, &scope).await {
+                Ok(Some(replay)) => return idempotency::replay_response(replay),
+                Ok(None) => Some(scope),
+                Err(err) => return err.into_response(&req_id),
+            }
+        }
+        None => None,
+    };
+    let admitted_grants = if body.kind == PrismKind::Motion {
+        match super::motion_admission::admit_new_motion_prism(
+            tx.conn(),
+            tenant_uuid,
+            principal.user_id.as_uuid(),
+            &stored_body,
+            None,
+        )
+        .await
+        {
+            Ok(admitted) => admitted.file_grants,
+            Err(err) => return err.into_response(&req_id),
+        }
+    } else {
+        Vec::new()
+    };
     let (design_system_id, design_snapshot) =
         match resolve_design_snapshot(&mut tx, body.design_system_id).await {
             Ok(v) => v,
@@ -314,6 +375,19 @@ async fn create_prism(
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    if body.kind == PrismKind::Motion
+        && agents_worker::motion::store_version_file_grants(
+            tx.conn(),
+            tenant_uuid,
+            prism_uuid,
+            1,
+            &admitted_grants,
+        )
+        .await
+        .is_err()
+    {
+        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+    }
     if RbacStore::upsert_resource_grant(
         &mut tx,
         "prism",
@@ -327,6 +401,31 @@ async fn create_prism(
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    let motion_response = (body.kind == PrismKind::Motion).then(|| PrismDto {
+        id: prism_uuid,
+        kind: prism_kind_str(body.kind).to_owned(),
+        title: body.title.trim().to_owned(),
+        latest_version: 1,
+        published_version: Some(1),
+        created_at: format_iso_utc(created),
+        updated_at: Some(format_iso_utc(created)),
+        design_system_id,
+        owned_by_me: true,
+        current_version: Some(1),
+        validation_status: "ok".to_owned(),
+        validation_diagnostics: Vec::new(),
+        repair_status: None,
+    });
+    if let (Some(scope), Some(dto)) = (&scope_key, &motion_response) {
+        let body_value = match serde_json::to_value(dto) {
+            Ok(value) => value,
+            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+        };
+        if let Err(err) = idempotency::store(tx.conn(), tenant_uuid, scope, 200, &body_value).await
+        {
+            return err.into_response(&req_id);
+        }
+    }
     if tx.commit().await.is_err() {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
@@ -338,6 +437,12 @@ async fn create_prism(
             1,
         )
         .await;
+    }
+    if let Some(dto) = motion_response {
+        // Motion validation already ran in admission; keep the stored view consistent.
+        let _ = super::prism_validate::validate_and_store(&state, &principal, prism_uuid, 1, None)
+            .await;
+        return Json(dto).into_response();
     }
     // The save is committed; a Studio save always becomes current, diagnostics included.
     let view = super::prism_validate::validate_and_store(&state, &principal, prism_uuid, 1, None)
@@ -497,27 +602,6 @@ async fn get_prism(
     }
 }
 
-/// The body a new version stores, decided without trusting the caller: `patch` and
-/// `bodyContent` are alternatives, never both, and a patch always applies to the stored base.
-/// `stored` is the latest version's body read under the prism row lock (empty when no patch).
-fn version_content(
-    patch: Option<&[agents_prism::patching::RidPatchOp]>,
-    body_content: Option<&str>,
-    caller_base: Option<&str>,
-    stored: &str,
-) -> Result<String, ErrorCode> {
-    if patch.is_some() && body_content.is_some() {
-        return Err(ErrorCode::InvalidRequest);
-    }
-    let Some(patch) = patch else {
-        return Ok(body_content.unwrap_or_default().to_owned());
-    };
-    if caller_base.is_some_and(|base| base != stored) {
-        return Err(ErrorCode::Conflict);
-    }
-    apply_data_rid_patches(stored, patch).map_err(|err| ApiError::from(err).code)
-}
-
 #[utoipa::path(
     post,
     path = "/v1/prisms/{id}/versions",
@@ -537,9 +621,13 @@ async fn create_prism_version(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<CreatePrismVersionRequest>,
+    payload: Result<Json<CreatePrismVersionRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
+    let body = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
     let principal = match authenticate(&state, &method, &uri, &headers).await {
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
@@ -584,6 +672,14 @@ async fn create_prism_version(
     let Some(kind) = parse_prism_kind(&kind) else {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     };
+    if kind == PrismKind::Motion
+        && let Err(err) = super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Authoring,
+            principal.tenant_id,
+        )
+    {
+        return err.into_response(&req_id);
+    }
     if let Some(expected) = body.expected_base_version
         && expected != latest_version
     {
@@ -674,6 +770,7 @@ async fn create_prism_version(
         match super::motion_direct::resolve_direct_operations(
             tx.conn(),
             principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
             latest_version,
             &head_body,
             operations,
@@ -746,9 +843,27 @@ async fn create_prism_version(
         None => head_snapshot,
     };
     let body_content = body_content.unwrap_or_default();
-    if let Err(err) = super::prism_save_helpers::validate_motion_body(kind, &body_content) {
-        return err.into_response(&req_id);
-    }
+    let admitted_grants = if kind == PrismKind::Motion {
+        match super::motion_admission::admit_existing_motion_prism(
+            tx.conn(),
+            principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
+            id,
+            body.expected_base_version,
+            &body_content,
+            Some((id, latest_version)),
+        )
+        .await
+        {
+            Ok(admitted) => admitted.file_grants,
+            Err(err) => return err.into_response(&req_id),
+        }
+    } else {
+        if let Err(err) = super::prism_save_helpers::validate_motion_body(kind, &body_content) {
+            return err.into_response(&req_id);
+        }
+        Vec::new()
+    };
     let resolved_theme =
         agents_sandbox::ResolvedDesignPalette::from_snapshot(design_snapshot.as_ref()).to_var_map();
     let version_id = Uuid::now_v7();
@@ -789,6 +904,19 @@ async fn create_prism_version(
     .is_err()
     {
         return ApiError::new(ErrorCode::Conflict).into_response(&req_id);
+    }
+    if kind == PrismKind::Motion
+        && agents_worker::motion::store_version_file_grants(
+            tx.conn(),
+            principal.tenant_id.as_uuid(),
+            id,
+            version,
+            &admitted_grants,
+        )
+        .await
+        .is_err()
+    {
+        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
     if sqlx::query(
         "UPDATE prisms SET latest_version = $1, updated_at = now(), \
@@ -844,146 +972,6 @@ async fn create_prism_version(
     .into_response()
 }
 
-type UpdatedPrismRow = (
-    Uuid,
-    String,
-    String,
-    i32,
-    DateTime<Utc>,
-    Option<DateTime<Utc>>,
-    Option<Uuid>,
-    Uuid,
-);
-
-#[utoipa::path(
-    patch, path = "/v1/prisms/{id}", tag = "prisms",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path)),
-    request_body = UpdatePrismRequest,
-    responses((status = 200, body = PrismDto), (status = 400), (status = 401), (status = 404))
-)]
-async fn update_prism(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<UpdatePrismRequest>,
-) -> Response {
-    let result: Result<_, ApiError> = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let title = body.title.trim();
-        if title.is_empty() || title.chars().count() > 200 {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
-        }
-        let mut tx = tenant_tx(&state, &principal).await?;
-        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Prisms).await?;
-        let req = resource_request(
-            principal.user_id,
-            "prisms",
-            "prism",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-        let row: Option<UpdatedPrismRow> = sqlx::query_as(
-            "UPDATE prisms SET title = $3, updated_at = now() \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL \
-             RETURNING id, kind, title, latest_version, created_at, updated_at, design_system_id, owner_user_id",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .bind(title)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let Some((pid, kind, saved_title, latest_version, created_at, updated_at, ds_id, owner_uid)) =
-            row
-        else {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        };
-        type ViewRow = (
-            Option<i32>,
-            Option<String>,
-            Option<String>,
-            Option<DateTime<Utc>>,
-            Option<String>,
-        );
-        let view_row: Option<ViewRow> =
-            sqlx::query_as(&format!(
-                "SELECT {CURRENT_VERSION_COLUMNS} FROM prisms p {CURRENT_VERSION_JOIN} \
-                 WHERE p.tenant_id = $1 AND p.id = $2",
-            ))
-            .bind(principal.tenant_id.as_uuid())
-            .bind(pid)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let (current_version, v_status, v_diag, v_at, repair_status) =
-            view_row.unwrap_or((None, None, None, None, None));
-        Ok(Json(PrismDto {
-            id: pid,
-            kind,
-            title: saved_title,
-            latest_version,
-            published_version: current_version,
-            created_at: format_iso_utc(created_at),
-            updated_at: updated_at.map(format_iso_utc),
-            design_system_id: ds_id,
-            owned_by_me: owner_uid == principal.user_id.as_uuid(),
-            current_version,
-            validation_status: super::prism_validate::effective_status(
-                v_status.as_deref(),
-                v_at,
-                Utc::now(),
-            )
-            .to_owned(),
-            validation_diagnostics: super::prism_validate::parse_diagnostics(v_diag.as_deref()),
-            repair_status,
-        })
-        .into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
-}
-
-#[utoipa::path(
-    delete, path = "/v1/prisms/{id}", tag = "prisms",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path)),
-    responses((status = 204, description = "Prism soft-deleted"), (status = 404, description = "Prism not found"))
-)]
-async fn delete_prism(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    let result: Result<_, ApiError> = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let mut tx = tenant_tx(&state, &principal).await?;
-        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Prisms).await?;
-        let req = resource_request(principal.user_id, "prisms", "prism", id, "delete", AccessLevel::Admin);
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-        let updated = sqlx::query("UPDATE prisms SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL")
-            .bind(id)
-            .execute(tx.conn())
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if updated.rows_affected() == 0 {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-        tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        Ok(StatusCode::NO_CONTENT.into_response())
-    }.await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
-}
-
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_prisms))
@@ -992,6 +980,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(update_prism))
         .routes(routes!(create_prism_version))
         .routes(routes!(delete_prism))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            super::motion_body::MOTION_JSON_BODY_LIMIT,
+        ))
         .merge(super::prism_grants::router())
         .merge(super::prism_links::router())
         .merge(super::prism_runtime::router())
@@ -1000,7 +991,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::version_content;
+    use super::super::prism_save_helpers::version_content;
     use agents_kernel::ErrorCode;
     use agents_prism::patching::RidPatchOp;
 

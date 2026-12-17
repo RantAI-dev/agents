@@ -3,6 +3,7 @@
 // so tests drive it without a DOM.
 
 import { ApiRequestError, type MotionStoryboardDto, type RantaiApi } from "@rantai/api-client";
+import { newKey } from "../composer";
 import { pausedBy } from "../switches";
 import {
   type FieldProblems,
@@ -106,6 +107,8 @@ export function createStoryboardStore(depsOf: () => StoryboardDeps): StoryboardS
   let attached = 0;
   let stopPoll: (() => void) | null = null;
   let misses = 0;
+  /** One key per draft request, reused only to retry that same request after a lost reply. */
+  let draftSlot: { body: string; key: string } | null = null;
 
   const set = (patch: Partial<StoryboardView>) => {
     const next = { ...view, ...patch };
@@ -228,9 +231,17 @@ export function createStoryboardStore(depsOf: () => StoryboardDeps): StoryboardS
     const board = view.board;
     if (!board || (board.state !== "draft" && board.state !== "failed")) return;
     const d = depsOf();
+    const signature = JSON.stringify({ expectedRevision: board.revision });
+    if (draftSlot?.body !== signature) draftSlot = { body: signature, key: newKey() };
     set({ busy: "drafting", problem: null });
     try {
-      const building = await d.api.draftMotionStoryboard(d.chatId, board.id, board.revision);
+      const building = await d.api.draftMotionStoryboard(
+        d.chatId,
+        board.id,
+        board.revision,
+        draftSlot.key,
+      );
+      draftSlot = null;
       misses = 0;
       set({ busy: null });
       d.announce("Building the draft.");

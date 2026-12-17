@@ -324,7 +324,7 @@ impl Fx {
                     "bodyContent": scene.to_string(),
                     "files": [],
                 })),
-                None,
+                Some(&format!("review-create-{}", Uuid::now_v7())),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
@@ -337,7 +337,10 @@ impl Fx {
                 Method::POST,
                 &format!("/v1/prisms/{prism_id}/versions"),
                 Some(&self.tok_owner),
-                Some(json!({ "bodyContent": scene.to_string() })),
+                Some(json!({
+                    "expectedBaseVersion": 1,
+                    "bodyContent": scene.to_string()
+                })),
                 None,
             )
             .await?;
@@ -773,7 +776,7 @@ async fn motion_anchor_validation_has_a_positive_control_for_every_negative_case
     let prism_id = fx.create_motion_prism(&scene_v1()).await?;
     assert_validation_matrix(&fx, prism_id).await?;
 
-    // Non-motion comments keep working without an Idempotency-Key.
+    // The general comment form is refused on a Motion Prism (chosen remediation contract).
     let (status, value) = fx
         .call(
             Method::POST,
@@ -783,18 +786,9 @@ async fn motion_anchor_validation_has_a_positive_control_for_every_negative_case
             None,
         )
         .await?;
-    assert_eq!(status, StatusCode::CREATED, "{value}");
-    let general = id(&value)?;
-    let (status, reply) = fx
-        .call(
-            Method::POST,
-            &format!("/v1/prisms/{prism_id}/comments"),
-            Some(&fx.tok_owner),
-            Some(json!({"body": "general reply", "parentId": general})),
-            None,
-        )
-        .await?;
-    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert_eq!(error_code(&value), "invalid_request");
+    let _ = (id, StatusCode::OK);
 
     // Motion anchors require a Motion Prism; HTML keeps its own comments.
     let html = "<h1>Not a film</h1>";
@@ -1463,8 +1457,9 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
     assert_eq!(status, StatusCode::CREATED, "{guest_root_value}");
     let guest_root: PrismCommentDto = serde_json::from_value(guest_root_value)?;
     assert_eq!(guest_root.version, 1);
-    assert_eq!(guest_root.author_label, guest_email);
-    assert_eq!(guest_root.author_email.as_deref(), Some(guest_email));
+    assert!(!guest_root.author_label.contains('@'));
+    assert_eq!(guest_root.author_label, "Guest 1");
+    assert_eq!(guest_root.author_email, None);
     assert!(guest_root.author_user_id.is_none());
     assert_eq!(guest_root.placements.len(), 1);
     assert_eq!(guest_root.placements.first().map(|p| p.version), Some(1));
@@ -1537,7 +1532,8 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
     assert_eq!(reply.anchor, root.anchor);
     assert_eq!(reply.revision, root.revision + 1);
     assert!(reply.author_user_id.is_none());
-    assert_eq!(reply.author_email.as_deref(), Some(guest_email));
+    assert_eq!(reply.author_email, None);
+    assert!(!reply.author_label.contains('@'));
 
     // Ten concurrent invite replies also serialize on the root revision and lose no reply.
     let guest_barrier = std::sync::Arc::new(Barrier::new(10));

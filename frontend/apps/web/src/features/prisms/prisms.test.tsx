@@ -164,6 +164,20 @@ describe("prism gallery", () => {
     ]);
   });
 
+  test("Motion creation sends a client key; other kinds stay unkeyed", async () => {
+    const { api, seen } = mockApi((req) => json({ ...prism(), ...(req.body as object) }, 201));
+    await createPrismFrom(api, { title: "Launch film", kind: "motion" });
+    await createPrismFrom(api, {
+      title: "Launch film",
+      kind: "motion",
+      idempotencyKey: "motion-retry-key",
+    });
+    await createPrismFrom(api, { title: "Launch page", kind: "html" });
+    expect(seen[0]?.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(seen[1]?.headers.get("Idempotency-Key")).toBe("motion-retry-key");
+    expect(seen[2]?.headers.get("Idempotency-Key")).toBeNull();
+  });
+
   test("manifest digests the UTF-8 bytes, including non-ASCII", async () => {
     const [entry] = await manifestFor("markdown", "# Harga — Rp");
     expect(entry?.sha256Hex).toBe(sha("# Harga — Rp"));

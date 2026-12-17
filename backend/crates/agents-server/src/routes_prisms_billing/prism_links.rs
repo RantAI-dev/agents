@@ -74,8 +74,9 @@ async fn create_public_link(
             Ok(value) => value,
             Err(err) => return err.into_response(&req_id),
         };
-        let prism_kind: Option<String> = match sqlx::query_scalar(
-            "SELECT kind FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        let prism_exists: Option<(Uuid, String)> = match sqlx::query_as(
+            "SELECT id, kind FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
@@ -85,7 +86,7 @@ async fn create_public_link(
             Ok(value) => value,
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
-        let Some(prism_kind) = prism_kind else {
+        let Some((_, prism_kind)) = prism_exists else {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
         };
         // M6: Public internet publishing requires Admin level on the prism + audit trail.

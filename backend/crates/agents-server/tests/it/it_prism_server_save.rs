@@ -165,6 +165,14 @@ impl Fx {
         }))
     }
 
+    async fn send(&self, req: Request<Body>) -> Result<(StatusCode, Value), Box<dyn Error>> {
+        let res = self.app.clone().oneshot(req).await?;
+        let status = res.status();
+        let text = text_of(res).await?;
+        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Ok((status, value))
+    }
+
     async fn call(
         &self,
         method: Method,
@@ -172,15 +180,23 @@ impl Fx {
         token: &str,
         body: Option<Value>,
     ) -> Result<(StatusCode, Value), Box<dyn Error>> {
-        let res = self
-            .app
-            .clone()
-            .oneshot(request(method, uri, Some(token), body)?)
-            .await?;
-        let status = res.status();
-        let text = text_of(res).await?;
-        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        Ok((status, value))
+        self.send(request(method, uri, Some(token), body)?).await
+    }
+
+    async fn call_with_key(
+        &self,
+        method: Method,
+        uri: &str,
+        token: &str,
+        body: Option<Value>,
+        idempotency_key: &str,
+    ) -> Result<(StatusCode, Value), Box<dyn Error>> {
+        let mut req = request(method, uri, Some(token), body)?;
+        req.headers_mut().insert(
+            header::HeaderName::from_static("idempotency-key"),
+            header::HeaderValue::from_str(idempotency_key)?,
+        );
+        self.send(req).await
     }
 
     async fn chat(&self, incognito: bool) -> Result<Uuid, Box<dyn Error>> {

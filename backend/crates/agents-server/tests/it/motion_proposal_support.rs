@@ -526,7 +526,7 @@ impl Fx {
                     "bodyContent": scene.to_string(),
                     "files": [],
                 })),
-                None,
+                Some(&format!("proposals-create-{}", Uuid::now_v7())),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
@@ -863,6 +863,17 @@ impl Fx {
 
     #[allow(dead_code, reason = "shared test helper for proposal tests")]
     pub(crate) async fn seed_attachment(&self, id: Uuid, sha256: &str) -> TestResult<()> {
+        self.seed_attachment_meta(id, sha256, "image/png", 20480)
+            .await
+    }
+
+    pub(crate) async fn seed_attachment_meta(
+        &self,
+        id: Uuid,
+        sha256: &str,
+        mime: &str,
+        byte_size: i64,
+    ) -> TestResult<()> {
         let mut tx = self
             .pool
             .begin_tenant(self.tenant_a, Some(self.owner))
@@ -871,13 +882,21 @@ impl Fx {
             "INSERT INTO chat_attachments \
                (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
                 object_key, extracted_text, page_count, visual_page_keys, is_incognito) \
-             VALUES ($1, $2, $3, 'source.png', 'image/png', 'image', 20480, $4, $5, '', 1, '[]', false)",
+             VALUES ($1, $2, $3, 'source.png', $6, 'image', $7, $4, $5, '', 1, '[]', false) \
+             ON CONFLICT (tenant_id, id) DO UPDATE SET sha256 = EXCLUDED.sha256, \
+               byte_size = EXCLUDED.byte_size, mime_type = EXCLUDED.mime_type, \
+               kind = EXCLUDED.kind, user_id = EXCLUDED.user_id, is_incognito = false",
         )
         .bind(id)
         .bind(self.tenant_a.as_uuid())
         .bind(self.owner.as_uuid())
         .bind(sha256)
-        .bind(format!("tenants/{}/files/{id}/source.png", self.tenant_a.as_uuid()))
+        .bind(format!(
+            "tenants/{}/files/{id}/source.png",
+            self.tenant_a.as_uuid()
+        ))
+        .bind(mime)
+        .bind(byte_size)
         .execute(tx.conn())
         .await?;
         tx.commit().await?;
@@ -917,7 +936,12 @@ impl Fx {
             "INSERT INTO chat_attachments \
                (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
                 object_key, extracted_text, page_count, visual_page_keys, is_incognito) \
-             VALUES ($1, $2, $3, $4, $5, '{kind}', $6, $7, $8, '', 1, '[]', false)"
+             VALUES ($1, $2, $3, $4, $5, '{kind}', $6, $7, $8, '', 1, '[]', false) \
+             ON CONFLICT (tenant_id, id) DO UPDATE SET filename = EXCLUDED.filename, \
+               mime_type = EXCLUDED.mime_type, kind = EXCLUDED.kind, \
+               byte_size = EXCLUDED.byte_size, sha256 = EXCLUDED.sha256, \
+               object_key = EXCLUDED.object_key, user_id = EXCLUDED.user_id, \
+               is_incognito = false, expires_at = NULL"
         );
         sqlx::query(&sql)
             .bind(id)

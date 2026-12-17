@@ -221,7 +221,15 @@ async fn resolve_email_invite_version(
     prism_id: Uuid,
     requested: Option<i32>,
 ) -> Result<i32, ApiError> {
-    if let Some(version) = requested {
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT kind FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(prism_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let version = if let Some(version) = requested {
         let exists = version >= 1 && prism_version_exists(tx, tenant_id, prism_id, version).await?;
         if !exists {
             return Err(invalid_field(
@@ -230,14 +238,20 @@ async fn resolve_email_invite_version(
                 "This Prism has no such version.",
             ));
         }
-        return Ok(version);
+        version
+    } else {
+        prism_current_version(tx, tenant_id, prism_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::Conflict)
+                    .message("This Prism has no published version to invite to yet.")
+            })?
+    };
+    if kind.as_deref() == Some("motion") {
+        super::motion_admission::require_eligible_version(tx.conn(), tenant_id, prism_id, version)
+            .await?;
     }
-    prism_current_version(tx, tenant_id, prism_id)
-        .await?
-        .ok_or_else(|| {
-            ApiError::new(ErrorCode::Conflict)
-                .message("This Prism has no published version to invite to yet.")
-        })
+    Ok(version)
 }
 
 async fn resolve_principal_info(

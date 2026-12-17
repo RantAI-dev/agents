@@ -471,8 +471,13 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { query: { ...pageQuery(cursor), ...(q?.trim() ? { q: q.trim() } : {}) } },
         }),
       ),
-    createPrism: (body: PrismTypes.CreatePrismRequest) =>
-      unwrap(client.POST("/v1/prisms", { body })),
+    createPrism: (body: PrismTypes.CreatePrismRequest, idempotencyKey?: string) =>
+      unwrap(
+        client.POST("/v1/prisms", {
+          body,
+          ...(idempotencyKey ? { params: { header: { "Idempotency-Key": idempotencyKey } } } : {}),
+        }),
+      ),
     getPrism: (id: string) => unwrap(client.GET("/v1/prisms/{id}", { params: { path: { id } } })),
     updatePrism: (id: string, body: PrismTypes.UpdatePrismRequest) =>
       unwrap(client.PATCH("/v1/prisms/{id}", { params: { path: { id } }, body })),

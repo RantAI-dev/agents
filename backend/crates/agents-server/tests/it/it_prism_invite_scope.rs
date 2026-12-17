@@ -391,12 +391,10 @@ async fn prism_invite_scope_pins_version_and_hides_workspace_authors() -> Result
     );
     assert_eq!(
         reply.get("authorLabel").and_then(Value::as_str),
-        Some(guest_email)
+        Some("Guest 1")
     );
-    assert_eq!(
-        reply.get("authorEmail").and_then(Value::as_str),
-        Some(guest_email)
-    );
+    assert!(reply.get("authorEmail").is_none(), "{reply}");
+    assert!(!reply.to_string().contains(guest_email), "{reply}");
     assert!(reply.get("authorUserId").is_none(), "{reply}");
 
     let (status, list) = fx
@@ -419,12 +417,10 @@ async fn prism_invite_scope_pins_version_and_hides_workspace_authors() -> Result
         .ok_or("guest's own reply missing from list")?;
     assert_eq!(
         own.get("authorLabel").and_then(Value::as_str),
-        Some(guest_email)
+        Some("Guest 1")
     );
-    assert_eq!(
-        own.get("authorEmail").and_then(Value::as_str),
-        Some(guest_email)
-    );
+    assert!(own.get("authorEmail").is_none(), "{own}");
+    assert!(!list.to_string().contains(guest_email), "{list}");
     let raw_list = list.to_string();
     assert!(!raw_list.contains(&fx.owner_email), "{raw_list}");
     assert!(

@@ -188,6 +188,22 @@ impl Fx {
         )
         .await?
         .access_token;
+        {
+            let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
+            sqlx::query(
+                "INSERT INTO chat_attachments \
+                   (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
+                    object_key, extracted_text, page_count, visual_page_keys, is_incognito) \
+                 VALUES ('00000000-0000-4000-8000-000000000001', $1, $2, 'pack.png', \
+                         'image/png', 'image', 20480, $3, 'seed/pack.png', '', 1, '[]', false)",
+            )
+            .bind(tenant.as_uuid())
+            .bind(owner.as_uuid())
+            .bind("a".repeat(64))
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+        }
         let storage_root =
             std::env::temp_dir().join(format!("motion-access-store-{}", Uuid::now_v7()));
         let storage = agents_server::storage::ObjectStore::local(&storage_root);
@@ -286,7 +302,7 @@ impl Fx {
                     "kind": kind, "title": title, "entryFile": entry_file,
                     "bodyContent": body, "files": []
                 })),
-                None,
+                Some(&format!("access-create-{}", Uuid::now_v7())),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");
@@ -309,7 +325,10 @@ impl Fx {
                 Method::POST,
                 &format!("/v1/prisms/{prism_id}/versions"),
                 Some(&self.tok_owner),
-                Some(json!({ "bodyContent": scene(background).to_string() })),
+                Some(json!({
+                    "expectedBaseVersion": 1,
+                    "bodyContent": scene(background).to_string()
+                })),
                 None,
             )
             .await?;
@@ -708,11 +727,13 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
         )
         .await?;
     assert_eq!(status, StatusCode::CREATED, "{value}");
+    assert!(!value.to_string().contains(&guest_v1));
     let guest_root: PrismCommentDto = serde_json::from_value(value)?;
     assert_eq!(guest_root.version, 1);
     assert_eq!(guest_root.author_user_id, None);
-    assert_eq!(guest_root.author_label, guest_v1);
-    assert_eq!(guest_root.author_email.as_deref(), Some(guest_v1.as_str()));
+    assert!(!guest_root.author_label.contains('@'));
+    assert_eq!(guest_root.author_label, "Guest 1");
+    assert_eq!(guest_root.author_email, None);
     assert_eq!(guest_root.placements.len(), 1);
     let (status, replay) = fx
         .call(
@@ -1001,4 +1022,414 @@ impl PlacementCheck for PrismCommentDto {
             .iter()
             .any(|placement| placement.version == 2)
     }
+}
+
+#[tokio::test]
+async fn motion_invite_projection_aliases_guests_masks_members_and_hides_later_versions()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_prism().await?;
+    fx.add_version(prism_id, "#ffe0a0").await?;
+    fx.grant(
+        prism_id,
+        json!({"principalKind": "user", "principalId": fx.viewer.as_uuid(), "accessLevel": "view"}),
+    )
+    .await?;
+    // Empty member display names must not fall back to an email address.
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query("UPDATE users SET display_name = '' WHERE id = $1")
+            .bind(fx.viewer.as_uuid())
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+    let guest_v1 = format!("guest-one-{}@external.example", Uuid::now_v7().simple());
+    let guest_v2 = format!("guest-two-{}@external.example", Uuid::now_v7().simple());
+    let token_v1 = fx.invite(prism_id, &guest_v1, 1).await?;
+    let token_v2 = fx.invite(prism_id, &guest_v2, 1).await?;
+    let invite_v1 = format!("/s/invite/{token_v1}/comments");
+    let invite_v2 = format!("/s/invite/{token_v2}/comments");
+
+    let owner_root = fx.post_owner_root(prism_id, "owner root", 1).await?;
+    let (status, member_value) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/comments"),
+            Some(&fx.tok_viewer),
+            Some(comment_body(&photo_anchor(), "member note", 1)),
+            Some(&format!("member-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{member_value}");
+    let (status, guest_root_value) = fx
+        .call(
+            Method::POST,
+            &invite_v1,
+            None,
+            Some(comment_body(&photo_anchor(), "guest one note", 1)),
+            Some(&format!("g1-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{guest_root_value}");
+    let guest_root: PrismCommentDto = serde_json::from_value(guest_root_value)?;
+    let (status, guest_reply_value) = fx
+        .call(
+            Method::POST,
+            &invite_v2,
+            None,
+            Some(json!({"body": "guest two reply", "parentId": guest_root.id})),
+            Some(&format!("g2-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{guest_reply_value}");
+
+    // A resolution accepted on v2 must not leak the later version to a v1 invite.
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE prism_comments SET status = 'resolved', resolved_in_version = 2 \
+             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(guest_root.id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
+    let (status, guest_list_value) = fx.call(Method::GET, &invite_v1, None, None, None).await?;
+    assert_eq!(status, StatusCode::OK, "{guest_list_value}");
+    let text = guest_list_value.to_string();
+    for forbidden in [
+        guest_v1.as_str(),
+        guest_v2.as_str(),
+        fx.owner_email.as_str(),
+        "resolvedInVersion",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "invite leaked {forbidden}: {text}"
+        );
+    }
+    let guest_list: PrismCommentsResponse = serde_json::from_value(guest_list_value)?;
+    let owner_row = guest_list
+        .data
+        .iter()
+        .find(|comment| comment.id == owner_root.id)
+        .ok_or("owner root missing")?;
+    assert_eq!(owner_row.author_label, "Owner A");
+    assert_eq!(owner_row.author_email, None);
+    assert_eq!(owner_row.author_user_id, None);
+    let member_row = guest_list
+        .data
+        .iter()
+        .find(|comment| comment.body == "member note")
+        .ok_or("member row missing")?;
+    assert_eq!(member_row.author_label, "Workspace member");
+    assert_eq!(member_row.author_email, None);
+    let guest_root_row = guest_list
+        .data
+        .iter()
+        .find(|comment| comment.id == guest_root.id)
+        .ok_or("guest root missing")?;
+    let guest_reply_row = guest_list
+        .data
+        .iter()
+        .find(|comment| comment.body == "guest two reply")
+        .ok_or("guest reply missing")?;
+    assert!(guest_root_row.author_label.starts_with("Guest "));
+    assert!(guest_reply_row.author_label.starts_with("Guest "));
+    assert_ne!(guest_root_row.author_label, guest_reply_row.author_label);
+    assert_eq!(guest_root_row.resolved_in_version, None);
+    assert!(guest_list.data.iter().all(|comment| comment.version == 1));
+    assert!(
+        guest_list
+            .data
+            .iter()
+            .all(|comment| comment.placements.iter().all(|p| p.version == 1))
+    );
+
+    // Owner positive control still sees the real resolution and member identity.
+    let (status, owner_list_value) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_id}/comments"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{owner_list_value}");
+    let owner_list: PrismCommentsResponse = serde_json::from_value(owner_list_value)?;
+    let owner_member = owner_list
+        .data
+        .iter()
+        .find(|comment| comment.body == "member note")
+        .ok_or("owner member row missing")?;
+    assert_eq!(owner_member.author_user_id, Some(fx.viewer.as_uuid()));
+    assert_eq!(
+        owner_member.author_email.as_deref(),
+        Some(
+            format!(
+                "viewer-{}@motion-access.local",
+                fx.viewer.as_uuid().simple()
+            )
+            .as_str()
+        )
+    );
+    let owner_guest_root = owner_list
+        .data
+        .iter()
+        .find(|comment| comment.id == guest_root.id)
+        .ok_or("owner guest root missing")?;
+    assert_eq!(owner_guest_root.resolved_in_version, Some(2));
+
+    // Mutating the Prism title must not change the invite's version-safe title.
+    let (status, updated) = fx
+        .call(
+            Method::PATCH,
+            &format!("/v1/prisms/{prism_id}"),
+            Some(&fx.tok_owner),
+            Some(json!({"title": "Renamed after invite"})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, scene) = fx
+        .call(
+            Method::GET,
+            &format!("/s/invite/{token_v1}/motion"),
+            None,
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{scene}");
+    assert_eq!(
+        scene.get("title").and_then(Value::as_str),
+        Some("Motion review")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_stills_revalidate_live_file_lifecycle_for_members_and_invites()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_prism().await?;
+    fx.seed_version_media(prism_id, 1, b"still-v1", b"poster-v1")
+        .await?;
+    let guest = format!("still-guest-{}@external.example", Uuid::now_v7().simple());
+    let token = fx.invite(prism_id, &guest, 1).await?;
+    let (status, _, bytes) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/motion/stills/pack"),
+            Some(&fx.tok_owner),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"still-v1");
+    let (status, _, bytes) = fx
+        .fetch_media(&format!("/s/invite/{token}/motion/stills/pack"), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"still-v1");
+
+    // Expiring the source attachment fails closed on the next member and invite fetch.
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE chat_attachments SET expires_at = now() - interval '1 minute' \
+             WHERE tenant_id = $1 AND id = '00000000-0000-4000-8000-000000000001'",
+        )
+        .bind(fx.tenant.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    for (uri, token) in [
+        (
+            format!("/v1/prisms/{prism_id}/versions/1/motion/stills/pack"),
+            Some(fx.tok_owner.as_str()),
+        ),
+        (format!("/s/invite/{token}/motion/stills/pack"), None),
+    ] {
+        let (status, _, _) = fx.fetch_media(&uri, token).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    // Restoring the lifecycle restores delivery (positive control).
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE chat_attachments SET expires_at = NULL \
+             WHERE tenant_id = $1 AND id = '00000000-0000-4000-8000-000000000001'",
+        )
+        .bind(fx.tenant.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, _, bytes) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/motion/stills/pack"),
+            Some(&fx.tok_owner),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"still-v1");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_creation_requires_idempotency_key_and_other_kinds_stay_optional()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let body = json!({
+        "kind": "motion", "title": "Keyed Film", "entryFile": "motion.json",
+        "bodyContent": scene("#ffd382").to_string(), "files": []
+    });
+    let (status, missing) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(body.clone()),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(error_code(&missing), "idempotency_key_required");
+    let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM prisms WHERE tenant_id = $1")
+        .bind(fx.tenant.as_uuid())
+        .fetch_one(tx.conn())
+        .await?;
+    tx.commit().await?;
+    assert_eq!(rows, 0, "a refused creation must not leave a prism row");
+
+    // Positive control: the same request with a key creates the Motion Prism.
+    let key = format!("create-{}", Uuid::now_v7());
+    let (status, created) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(body),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created.get("kind").and_then(Value::as_str), Some("motion"));
+
+    // Non-motion Prism creation stays unchanged and needs no key.
+    let html = json!({
+        "kind": "html", "title": "Unkeyed HTML", "entryFile": "index.html",
+        "bodyContent": "<h1>Hello</h1>", "files": []
+    });
+    let (status, created_html) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(html),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created_html}");
+    assert_eq!(
+        created_html.get("kind").and_then(Value::as_str),
+        Some("html")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_motion_creation_is_scoped_idempotent_and_json_errors_are_typed()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let key = format!("create-{}", Uuid::now_v7());
+    let body = json!({
+        "kind": "motion", "title": "Idempotent Film", "entryFile": "motion.json",
+        "bodyContent": scene("#ffd382").to_string(), "files": []
+    });
+    let (status, first) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(body.clone()),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let prism_id = id(&first)?;
+    let (status, replay) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(body.clone()),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(
+        id(&replay)?,
+        prism_id,
+        "replay returns the original identity"
+    );
+    let mut mutated = body;
+    if let Some(map) = mutated.as_object_mut() {
+        map.insert("title".to_owned(), json!("Different Film"));
+    }
+    let (status, conflict) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(mutated),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(error_code(&conflict), "idempotency_conflict");
+
+    // Malformed JSON is a typed 400; an oversized envelope is a typed 413.
+    let malformed = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/prisms")
+        .header(header::AUTHORIZATION, format!("Bearer {}", fx.tok_owner))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{not-json"))?;
+    let response = fx.app.clone().oneshot(malformed).await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let value: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(error_code(&value), "invalid_request");
+    let oversized = json!({
+        "kind": "motion", "title": "Too big", "entryFile": "motion.json",
+        "bodyContent": "x".repeat(1_100_000), "files": []
+    });
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            Some(&fx.tok_owner),
+            Some(oversized),
+            Some(&format!("big-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
+    assert_eq!(error_code(&value), "payload_too_large");
+    Ok(())
 }

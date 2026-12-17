@@ -188,12 +188,16 @@ impl Fx {
         method: Method,
         uri: &str,
         body: Option<Value>,
+        idempotency_key: Option<&str>,
     ) -> Result<(StatusCode, Value), Box<dyn Error>> {
-        let builder = Request::builder()
+        let mut builder = Request::builder()
             .method(method)
             .uri(uri)
             .header(header::AUTHORIZATION, format!("Bearer {}", self.tok))
             .header(header::CONTENT_TYPE, "application/json");
+        if let Some(key) = idempotency_key {
+            builder = builder.header("Idempotency-Key", key);
+        }
         let bytes = body
             .map(|value| serde_json::to_vec(&value))
             .transpose()?
@@ -356,6 +360,7 @@ async fn motion_post_commit_renders_poster_and_normalized_still() -> Result<(), 
                 "kind": "motion", "title": "Artifact Film", "entryFile": "motion.json",
                 "bodyContent": body.to_string(), "files": []
             })),
+            Some(&format!("artifact-create-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -417,7 +422,11 @@ async fn motion_post_commit_renders_poster_and_normalized_still() -> Result<(), 
         .call(
             Method::POST,
             &format!("/v1/prisms/{prism_id}/versions"),
-            Some(json!({ "bodyContent": scene(&hash, png.len(), true).to_string() })),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "bodyContent": scene(&hash, png.len(), true).to_string()
+            })),
+            None,
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -481,6 +490,7 @@ async fn motion_artifacts_mark_unavailable_instead_of_success() -> Result<(), Bo
                 "kind": "motion", "title": "Fail Film", "entryFile": "motion.json",
                 "bodyContent": body.to_string(), "files": []
             })),
+            Some(&format!("fail-create-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");

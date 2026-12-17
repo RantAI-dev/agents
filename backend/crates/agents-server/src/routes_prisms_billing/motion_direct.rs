@@ -32,6 +32,7 @@ fn diagnostic_details(diagnostics: &[String]) -> Option<(String, String)> {
 pub(crate) async fn resolve_direct_operations(
     conn: &mut PgConnection,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     base_version: i32,
     base_body: &str,
     operations: &[Value],
@@ -69,25 +70,15 @@ pub(crate) async fn resolve_direct_operations(
         if value.get("op").and_then(Value::as_str) != Some("replaceApprovedAsset") {
             continue;
         }
-        let Some(file_id) = value.get("fileId").and_then(Value::as_str) else {
+        let Some(_file_id) = value.get("fileId").and_then(Value::as_str) else {
             return Err(motion_invalid("unknown_field", "/operations"));
         };
-        let Ok(file_uuid) = Uuid::parse_str(file_id) else {
-            return Err(ApiError::new(ErrorCode::InvalidRequest)
-                .message("The replacement asset is not available in this workspace."));
-        };
-        let exists: Option<bool> = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM chat_attachments WHERE tenant_id = $1 AND id = $2)",
-        )
-        .bind(tenant_id)
-        .bind(file_uuid)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if !exists.unwrap_or(false) {
-            return Err(ApiError::new(ErrorCode::InvalidRequest)
-                .message("The replacement asset is not available in this workspace."));
-        }
+        super::motion_admission::authorize_replacement_asset(conn, tenant_id, actor_user_id, value)
+            .await
+            .map_err(|_| {
+                ApiError::new(ErrorCode::InvalidRequest)
+                    .message("The replacement asset is not available in this workspace.")
+            })?;
     }
     let base_scene = agents_prism::validate_scene(
         base_body.as_bytes(),

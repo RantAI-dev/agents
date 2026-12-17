@@ -17,10 +17,10 @@ use uuid::Uuid;
 
 use super::prism_occurrence::write_occurrence;
 use super::prism_save_helpers::{
-    advisory_lock, can_view_prism, design_for_base, effective_design_for_version, is_known_prism,
-    known_head_for, known_shown_for, matches_repaired_predecessor, matches_version_normalized_body,
-    reconcile_legacy_binding, saved_by_old_client, scoped_binding_key, shown_base_version,
-    upsert_binding,
+    advisory_lock, can_view_prism, design_for_base, effective_design_for_version, internal,
+    is_known_prism, known_head_for, known_shown_for, matches_repaired_predecessor,
+    matches_version_normalized_body, reconcile_legacy_binding, saved_by_old_client,
+    scoped_binding_key, shown_base_version, upsert_binding,
 };
 pub(crate) use super::prism_save_helpers::{check_language_conflict, set_entry_file_metadata};
 pub use super::prism_save_helpers::{
@@ -133,10 +133,6 @@ type EligibilityRow = (
 );
 type HeadVersionRow = (String, Option<String>, Option<String>, Option<Value>);
 
-fn internal() -> ApiError {
-    ApiError::new(ErrorCode::Internal)
-}
-
 struct CreatedPrism {
     prism_id: Uuid,
     version: i32,
@@ -158,6 +154,19 @@ async fn create_prism_for_artifact(
     sha: &str,
 ) -> Result<CreatedPrism, ApiError> {
     let (design_system_id, design_snapshot) = design_for_base(tx, base).await?;
+    let admitted_grants = if artifact.kind == PrismKind::Motion {
+        super::motion_admission::admit_new_motion_prism(
+            tx.conn(),
+            principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
+            &artifact.body,
+            None,
+        )
+        .await?
+        .file_grants
+    } else {
+        Vec::new()
+    };
     let prism_id = Uuid::now_v7();
     let language = if artifact.kind == PrismKind::Code {
         artifact.language
@@ -228,6 +237,17 @@ async fn create_prism_for_artifact(
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
+    if artifact.kind == PrismKind::Motion {
+        agents_worker::motion::store_version_file_grants(
+            tx.conn(),
+            principal.tenant_id.as_uuid(),
+            prism_id,
+            1,
+            &admitted_grants,
+        )
+        .await
+        .map_err(|_| internal())?;
+    }
     RbacStore::upsert_resource_grant(
         tx,
         "prism",
@@ -794,7 +814,11 @@ async fn existing_version(
     let expected_mismatch = base
         .expected_version
         .is_some_and(|expected| head_version != expected);
+    let motion_needs_explicit_base = kind == "motion"
+        && (head_version != expected_head || stale_published)
+        && base.expected_version != Some(head_version);
     if expected_mismatch
+        || motion_needs_explicit_base
         || ((head_version != expected_head || stale_published) && !base.replace_newer)
     {
         let base_version = if stale_published {
@@ -810,6 +834,21 @@ async fn existing_version(
             base_version,
         }));
     }
+    let admitted_grants = if kind == "motion" {
+        super::motion_admission::admit_existing_motion_prism(
+            tx.conn(),
+            tenant,
+            principal.user_id.as_uuid(),
+            bound_prism,
+            Some(head_version),
+            &artifact.body,
+            Some((bound_prism, head_version)),
+        )
+        .await?
+        .file_grants
+    } else {
+        Vec::new()
+    };
     let head_row: Option<HeadVersionRow> = sqlx::query_as(
         "SELECT body_content, entry_file, language, design_snapshot_json FROM prism_versions \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
@@ -910,6 +949,17 @@ async fn existing_version(
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
+    if kind == "motion" {
+        agents_worker::motion::store_version_file_grants(
+            tx.conn(),
+            tenant,
+            bound_prism,
+            new_version,
+            &admitted_grants,
+        )
+        .await
+        .map_err(|_| internal())?;
+    }
     sqlx::query(
         "UPDATE prisms SET latest_version = $1, updated_at = now(), \
            design_system_id = COALESCE($4, design_system_id) \

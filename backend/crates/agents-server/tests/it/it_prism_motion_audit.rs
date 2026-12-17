@@ -532,6 +532,13 @@ async fn proposal_corrupt_and_missing_media_never_become_ready_or_resolve()
         0,
     );
     for corrupt in [false, true] {
+        fx.seed_attachment_meta(
+            Uuid::parse_str("00000000-0000-4000-8000-000000000009")?,
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "image/png",
+            20480,
+        )
+        .await?;
         let prism = fx.create_motion_prism(&missing_scene).await?;
         if corrupt {
             use base64::Engine as _;
@@ -556,6 +563,14 @@ async fn proposal_corrupt_and_missing_media_never_become_ready_or_resolve()
                 )
                 .await
                 .map_err(|_| "corrupt bytes")?;
+        } else {
+            let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+            sqlx::query("DELETE FROM chat_attachments WHERE tenant_id = $1 AND id = $2")
+                .bind(fx.tenant_a.as_uuid())
+                .bind(Uuid::parse_str("00000000-0000-4000-8000-000000000009")?)
+                .execute(tx.conn())
+                .await?;
+            tx.commit().await?;
         }
         let root = fx.add_root(prism, &anchor, "Keep it still.").await?;
         fx.stub.enqueue(&motion_reply(

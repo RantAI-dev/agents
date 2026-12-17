@@ -378,9 +378,9 @@ async fn create_motion_export(
     payload: Result<Json<CreateMotionExportRequest>, JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
-    let Json(req) = match payload {
-        Ok(payload) => payload,
-        Err(_) => return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id),
+    let req = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
     };
     let result: ApiResult = async {
         if version <= 0 || req.format != "mp4" {
@@ -422,8 +422,9 @@ async fn create_motion_export(
         if kind != "motion" {
             return Err(invalid());
         }
-        let version_row: Option<(String, String, Option<Value>)> = sqlx::query_as(
-            "SELECT body_content, content_sha256, design_snapshot_json FROM prism_versions \
+        let version_row: Option<(String, String, Option<Value>, String)> = sqlx::query_as(
+            "SELECT body_content, content_sha256, design_snapshot_json, validation_status \
+             FROM prism_versions \
              WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
         )
         .bind(tenant)
@@ -432,9 +433,14 @@ async fn create_motion_export(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let Some((body, manifest_sha256, design_snapshot)) = version_row else {
+        let Some((body, manifest_sha256, design_snapshot, validation_status)) = version_row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
+        if validation_status != "ok" {
+            return Err(
+                ApiError::new(ErrorCode::Conflict).message("This version is not validated yet.")
+            );
+        }
         let scene = validate_scene(body.as_bytes(), ValidateOptions { max_schema: 2 })
             .map_err(motion_invalid)?;
         let still_rows: Vec<(String, String)> = sqlx::query_as(
@@ -907,4 +913,7 @@ pub(crate) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_motion_export))
         .routes(routes!(get_motion_export, delete_motion_export))
         .routes(routes!(download_motion_export))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            super::motion_body::MOTION_JSON_BODY_LIMIT,
+        ))
 }

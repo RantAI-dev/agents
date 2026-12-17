@@ -9,8 +9,10 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use axum::http::{Method, StatusCode};
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -278,7 +280,7 @@ async fn storyboard_create_edit_occ_access_and_create_draft_v1() -> Result<(), B
             &format!("{path}/draft"),
             Some(&fx.tok_owner),
             Some(json!({"expectedRevision": 2})),
-            None,
+            Some(&format!("draft-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
@@ -367,6 +369,7 @@ async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Err
         let barrier = Arc::clone(&barrier);
         let fx_ref = &fx;
         let path = path.clone();
+        let key = format!("concurrent-draft-{}", Uuid::now_v7());
         futures.push(Box::pin(async move {
             barrier.wait().await;
             fx_ref
@@ -375,7 +378,7 @@ async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Err
                     &path,
                     Some(&fx_ref.tok_owner),
                     Some(json!({"expectedRevision": 1})),
-                    None,
+                    Some(&key),
                 )
                 .await
         }));
@@ -421,7 +424,7 @@ async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Err
             &path,
             Some(&fx.tok_owner),
             Some(json!({"expectedRevision": 1})),
-            None,
+            Some(&format!("draft-replay-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{replay}");
@@ -502,6 +505,13 @@ async fn proposal_candidate_stills_enforce_auth_cache_and_membership() -> Result
         }
         out
     };
+    fx.seed_attachment_bytes(
+        Uuid::parse_str("00000000-0000-4000-8000-000000000001")?,
+        "source.png",
+        "image/png",
+        &png,
+    )
+    .await?;
     let prism_id = fx
         .create_motion_prism(&scene_with_asset(&format!("sha256:{sha}"), png.len()))
         .await?;
@@ -515,13 +525,6 @@ async fn proposal_candidate_stills_enforce_auth_cache_and_membership() -> Result
         0,
     );
     let root = fx.add_root(prism_id, &anchor, "Keep it still.").await?;
-    fx.seed_attachment_bytes(
-        Uuid::parse_str("00000000-0000-4000-8000-000000000001")?,
-        "source.png",
-        "image/png",
-        &png,
-    )
-    .await?;
     fx.stub.enqueue(&motion_reply(
         vec![rotation_op()],
         vec![(root.id, "addressed", "Kept it still.")],
@@ -1100,6 +1103,389 @@ async fn storyboard_unavailable_renderer_creates_no_version() -> Result<(), Box<
         motion_prism_count(&fx).await?,
         0,
         "an unverified draft created a Prism version"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn storyboard_asset_refs_require_actor_rights_before_metadata_or_model()
+-> Result<(), Box<dyn Error>> {
+    const NAME: &str = "storyboard_asset_refs_require_actor_rights_before_metadata_or_model";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let other_attachment = Uuid::now_v7();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query(
+            "INSERT INTO chat_attachments \
+               (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
+                object_key, extracted_text, page_count, visual_page_keys, is_incognito) \
+             VALUES ($1, $2, $3, 'other-secret.png', 'image/png', 'image', 20480, $4, \
+                     'seed/other.png', '', 1, '[]', false)",
+        )
+        .bind(other_attachment)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(fx.other.as_uuid())
+        .bind("c".repeat(64))
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let owner_attachment = Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
+    fx.seed_attachment(
+        owner_attachment,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await?;
+
+    let (chat, created) = create_storyboard(&fx, "Bright by nature.").await?;
+    let storyboard_id: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("storyboard id")?)?;
+    let path = format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}");
+    let body_for = |asset: Uuid, revision: i32| {
+        let mut shots = created
+            .get("shots")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(first) = shots.first_mut().and_then(Value::as_object_mut) {
+            first.insert("assetRefs".to_owned(), json!([asset]));
+        }
+        json!({
+            "expectedRevision": revision,
+            "title": created.get("title").cloned().unwrap_or_else(|| json!("Sola launch")),
+            "shots": shots,
+            "audio": created.get("audio").cloned().unwrap_or(Value::Null),
+            "assumptions": created.get("assumptions").cloned().unwrap_or(json!([])),
+        })
+    };
+
+    // Another member's attachment is refused with a field error and no update.
+    let (status, refused) = fx
+        .call(
+            Method::PUT,
+            &path,
+            Some(&fx.tok_owner),
+            Some(body_for(other_attachment, 1)),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(error_code(&refused), "invalid_request");
+    assert_eq!(
+        refused
+            .pointer("/error/errors/0/field")
+            .and_then(Value::as_str),
+        Some("/shots/0/assetRefs/0")
+    );
+    let (status, unchanged) = fx
+        .call(Method::GET, &path, Some(&fx.tok_owner), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{unchanged}");
+    assert_eq!(unchanged.get("revision").and_then(Value::as_i64), Some(1));
+
+    // Positive control: the owner's own attachment is accepted.
+    let (status, updated) = fx
+        .call(
+            Method::PUT,
+            &path,
+            Some(&fx.tok_owner),
+            Some(body_for(owner_attachment, 1)),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated.get("revision").and_then(Value::as_i64), Some(2));
+
+    // A later ownership/lifecycle change is revalidated before generation reads metadata or
+    // calls the model.
+    let captured_before = fx.stub.bodies().len();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query("UPDATE chat_attachments SET user_id = $3 WHERE tenant_id = $1 AND id = $2")
+            .bind(fx.tenant_a.as_uuid())
+            .bind(owner_attachment)
+            .bind(fx.other.as_uuid())
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+    let (status, accepted) = fx
+        .call(
+            Method::POST,
+            &format!("{path}/draft"),
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 2})),
+            Some(&format!("draft-denied-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let failed = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        failed.get("state").and_then(Value::as_str),
+        Some("failed"),
+        "{failed}"
+    );
+    assert_eq!(
+        failed.get("errorCode").and_then(Value::as_str),
+        Some("not_found"),
+        "{failed}"
+    );
+    assert_eq!(
+        fx.stub.bodies().len(),
+        captured_before,
+        "no model call may carry unauthorized file metadata"
+    );
+    assert_eq!(motion_prism_count(&fx).await?, 0);
+
+    // Restore ownership and clear the failed draft; the same storyboard now builds v1.
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query("UPDATE chat_attachments SET user_id = $3 WHERE tenant_id = $1 AND id = $2")
+            .bind(fx.tenant_a.as_uuid())
+            .bind(owner_attachment)
+            .bind(fx.owner.as_uuid())
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+    let retry_body = {
+        let mut shots = updated
+            .get("shots")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(first) = shots.first_mut().and_then(Value::as_object_mut) {
+            first.insert("assetRefs".to_owned(), json!([owner_attachment]));
+        }
+        json!({
+            "expectedRevision": 2,
+            "title": updated.get("title").cloned().unwrap_or_else(|| json!("Sola launch")),
+            "shots": shots,
+            "audio": updated.get("audio").cloned().unwrap_or(Value::Null),
+            "assumptions": updated.get("assumptions").cloned().unwrap_or(json!([])),
+        })
+    };
+    let (status, retried) = fx
+        .call(
+            Method::PUT,
+            &path,
+            Some(&fx.tok_owner),
+            Some(retry_body),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let (status, accepted) = fx
+        .call(
+            Method::POST,
+            &format!("{path}/draft"),
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 3})),
+            Some(&format!("draft-ok-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let ready = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(motion_prism_count(&fx).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn storyboard_draft_requires_idempotency_key_before_claiming() -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "storyboard_draft_requires_idempotency_key_before_claiming";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (chat, created) = create_storyboard(&fx, "Bright by nature.").await?;
+    let storyboard_id: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("storyboard id")?)?;
+    let path = format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}/draft");
+    let (status, missing) = fx
+        .call(
+            Method::POST,
+            &path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 1})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(error_code(&missing), "idempotency_key_required");
+    assert_eq!(motion_prism_count(&fx).await?, 0);
+    let (status, still) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{still}");
+    assert_eq!(still.get("state").and_then(Value::as_str), Some("draft"));
+
+    // Positive control: the same draft with a key builds v1.
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let key = format!("draft-{}", Uuid::now_v7());
+    let (status, accepted) = fx
+        .call(
+            Method::POST,
+            &path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 1})),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let ready = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    assert_eq!(motion_prism_count(&fx).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn storyboard_draft_idempotency_conflict_and_typed_json_limits() -> Result<(), Box<dyn Error>>
+{
+    const NAME: &str = "storyboard_draft_idempotency_conflict_and_typed_json_limits";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (chat, created) = create_storyboard(&fx, "Bright by nature.").await?;
+    let storyboard_id: Uuid =
+        serde_json::from_value(created.get("id").cloned().ok_or("storyboard id")?)?;
+    let path = format!("/v1/chats/{chat}/motion/storyboards/{storyboard_id}");
+    let draft_path = format!("{path}/draft");
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let key = format!("draft-{}", Uuid::now_v7());
+    let (status, first) = fx
+        .call(
+            Method::POST,
+            &draft_path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 1})),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    let ready = wait_storyboard(&fx, chat, storyboard_id).await?;
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("ready"),
+        "{ready}"
+    );
+    let bodies_after_build = fx.stub.bodies().len();
+    // Identical replay returns the stored accepted response without another model call.
+    let (status, replay) = fx
+        .call(
+            Method::POST,
+            &draft_path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 1})),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{replay}");
+    assert_eq!(replay.get("id"), first.get("id"));
+    assert_eq!(fx.stub.bodies().len(), bodies_after_build);
+
+    // Same key with a changed canonical payload is an idempotency conflict.
+    let (status, conflict) = fx
+        .call(
+            Method::POST,
+            &draft_path,
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 2})),
+            Some(&key),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(error_code(&conflict), "idempotency_conflict");
+
+    // Malformed JSON is 400 invalid_request; an oversized body is 413 payload_too_large; a
+    // stale draft revision is 409 prism_conflict with the latest revision.
+    let malformed = axum::http::Request::builder()
+        .method(Method::PUT)
+        .uri(&path)
+        .header(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", fx.tok_owner),
+        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from("{nope"))?;
+    let response = fx.app.clone().oneshot(malformed).await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let value: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(error_code(&value), "invalid_request");
+
+    let mut oversized = created.clone();
+    if let Some(map) = oversized.as_object_mut() {
+        map.insert("expectedRevision".to_owned(), json!(1));
+        map.insert("title".to_owned(), json!("x".repeat(1_100_000)));
+        map.remove("id");
+        map.remove("chatId");
+        map.remove("messageId");
+        map.remove("ordinal");
+        map.remove("revision");
+        map.remove("state");
+        map.remove("designSystemId");
+        map.remove("prismId");
+        map.remove("version");
+        map.remove("errorCode");
+        map.remove("diagnostics");
+        map.remove("retryAfterMs");
+        map.remove("createdAt");
+        map.remove("updatedAt");
+    }
+    let (status, value) = fx
+        .call(
+            Method::PUT,
+            &path,
+            Some(&fx.tok_owner),
+            Some(oversized),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
+    assert_eq!(error_code(&value), "payload_too_large");
+
+    let (status, stale) = fx
+        .call(
+            Method::POST,
+            &format!("{path}/draft"),
+            Some(&fx.tok_owner),
+            Some(json!({"expectedRevision": 99})),
+            Some(&format!("stale-draft-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(error_code(&stale), "prism_conflict");
+    assert_eq!(
+        stale
+            .pointer("/error/details/latestRevision")
+            .and_then(Value::as_i64),
+        Some(1)
     );
     Ok(())
 }

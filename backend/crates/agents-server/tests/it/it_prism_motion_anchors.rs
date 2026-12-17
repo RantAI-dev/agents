@@ -216,7 +216,7 @@ impl Fx {
                     "kind": "motion", "title": "Anchor Film", "entryFile": "motion.json",
                     "bodyContent": schema2_scene().to_string(), "files": []
                 })),
-                None,
+                Some(&format!("anchor-create-{}", Uuid::now_v7())),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{value}");

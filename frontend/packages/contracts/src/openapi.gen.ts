@@ -5621,9 +5621,13 @@ export interface components {
             errors: number;
             metric: string;
             /** Format: int64 */
+            overBudgetCount: number;
+            /** Format: int64 */
             p50?: number | null;
             /** Format: int64 */
             p95?: number | null;
+            /** Format: int64 */
+            slowFrameCount: number;
             unit: string;
         };
         MotionStoryboardAudio: {
@@ -11147,7 +11151,10 @@ export interface operations {
     create_motion_storyboard_draft: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Scopes replay of one draft request */
+                "Idempotency-Key": string;
+            };
             path: {
                 id: string;
                 storyboardId: string;
@@ -11168,6 +11175,7 @@ export interface operations {
                     "application/json": components["schemas"]["MotionStoryboardDto"];
                 };
             };
+            /** @description Missing Idempotency-Key or invalid request */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15651,7 +15659,10 @@ export interface operations {
     create_prism: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Required when kind is motion; scopes replay by tenant, actor, action and resource. */
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -15670,7 +15681,7 @@ export interface operations {
                     "application/json": components["schemas"]["PrismDto"];
                 };
             };
-            /** @description Invalid manifest or title */
+            /** @description Invalid manifest, title, or missing Idempotency-Key for a Motion Prism */
             400: {
                 headers: {
                     [name: string]: unknown;

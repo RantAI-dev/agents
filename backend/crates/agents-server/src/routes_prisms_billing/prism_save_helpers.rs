@@ -5,6 +5,7 @@ use agents_db::TenantTx;
 use agents_db::rbac::{AccessLevel, AuthzRequest};
 use agents_kernel::{ApiError, ErrorCode, FieldError, UserId};
 use agents_mcp::jcs::sha256_hex;
+use agents_prism::patching::apply_data_rid_patches;
 use agents_prism::{ManifestFileEntry, PrismKind};
 use agents_sandbox::CodeLanguage;
 use agents_sandbox::artifact_tags::slugify;
@@ -499,6 +500,31 @@ pub(super) async fn advisory_lock(tx: &mut TenantTx<'_>, key: &str) -> Result<()
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     Ok(())
+}
+
+/// The body a new version stores, decided without trusting the caller: `patch` and
+/// `bodyContent` are alternatives, never both, and a patch always applies to the stored base.
+/// `stored` is the latest version's body read under the prism row lock (empty when no patch).
+pub(crate) fn version_content(
+    patch: Option<&[agents_prism::patching::RidPatchOp]>,
+    body_content: Option<&str>,
+    caller_base: Option<&str>,
+    stored: &str,
+) -> Result<String, ErrorCode> {
+    if patch.is_some() && body_content.is_some() {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    let Some(patch) = patch else {
+        return Ok(body_content.unwrap_or_default().to_owned());
+    };
+    if caller_base.is_some_and(|base| base != stored) {
+        return Err(ErrorCode::Conflict);
+    }
+    apply_data_rid_patches(stored, patch).map_err(|err| ApiError::from(err).code)
+}
+
+pub(super) fn internal() -> ApiError {
+    ApiError::new(ErrorCode::Internal)
 }
 
 #[cfg(test)]
