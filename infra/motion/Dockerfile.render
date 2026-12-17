@@ -1,0 +1,34 @@
+# Hardened render image for the `agents-motion-render` child (docs/specs/prism-motion.md §7.6).
+# Holds only the child, a pinned static ffmpeg/ffprobe and the font licences; the fonts are
+# compiled into the child (`Fonts::packaged`). No shell, no package manager, runs as 65534.
+#
+#   docker buildx build -f infra/motion/Dockerfile.render backend
+#
+# The build context is `backend/`. Every base is pinned by digest; Docker Hub images come
+# through mirror.gcr.io. Bumping a pin is a new render build: see docs/design/motion-engine-spike.md.
+
+# FFmpeg 9.1 (revision 1), static-pie, GPL v3 with libx264: hosted service only (spec Appendix B
+# item 4). A customer-shipped image needs an LGPL build with libopenh264 instead.
+FROM mirror.gcr.io/mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138 AS ffmpeg
+
+FROM mirror.gcr.io/library/rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --locked --release -p agents-motion --bin agents-motion-render \
+ && install -D -m 0755 target/release/agents-motion-render /out/usr/local/bin/agents-motion-render \
+ && install -D -m 0644 -t /out/usr/share/doc/agents-motion/fonts \
+      crates/agents-motion/fonts/fonts.json crates/agents-motion/fonts/OFL.txt \
+      crates/agents-motion/fonts/OFL-SourceSerif4.txt
+
+# glibc 2.41 matches the trixie build stage; `nonroot` has no shell.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+ARG ENGINE_FINGERPRINT=unknown
+LABEL org.opencontainers.image.title="agents-motion-render" \
+      org.opencontainers.image.source="https://github.com/RantAI-dev/agents" \
+      dev.rantai.motion.engine-fingerprint="${ENGINE_FINGERPRINT}"
+COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
+COPY --from=build /out/ /
+USER 65534:65534
+ENTRYPOINT ["/usr/local/bin/agents-motion-render"]
