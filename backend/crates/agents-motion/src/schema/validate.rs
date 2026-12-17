@@ -18,6 +18,8 @@ pub(super) const MAX_KEYS_PER_PROPERTY: usize = 128;
 pub(super) const MAX_PATH_BYTES: usize = 8 * 1024;
 const MAX_COMPRESSED_ASSET_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_DECODED_STILL_PIXELS: u64 = 16_000_000;
+/// Aggregate decoded still budget (4 x 16 MP = 256 MiB RGBA8) checked before fetching or rendering.
+const MAX_TOTAL_DECODED_PIXELS: u64 = 64_000_000;
 const MIN_DURATION_FRAMES: i64 = 90;
 const MAX_DURATION_FRAMES: i64 = 1_800;
 const SUPPORTED_FPS: i64 = 30;
@@ -202,6 +204,7 @@ fn validate_assets(assets: &[Value]) -> VResult<HashMap<&str, (u32, u32)>> {
     let mut ids: HashSet<&str> = HashSet::new();
     let mut dims: HashMap<&str, (u32, u32)> = HashMap::new();
     let mut total_bytes = 0_u64;
+    let mut total_pixels = 0_u64;
     for (index, value) in assets.iter().enumerate() {
         let base = format!("/assets/{index}");
         let asset = as_object(value, &base)?;
@@ -260,6 +263,10 @@ fn validate_assets(assets: &[Value]) -> VResult<HashMap<&str, (u32, u32)>> {
                 "asset_unsupported",
                 format!("{base}/width"),
             ));
+        }
+        total_pixels = total_pixels.saturating_add(pixels);
+        if total_pixels > MAX_TOTAL_DECODED_PIXELS {
+            return Err(MotionError::new("scene_too_large", "/assets"));
         }
         total_bytes = total_bytes.saturating_add(bytes.unsigned_abs());
         if total_bytes > MAX_COMPRESSED_ASSET_BYTES {

@@ -177,6 +177,31 @@ fn budgets_and_unknown_fields_fail_validation() {
             .map_err(|err| err.code()),
         Err("unknown_field")
     );
+    // Aggregate decoded still size is bounded even when compressed bytes are tiny.
+    let mut aggregate = sola["scene"].clone();
+    let asset = |index: usize| {
+        json!({
+            "id": format!("a{index}"),
+            "fileId": "f",
+            "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "mime": "image/png",
+            "bytes": 1,
+            "width": 4000,
+            "height": 4000
+        })
+    };
+    aggregate["assets"] = json!((0..5).map(asset).collect::<Vec<_>>());
+    let bytes = serde_json::to_vec(&aggregate).unwrap_or_default();
+    let err = validate_scene(&bytes, ValidateOptions { max_schema: 2 })
+        .expect_err("five 16 MP stills exceed the aggregate decoded budget");
+    assert_eq!(err.code(), "scene_too_large");
+    assert_eq!(err.path(), "/assets");
+    aggregate["assets"] = json!((0..4).map(asset).collect::<Vec<_>>());
+    let bytes = serde_json::to_vec(&aggregate).unwrap_or_default();
+    assert!(
+        validate_scene(&bytes, ValidateOptions { max_schema: 2 }).is_ok(),
+        "four 16 MP stills stay within the aggregate decoded budget"
+    );
     // Schema 2 is refused while maxSchema is 1 (the shipped default).
     let bytes = serde_json::to_vec(&sola["scene"]).unwrap_or_default();
     assert_eq!(

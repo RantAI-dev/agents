@@ -473,3 +473,43 @@ fn invalid_operation_errors_name_the_field_or_property() {
     assert_eq!(err.code(), "unknown_property");
     assert_eq!(err.detail(), Some("skewX"));
 }
+
+#[test]
+fn unbounded_duration_and_transition_operands_fail_before_overflow() {
+    let fonts = Fonts::packaged();
+    let base = kitchen_sink();
+    let err = apply(
+        &fonts,
+        &base,
+        json!({"op": "setShotDuration", "sceneId": "intro", "durationFrames": i64::MAX}),
+    )
+    .expect_err("overflowing duration must fail");
+    assert_eq!(err.code(), "duration_out_of_range");
+    assert_eq!(err.path(), "/operations/0");
+    let err = apply(
+        &fonts,
+        &base,
+        json!({"op": "setShotDuration", "sceneId": "intro", "durationFrames": i64::MIN + 1}),
+    )
+    .expect_err("underflowing duration must fail");
+    assert_eq!(err.code(), "duration_out_of_range");
+    let err = apply(
+        &fonts,
+        &base,
+        json!({
+            "op": "setTransition",
+            "sceneId": "outro",
+            "transition": {"type": "fade", "durationFrames": i64::MAX}
+        }),
+    )
+    .expect_err("unbounded transition duration must fail");
+    assert_eq!(err.code(), "invalid_transition");
+    // Positive control: a bounded duration still applies exactly as before.
+    let app = apply(
+        &fonts,
+        &base,
+        json!({"op": "setShotDuration", "sceneId": "intro", "durationFrames": 70}),
+    )
+    .unwrap_or_else(|err| panic!("bounded duration failed: {err}"));
+    validate_ok(&app.scene);
+}

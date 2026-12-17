@@ -20,8 +20,9 @@ use crate::error::EngineError;
 use crate::eval::Film;
 use crate::path::{PathCommand, flatten, to_skia};
 use crate::raster_effects::{
-    apply_shadow, blur_surface, composite, composite_opacity, draw_radial_fill, draw_radial_glyphs,
-    extract_alpha, invert_factors, multiply_channels, scale_opacity,
+    all_normal_blend, apply_shadow, blur_surface, check_surface_budget, composite,
+    composite_opacity, draw_radial_fill, draw_radial_glyphs, extract_alpha, invert_factors,
+    multiply_channels, scale_opacity,
 };
 
 /// Normalized PNG assets keyed by asset id.
@@ -434,19 +435,6 @@ fn mask_coverage(
     Ok(coverage)
 }
 
-fn all_normal_blend(nodes: &[DrawNode]) -> bool {
-    nodes.iter().all(|node| match node {
-        DrawNode::Group {
-            blend, children, ..
-        } => blend == "normal" && all_normal_blend(children),
-        DrawNode::Fill { blend, .. }
-        | DrawNode::Stroke { blend, .. }
-        | DrawNode::Glyphs { blend, .. }
-        | DrawNode::Image { blend, .. } => blend == "normal",
-        DrawNode::Transition { .. } => false,
-    })
-}
-
 fn render_group(
     backdrop: &mut Pixmap,
     world: Affine,
@@ -843,6 +831,7 @@ pub(crate) fn render_frame(
         return Err(EngineError::new("invalid_render_target"));
     }
     let list = film.draw_list(frame)?;
+    check_surface_budget(&list, stills, target)?;
     let k = f64::from(target.width) / comp_w as f64;
     let mut ctx = RenderCtx {
         width: target.width,

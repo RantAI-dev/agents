@@ -19,6 +19,7 @@ struct OrderedState<T> {
     end: u32,
     window: u32,
     cancelled: bool,
+    failed: bool,
     active_workers: u32,
     results: BTreeMap<u32, Result<T, EngineError>>,
 }
@@ -40,6 +41,13 @@ fn cancel<T>(state: &Mutex<OrderedState<T>>, ready: &Condvar) {
     ready.notify_all();
 }
 
+fn fail<T>(state: &Mutex<OrderedState<T>>, ready: &Condvar) {
+    let mut guard = lock_state(state);
+    guard.failed = true;
+    guard.cancelled = true;
+    ready.notify_all();
+}
+
 struct ActiveWorker<'a, T> {
     state: &'a Mutex<OrderedState<T>>,
     ready: &'a Condvar,
@@ -48,6 +56,11 @@ struct ActiveWorker<'a, T> {
 impl<T> Drop for ActiveWorker<'_, T> {
     fn drop(&mut self) {
         let mut guard = lock_state(self.state);
+        if std::thread::panicking() {
+            // A panic leaves an unfillable frame hole; fail the pool and wake the consumer.
+            guard.failed = true;
+            guard.cancelled = true;
+        }
         guard.active_workers = guard.active_workers.saturating_sub(1);
         self.ready.notify_all();
     }
@@ -98,6 +111,7 @@ where
         end,
         window,
         cancelled: false,
+        failed: false,
         active_workers: u32::try_from(workers).unwrap_or(u32::MAX),
         results: BTreeMap::new(),
     });
@@ -119,7 +133,7 @@ where
                         ready.notify_all();
                         break result;
                     }
-                    if guard.active_workers == 0 {
+                    if guard.failed || guard.active_workers == 0 {
                         break Err(EngineError::new("internal"));
                     }
                     guard = wait_state(&ready, guard);
@@ -144,6 +158,25 @@ where
 }
 
 fn worker_loop<T, P>(
+    film: &Film,
+    stills: &Stills,
+    target: RenderTarget,
+    state: &Mutex<OrderedState<T>>,
+    ready: &Condvar,
+    prepare: &P,
+) where
+    T: Send,
+    P: Fn(u32, RgbaFrame) -> T + Sync,
+{
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        worker_body(film, stills, target, state, ready, prepare);
+    }));
+    if caught.is_err() {
+        fail(state, ready);
+    }
+}
+
+fn worker_body<T, P>(
     film: &Film,
     stills: &Stills,
     target: RenderTarget,

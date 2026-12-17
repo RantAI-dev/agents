@@ -69,6 +69,30 @@ pub struct Applied {
     pub affected: Vec<Affected>,
 }
 
+fn checked_frame_add(
+    value: i64,
+    delta: i64,
+    index: usize,
+    code: &'static str,
+    field: &'static str,
+) -> Result<i64, MotionError> {
+    value
+        .checked_add(delta)
+        .ok_or_else(|| err_detail(index, code, field))
+}
+
+fn checked_frame_sub(
+    value: i64,
+    delta: i64,
+    index: usize,
+    code: &'static str,
+    field: &'static str,
+) -> Result<i64, MotionError> {
+    value
+        .checked_sub(delta)
+        .ok_or_else(|| err_detail(index, code, field))
+}
+
 fn err(index: usize, code: &'static str) -> MotionError {
     MotionError::new(code, format!("/operations/{index}"))
 }
@@ -563,6 +587,13 @@ pub fn apply_operations(
                 let Some(shot) = current.scenes.get_mut(shot_index) else {
                     return Err(err(index, "invalid_id"));
                 };
+                let shot_duration = shot.duration_frames;
+                if let Some(transition) = &new_transition {
+                    let max_duration = shot_duration.clamp(1, 60);
+                    if !(1..=max_duration).contains(&transition.duration_frames) {
+                        return Err(err_detail(index, "invalid_transition", "durationFrames"));
+                    }
+                }
                 let old_duration = shot
                     .transition
                     .as_ref()
@@ -571,9 +602,16 @@ pub fn apply_operations(
                     .as_ref()
                     .map_or(0, |transition| transition.duration_frames);
                 let start = shot.start_frame;
+                let end = checked_frame_add(
+                    start,
+                    old_duration.max(new_duration),
+                    index,
+                    "invalid_transition",
+                    "durationFrames",
+                )?;
                 shot.transition = new_transition;
                 entry.scene_id = Some(scene_id);
-                entry.frames = vec![[start, start + old_duration.max(new_duration)]];
+                entry.frames = vec![[start, end]];
             }
             "setParent" => {
                 let scene_id = require_str(op, "sceneId", index)?;
@@ -636,10 +674,21 @@ pub fn apply_operations(
                     for layer in &shot.layers {
                         if layer.asset.as_deref() == Some(asset_id.as_str()) {
                             layers.push(layer.id.clone());
-                            let range = [
-                                shot.start_frame + layer.in_frame,
-                                shot.start_frame + layer.out_frame_exclusive,
-                            ];
+                            let start = checked_frame_add(
+                                shot.start_frame,
+                                layer.in_frame,
+                                index,
+                                "duration_out_of_range",
+                                "assetId",
+                            )?;
+                            let end = checked_frame_add(
+                                shot.start_frame,
+                                layer.out_frame_exclusive,
+                                index,
+                                "duration_out_of_range",
+                                "assetId",
+                            )?;
+                            let range = [start, end];
                             if !frames.contains(&range) {
                                 frames.push(range);
                             }
@@ -658,14 +707,47 @@ pub fn apply_operations(
                 else {
                     return Err(err(index, "invalid_id"));
                 };
-                let delta = duration - old_duration;
+                let delta = checked_frame_sub(
+                    duration,
+                    old_duration,
+                    index,
+                    "duration_out_of_range",
+                    "durationFrames",
+                )?;
+                let mut shifted = Vec::with_capacity(
+                    current
+                        .scenes
+                        .len()
+                        .saturating_sub(shot_index.saturating_add(1)),
+                );
+                for later in current.scenes.iter().skip(shot_index.saturating_add(1)) {
+                    shifted.push(checked_frame_add(
+                        later.start_frame,
+                        delta,
+                        index,
+                        "duration_out_of_range",
+                        "durationFrames",
+                    )?);
+                }
+                let total = checked_frame_add(
+                    current.duration_frames,
+                    delta,
+                    index,
+                    "duration_out_of_range",
+                    "durationFrames",
+                )?;
                 if let Some(shot) = current.scenes.get_mut(shot_index) {
                     shot.duration_frames = duration;
                 }
-                for later in current.scenes.iter_mut().skip(shot_index.saturating_add(1)) {
-                    later.start_frame += delta;
+                for (later, next) in current
+                    .scenes
+                    .iter_mut()
+                    .skip(shot_index.saturating_add(1))
+                    .zip(shifted)
+                {
+                    later.start_frame = next;
                 }
-                current.duration_frames += delta;
+                current.duration_frames = total;
                 let start = current
                     .scenes
                     .get(shot_index)
@@ -682,4 +764,32 @@ pub fn apply_operations(
         scene: current,
         affected,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::expect_used,
+        reason = "unit tests assert fixed checked-arithmetic bounds"
+    )]
+    use super::*;
+
+    #[test]
+    fn checked_frame_operands_reject_overflow_before_arithmetic() {
+        let err = checked_frame_add(i64::MAX, 1, 0, "duration_out_of_range", "durationFrames")
+            .expect_err("overflow must fail");
+        assert_eq!(err.code(), "duration_out_of_range");
+        assert_eq!(err.detail(), Some("durationFrames"));
+        let err = checked_frame_sub(i64::MIN, 1, 0, "duration_out_of_range", "durationFrames")
+            .expect_err("underflow must fail");
+        assert_eq!(err.code(), "duration_out_of_range");
+        assert_eq!(
+            checked_frame_add(10, 5, 0, "invalid_transition", "x"),
+            Ok(15)
+        );
+        assert_eq!(
+            checked_frame_sub(10, 5, 0, "invalid_transition", "x"),
+            Ok(5)
+        );
+    }
 }
