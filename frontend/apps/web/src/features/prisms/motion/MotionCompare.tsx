@@ -40,6 +40,10 @@ export interface MotionCompareProps {
   onAfterInvalidated?: ((proposalId?: string, generation?: number) => void) | undefined;
   /** Leaves the comparison without accepting or discarding; focus returns to the film. */
   onLeave?: (() => void) | undefined;
+  /** False while the comparison sits in a hidden tab: no proof may arm or verify. */
+  active?: boolean | undefined;
+  /** Reports mounted/visible lifecycle so a hidden or unmounted comparison drops its proof. */
+  onCompareVisible?: ((visible: boolean) => void) | undefined;
 }
 
 /**
@@ -81,6 +85,8 @@ export function MotionCompare({
   onAfterVerified,
   onAfterInvalidated,
   onLeave,
+  active = true,
+  onCompareVisible,
 }: MotionCompareProps) {
   const after = compare.after.ok ? compare.after.scene : null;
   const before = compare.before;
@@ -131,14 +137,23 @@ export function MotionCompare({
   const last = total - 1;
   const fps = shownScene.fps;
   const state = sync.state(side);
-  const frame = state.ready ? state.frame : sync.frame;
+  const settled = state.ready && !state.pending && state.exact !== false;
+  const frame = settled ? state.frame : sync.frame;
   const playing = state.playing;
   const geometry = { before: useSideGeometry(before), after: useSideGeometry(after) };
   const opened = useRef(false);
   const toggled = useRef<number | null>(null);
   useEffect(() => {
+    if (!active) {
+      onAfterInvalidated?.(compare.proposalId);
+      return;
+    }
     if (side !== "after" || !after) onAfterInvalidated?.(compare.proposalId);
-  }, [side, after, compare.proposalId, onAfterInvalidated]);
+  }, [active, side, after, compare.proposalId, onAfterInvalidated]);
+  useEffect(() => {
+    onCompareVisible?.(active);
+    return () => onCompareVisible?.(false);
+  }, [active, onCompareVisible]);
 
   // Open on the first changed frame, so the edit is on screen without hunting for it.
   useEffect(() => {
@@ -182,6 +197,7 @@ export function MotionCompare({
     if (e.key === "Escape") {
       const target = e.target;
       const nestedPicker =
+        typeof Element !== "undefined" &&
         target instanceof Element &&
         target.closest('select, [role="listbox"], [role="menu"]') !== null;
       if (
@@ -252,10 +268,10 @@ export function MotionCompare({
             side="before"
             scene={before}
             label={`Before, v${version}`}
-            buildKey={`${prismId}:${version}`}
+            buildKey={compare.beforeBuildKey ?? `${prismId}:${version}`}
             version={version}
             media={beforeMedia ?? media}
-            visible={side === "before"}
+            visible={active && side === "before"}
             sync={sync}
             onChange={redraw}
           />
@@ -264,10 +280,12 @@ export function MotionCompare({
               side="after"
               scene={after}
               label={`After, preview of v${compare.nextVersion}`}
-              buildKey={proposalCompareBuildKey(prismId, compare.proposalId)}
+              buildKey={
+                compare.afterBuildKey ?? proposalCompareBuildKey(prismId, compare.proposalId)
+              }
               version={compare.nextVersion}
               media={afterMedia ?? media}
-              visible={side === "after"}
+              visible={active && side === "after"}
               sync={sync}
               onChange={redraw}
               acknowledgement={{
@@ -275,6 +293,7 @@ export function MotionCompare({
                 candidateDigest: compare.candidateDigest,
                 baseVersion: compare.baseVersion,
                 nextVersion: compare.nextVersion,
+                slotEpoch: compare.slotEpoch,
               }}
               onVerified={onAfterVerified}
               onInvalidated={onAfterInvalidated}
@@ -440,6 +459,7 @@ function CompareStage({
     candidateDigest: string;
     baseVersion: number;
     nextVersion: number;
+    slotEpoch: number;
   };
   onVerified?: ((proof: AfterAcknowledgement) => void) | undefined;
   onInvalidated?: ((proposalId?: string, generation?: number) => void) | undefined;
@@ -464,10 +484,14 @@ function CompareStage({
       return;
     }
     const state = stage.state;
+    if (expectedSlot === undefined || state.slotKey !== expectedSlot) {
+      onInvalidated?.(acknowledgement.proposalId, state.generation);
+      return;
+    }
     const matches = afterSlotReady(state, {
       buildKey,
       version,
-      ...(expectedSlot !== undefined ? { slotKey: expectedSlot } : {}),
+      slotKey: expectedSlot,
       targetFrame: sync.frame,
       durationFrames: scene.durationFrames,
     });
@@ -475,7 +499,7 @@ function CompareStage({
       onVerified?.({
         ...acknowledgement,
         buildKey,
-        ...(expectedSlot !== undefined ? { slotKey: expectedSlot } : {}),
+        slotKey: expectedSlot,
         generation: state.generation,
         frame: state.frame,
         exact: true,
@@ -517,9 +541,24 @@ function CompareStage({
   }, [adapter, ready, sync, side]);
 
   useEffect(() => {
-    sync.report(side, { frame, playing, ready });
+    sync.report(side, {
+      frame: stage.state.frame,
+      playing,
+      ready,
+      exact: stage.state.exact,
+      pending: stage.state.pending,
+    });
     onChange();
-  }, [sync, side, frame, playing, ready, onChange]);
+  }, [
+    sync,
+    side,
+    stage.state.frame,
+    playing,
+    ready,
+    stage.state.exact,
+    stage.state.pending,
+    onChange,
+  ]);
 
   return (
     <>

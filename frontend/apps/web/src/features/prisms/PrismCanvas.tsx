@@ -1,6 +1,6 @@
 import type { PrismDetailDto, PrismVersionDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import "./prismCanvas.css";
 import { Popover } from "./CanvasMenus";
 import { CheckNote } from "./CheckNote";
@@ -20,8 +20,10 @@ import { MotionReviewPanel } from "./motion/MotionReviewPanel";
 import { MotionSavedCompare } from "./motion/MotionSavedCompare";
 import { MotionExportPanel } from "./motion/export/MotionExportPanel";
 import { filterCounts } from "./motion/reviewModel";
+import { useSavedCompareLeave } from "./motion/savedCompareLeave";
 import { loadMotionSwitches } from "./motion/switches";
 import { useMotionReview } from "./motion/useMotionReview";
+import { duplicatePrism, renamePrism } from "./prismCanvasActions";
 import {
   type CommentThread,
   commentedLineCounts,
@@ -96,6 +98,10 @@ export function PrismCanvas({
 }: PrismCanvasProps) {
   const [tab, setTab] = useState<CanvasTab>(initialTab);
   const [previewMounted, setPreviewMounted] = useState(initialTab === "preview");
+  const previewHost = useRef<HTMLDivElement>(null);
+  const leaveSavedCompare = useSavedCompareLeave(previewHost, tab, setTab, () =>
+    setPreviewMounted(true),
+  );
   const [viewport, setViewport] = useState<ViewportId>(initialViewport);
   const [sharing, setSharing] = useState(false);
   const [shareTab, setShareTab] = useState<"share" | "export">("share");
@@ -116,7 +122,7 @@ export function PrismCanvas({
     setDisplayTitle(prism.title);
   }, [prism.title]);
   const kind = asPrismKind(prism.kind);
-  const versions = sortedVersions(detail);
+  const versions = useMemo(() => sortedVersions(detail), [detail]);
   const latest = latestVersion(detail);
   const current = versions.find((v) => v.version === selected) ?? latest;
   const version = current?.version ?? 0;
@@ -165,6 +171,12 @@ export function PrismCanvas({
     showLatest: () => onVersionsChanged?.(null),
     saved: (v) => onVersionsChanged?.(v.version),
   });
+  const previewActive = tab === "preview";
+  // A hidden preview tab never leaves the comparison mounted as if it could verify or accept.
+  useEffect(() => {
+    if (!motion || !review.revise.comparing) return;
+    review.revise.setCompareVisible(previewActive);
+  }, [motion, previewActive, review.revise.comparing, review.revise.setCompareVisible]);
   const canPinPreview = isFrameKind(kind);
   const previewPins = previewPinsForVersion(cmt.comments, version);
   const codeLineCounts = commentedLineCounts(cmt.comments);
@@ -249,28 +261,9 @@ export function PrismCanvas({
     notify: setNotice,
   });
 
-  const renamePrism = async (nextTitle: string) => {
-    const prevTitle = displayTitle;
-    setDisplayTitle(nextTitle);
-    try {
-      const saved = await api.updatePrism(prism.id, { title: nextTitle });
-      setDisplayTitle(saved.title);
-      setNotice(`Renamed to "${saved.title}".`);
-    } catch {
-      setDisplayTitle(prevTitle);
-      setNotice("Couldn't rename this Prism.");
-    }
-  };
-
-  const duplicateThisPrism = () => {
-    void api
-      .duplicatePrism(prism.id, { title: `${displayTitle} (Copy)`, version })
-      .then((copy) => {
-        setNotice(`Duplicated as "${copy.title}".`);
-        onExpand?.();
-      })
-      .catch(() => setNotice("Couldn't duplicate this Prism."));
-  };
+  const rename = (nextTitle: string) =>
+    renamePrism(api, prism.id, displayTitle, nextTitle, setDisplayTitle, setNotice);
+  const duplicate = () => duplicatePrism(api, prism.id, displayTitle, version, setNotice, onExpand);
 
   const openShareTab = (next: "share" | "export") => {
     setShareTab(next);
@@ -296,12 +289,12 @@ export function PrismCanvas({
             versions={versions}
             activeTab={tab}
             copied={copied}
-            onRename={renamePrism}
+            onRename={rename}
             onSelectVersion={onSelect}
             onSelectDiff={() => setTab("diff")}
             onOpenShare={openShareTab}
             onCopySource={() => void copyText(body).then(setCopied)}
-            onDuplicate={duplicateThisPrism}
+            onDuplicate={duplicate}
             onExpand={onExpand}
             onClose={onClose}
           />
@@ -474,6 +467,7 @@ export function PrismCanvas({
             <div className="pc-stage-main">
               {previewMounted ? (
                 <div
+                  ref={previewHost}
                   className={cx("pc-preview-host", tab !== "preview" && "pc-preview-host--hidden")}
                   aria-hidden={tab !== "preview" || undefined}
                 >
@@ -505,6 +499,7 @@ export function PrismCanvas({
                     onCancelPick={() => setCommentMode(false)}
                     onErrorsChange={setConsoleErrors}
                     motionReview={motion ? review : undefined}
+                    active={previewActive}
                   />
                 </div>
               ) : null}
@@ -529,6 +524,7 @@ export function PrismCanvas({
                     title={prism.title}
                     versions={versions}
                     selectedVersion={version}
+                    onLeave={leaveSavedCompare}
                   />
                 ) : (
                   <DiffView

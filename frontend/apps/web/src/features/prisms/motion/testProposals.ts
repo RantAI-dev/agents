@@ -163,6 +163,7 @@ export function compareView(
   const afterScene = after.ok ? after.scene : before;
   return {
     proposalId: "pr1",
+    slotEpoch: 1,
     baseVersion: 2,
     nextVersion: 3,
     candidateDigest: "sha256:abc",

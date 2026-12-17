@@ -132,6 +132,8 @@ export interface InviteReviewLayoutProps {
   invite: InviteMotionDto;
   review: MotionReview;
   media?: Parameters<typeof MotionPreview>[0]["media"];
+  /** Saved-build proof fingerprint after version-identity integration. */
+  savedEngineFingerprint?: string | null | undefined;
   filter: ThreadFilter;
   onFilter: (filter: ThreadFilter) => void;
   notice: string | null;
@@ -171,6 +173,7 @@ export function InviteReviewLayout(p: InviteReviewLayoutProps) {
             prismId={p.review.prismId}
             version={p.invite.version}
             media={p.media}
+            savedEngineFingerprint={p.savedEngineFingerprint}
             review={p.review}
           />
         </section>

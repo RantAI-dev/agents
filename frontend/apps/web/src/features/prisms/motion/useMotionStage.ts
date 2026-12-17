@@ -7,7 +7,7 @@ import { EngineError } from "@rantai/motion-engine";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { type MotionAdapter, type Presented, createMotionAdapter } from "./adapter";
 import { MAX_READ_SCHEMA, engineAssets } from "./engine";
-import { type WorkerLike, createEngineClient } from "./engineClient";
+import { type FrameSurface, type WorkerLike, createEngineClient, epochNow } from "./engineClient";
 import type { MotionScene } from "./scene";
 import { motionTelemetry, nowMs } from "./telemetry";
 import type { FailureCode, PaintMode, StillBytes } from "./workerProtocol";
@@ -38,12 +38,15 @@ export function presentationBelongsTo(
   return loadedGeneration !== null && geometryRevision === loadedGeneration;
 }
 
-/** A paused exact frame repaints at the new size; live playback keeps its own size and frame. */
+/** A paused exact frame repaints at the new size; a pending newer seek keeps its target. */
 export function shouldRepaintForResize(
   presented: Presented | null,
   playing: boolean,
+  pendingFrame: number | null = null,
 ): number | null {
-  if (playing || !presented || !presented.exact) return null;
+  if (playing) return null;
+  if (pendingFrame !== null) return pendingFrame;
+  if (!presented || !presented.exact) return null;
   return presented.frame;
 }
 
@@ -152,13 +155,12 @@ function bind(canvas: HTMLCanvasElement, media: () => MotionMedia | undefined): 
     known.timer = null;
     return known;
   }
-  const offscreen = canvas.transferControlToOffscreen();
   const worker = new Worker(new URL("./engineWorker.ts", import.meta.url), {
     type: "module",
     name: "motion-engine",
   });
-  const client = createEngineClient(worker as unknown as WorkerLike);
-  client.init(engineAssets(), offscreen);
+  const client = createEngineClient(worker as unknown as WorkerLike, { now: epochNow });
+  client.init(engineAssets(), canvas as unknown as FrameSurface);
   const adapter = createMotionAdapter({
     prepare: async (scene) => {
       const stills = await fetchStills(scene, media());
@@ -208,7 +210,7 @@ function release(canvas: HTMLCanvasElement) {
 const supported = (canvas: HTMLCanvasElement) =>
   typeof Worker !== "undefined" &&
   typeof WebAssembly !== "undefined" &&
-  typeof canvas.transferControlToOffscreen === "function";
+  typeof canvas.getContext === "function";
 
 export function useMotionStage(
   scene: MotionScene,
@@ -256,6 +258,8 @@ export function useMotionStage(
   const shown = useRef(false);
   const playingRef = useRef(false);
   const seekAt = useRef<{ seq: number; at: number } | null>(null);
+  /** The newest explicit seek still awaiting its exact presentation. */
+  const pendingSeek = useRef<{ seq: number; frame: number } | null>(null);
   // A picture from the previous build is not the version being reviewed.
   const ofThisBuild = (p: Presented | null) =>
     p && p.geometryRevision === generation.current ? p : null;
@@ -293,6 +297,13 @@ export function useMotionStage(
         const target = loaded.current;
         // A late paint from a superseded build generation is never the current picture.
         if (!target || !presentationBelongsTo(e.geometryRevision, target.generation)) return;
+        if (
+          pendingSeek.current &&
+          e.seq >= pendingSeek.current.seq &&
+          e.frame === pendingSeek.current.frame
+        ) {
+          pendingSeek.current = null;
+        }
         if (e.exact) timed(e.seq);
         last.current = {
           token: e.token,
@@ -322,6 +333,7 @@ export function useMotionStage(
           pending: e.playing || next.settled() === null,
         }));
       } else if (e.type === "failed") {
+        pendingSeek.current = null;
         setState((s) => ({
           ...s,
           status: "failed",
@@ -340,9 +352,14 @@ export function useMotionStage(
         : new ResizeObserver(() => {
             if (canvas.clientWidth === width) return;
             width = canvas.clientWidth;
-            const frame = shouldRepaintForResize(last.current, playingRef.current);
+            const frame = shouldRepaintForResize(
+              last.current,
+              playingRef.current,
+              pendingSeek.current?.frame ?? null,
+            );
             if (frame === null) return;
             seq.current += 1;
+            pendingSeek.current = { seq: seq.current, frame };
             setState((s) => ({ ...s, pending: true, exact: false }));
             next.seek(frame, seq.current);
           });
@@ -362,6 +379,7 @@ export function useMotionStage(
   useEffect(() => {
     if (!adapter) return;
     generation.current += 1;
+    pendingSeek.current = null;
     const slotKey = options.contentKey ?? `${options.buildKey}:${options.version}`;
     loaded.current = {
       buildKey: options.buildKey,
@@ -393,6 +411,7 @@ export function useMotionStage(
     state,
     seek: (frame) => {
       seq.current += 1;
+      pendingSeek.current = { seq: seq.current, frame };
       setState((s) => ({ ...s, pending: true, exact: false }));
       // Only a paused seek ends on an exact frame; one during playback paints live.
       seekAt.current =

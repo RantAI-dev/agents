@@ -55,8 +55,8 @@ interface Loaded {
 
 export function createEngineHost(deps: HostDeps) {
   let fonts: MotionFonts | null = null;
-  let canvas: OffscreenCanvas | null = null;
-  let ctx: Context2D | null = null;
+  let stageCanvas: OffscreenCanvas | null = null;
+  let stageCtx: Context2D | null = null;
   let fastPathSupported = false;
   let starting: Promise<void> | null = null;
   let failedInit: string | null = null;
@@ -89,15 +89,13 @@ export function createEngineHost(deps: HostDeps) {
   }
 
   async function init(m: Extract<ToWorker, { type: "init" }>) {
-    canvas = m.canvas;
     try {
       await deps.initEngine(m.module).catch(() => {
         throw new EngineError("engine_unavailable");
       });
       fonts = MotionFonts.fromFiles(m.fonts);
-      ctx = canvas ? (canvas.getContext("2d") as Context2D | null) : null;
-      if (canvas && !ctx) throw new EngineError("engine_unavailable");
-      fastPathSupported = ctx !== null && (deps.fastPathSupported?.() ?? false);
+      fastPathSupported =
+        typeof OffscreenCanvas !== "undefined" && (deps.fastPathSupported?.() ?? false);
     } catch (error) {
       failedInit = toEngineError(error).code;
       throw error;
@@ -135,7 +133,8 @@ export function createEngineHost(deps: HostDeps) {
 
   /** Whether this live frame goes through the fast path: on once the engine's p95 is over budget. */
   function useFastPath(film: Loaded, mode: PaintMode): boolean {
-    if (mode !== "live" || !ctx || !fastPathSupported) return false;
+    if (mode !== "live" || !fastPathSupported || typeof OffscreenCanvas === "undefined")
+      return false;
     if (!film.fastPath && overBudget(film.liveSamples)) film.fastPath = true;
     return film.fastPath;
   }
@@ -144,20 +143,26 @@ export function createEngineHost(deps: HostDeps) {
     const film = current;
     if (!film) return;
     const fast = useFastPath(film, m.mode);
+    let pixels: Uint8ClampedArray | null = null;
+    let bitmap: ImageBitmap | null = null;
     try {
-      if (canvas && (canvas.width !== m.width || canvas.height !== m.height)) {
-        canvas.width = m.width;
-        canvas.height = m.height;
-      }
-      if (fast && ctx) {
+      // Staging never touches a visible surface: the presenter commits only the current token.
+      if (fast && typeof OffscreenCanvas !== "undefined") {
+        if (!stageCanvas || stageCanvas.width !== m.width || stageCanvas.height !== m.height) {
+          stageCanvas = new OffscreenCanvas(m.width, m.height);
+          stageCtx = stageCanvas.getContext("2d") as Context2D | null;
+          if (!stageCtx) throw new EngineError("engine_unavailable");
+        }
+        if (!stageCtx) throw new EngineError("engine_unavailable");
         if (pool?.width !== m.width || pool.height !== m.height) {
           pool = { width: m.width, height: m.height, ...surfacePool(m.width, m.height) };
         }
         const list = decodeDrawList(film.film.drawList(m.frame));
-        replayFrame({ ctx, k: m.width / film.width, images: film.images, ...pool }, list);
+        replayFrame({ ctx: stageCtx, k: m.width / film.width, images: film.images, ...pool }, list);
+        bitmap = stageCanvas.transferToImageBitmap();
       } else {
         const rgba = film.film.render(m.frame, m.width, m.height);
-        ctx?.putImageData(new ImageData(rgba, m.width, m.height), 0, 0);
+        pixels = rgba.byteLength === rgba.buffer.byteLength ? rgba : new Uint8ClampedArray(rgba);
       }
     } catch (error) {
       fail(film.generation, error);
@@ -168,15 +173,26 @@ export function createEngineHost(deps: HostDeps) {
       film.liveSamples.push(ms);
       if (film.liveSamples.length > WINDOW) film.liveSamples.shift();
     }
-    deps.post({
-      type: "painted",
-      generation: film.generation,
-      seq: m.seq,
-      frame: m.frame,
-      mode: m.mode,
-      exact: !fast,
-      ms,
-    });
+    const transfer: Transferable[] = [];
+    if (bitmap) transfer.push(bitmap);
+    else if (pixels) transfer.push(pixels.buffer as ArrayBuffer);
+    deps.post(
+      {
+        type: "staged",
+        generation: film.generation,
+        seq: m.seq,
+        frame: m.frame,
+        mode: m.mode,
+        exact: !fast,
+        width: m.width,
+        height: m.height,
+        receivedAt: started,
+        renderMs: ms,
+        pixels,
+        bitmap,
+      },
+      transfer,
+    );
   }
 
   /** Paints the newest waiting render; renders that arrived while one was painting collapse into it. */

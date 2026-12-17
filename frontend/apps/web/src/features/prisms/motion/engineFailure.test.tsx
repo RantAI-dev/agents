@@ -379,7 +379,7 @@ describe("N11 failed_engine_posts_only_confirmed_frame", () => {
     expect(source).toContain("onLoad={() => reportLoad(ready, readyEpoch)}");
     expect(source).toContain("const unsavedEdits = (review?.editor.ops.length ?? 0) > 0;");
     expect(source).toContain(
-      'const hasProof = typeof media?.frameProof === "function" && scene !== null && !unsavedEdits;',
+      'active && typeof media?.frameProof === "function" && scene !== null && !unsavedEdits;',
     );
     expect(source).not.toMatch(/setState\(\{ status: "ready", shown \}\);\s*bindProof/);
   });

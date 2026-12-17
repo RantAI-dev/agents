@@ -16,7 +16,10 @@ export interface AfterAcknowledgement {
   baseVersion: number;
   nextVersion: number;
   buildKey: string;
-  slotKey?: string;
+  /** The exact candidate slot on screen; a proof without the current slot key cannot verify. */
+  slotKey: string;
+  /** The comparison session that produced this proof; a remount gets a distinct epoch. */
+  slotEpoch: number;
   generation: number;
   frame: number;
   exact: boolean;
@@ -27,6 +30,7 @@ export interface AfterProofContext {
   prismId: string;
   version: number;
   minGeneration: number;
+  slotEpoch: number;
   check: ((body: string) => SceneCheck) | null;
 }
 
@@ -47,7 +51,10 @@ export function afterProofMatches(
     proof.baseVersion !== p.baseVersion ||
     proof.nextVersion !== nextVersion ||
     proof.buildKey !== buildKey ||
-    (proof.slotKey !== undefined && proof.slotKey !== expectedSlot) ||
+    proof.slotKey !== expectedSlot ||
+    !Number.isSafeInteger(proof.slotEpoch) ||
+    proof.slotEpoch <= 0 ||
+    proof.slotEpoch !== ctx.slotEpoch ||
     proof.exact !== true ||
     proof.visible !== true ||
     !Number.isSafeInteger(proof.generation) ||

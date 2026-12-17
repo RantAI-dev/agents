@@ -20,6 +20,10 @@ export interface MotionPreviewProps {
   version?: number | undefined;
   media?: MotionMedia | undefined;
   review?: MotionReview | undefined;
+  /** False while the canvas sits in a hidden tab: no comparison or proof may arm. */
+  active?: boolean | undefined;
+  /** Saved-build fingerprint for confirmed proof stills when the running engine differs. */
+  savedEngineFingerprint?: string | null | undefined;
 }
 
 /**
@@ -33,6 +37,8 @@ export function MotionPreview({
   version = 0,
   media,
   review,
+  active = true,
+  savedEngineFingerprint,
 }: MotionPreviewProps) {
   const engine = useMotionEngine();
   // Opening the film starts the first-preview clock: engine, fonts and first exact frame.
@@ -41,7 +47,7 @@ export function MotionPreview({
   const player = useRef<HTMLElement>(null);
   const comparing = Boolean(r?.revise.compare && r.revise.comparing);
   // Leaving the comparison puts focus back on the film, not on the page.
-  useFocusReturn(comparing, () => player.current);
+  useFocusReturn(comparing && active, () => player.current);
   // Unsaved inspector edits play here first; the engine checks them like any other body.
   const shown = r?.editor.draftBody ?? body;
   const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
@@ -55,6 +61,8 @@ export function MotionPreview({
         buildKey={buildKey}
         media={media}
         review={r}
+        savedEngineFingerprint={savedEngineFingerprint}
+        active={active}
       />
     );
   }
@@ -71,6 +79,8 @@ export function MotionPreview({
         onAfterVerified={r.revise.acknowledgeAfter}
         onAfterInvalidated={r.revise.invalidateAfter}
         onLeave={r.revise.leaveCompare}
+        active={active}
+        onCompareVisible={r.revise.setCompareVisible}
       />
     );
   }
@@ -84,6 +94,8 @@ export function MotionPreview({
       review={review}
       opening={opening}
       sectionRef={player}
+      savedEngineFingerprint={savedEngineFingerprint}
+      active={active}
     />
   );
 }
@@ -108,6 +120,8 @@ function MotionUnavailable({
   version,
   buildKey,
   media,
+  savedEngineFingerprint,
+  active,
   review,
 }: {
   title: string;
@@ -115,6 +129,8 @@ function MotionUnavailable({
   version: number;
   buildKey: string;
   media: MotionMedia | undefined;
+  savedEngineFingerprint: string | null | undefined;
+  active: boolean;
   review: MotionReview | undefined;
 }) {
   const scene = review?.sceneFor(version) ?? savedScene(body);
@@ -126,6 +142,8 @@ function MotionUnavailable({
         version={version}
         buildKey={buildKey}
         media={media}
+        savedEngineFingerprint={savedEngineFingerprint}
+        active={active}
         review={review}
         failureTitle="This film can't play in this browser"
         failureBody="The player didn't start, so it can't play or take new comments."

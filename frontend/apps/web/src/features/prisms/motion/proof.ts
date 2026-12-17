@@ -21,6 +21,25 @@ const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const FINGERPRINT = /^motion-engine\/\d+$/;
 
 /**
+ * Resolves the engine fingerprint a proof must carry. A saved build's trusted fingerprint wins
+ * even when the running engine differs or cannot start; otherwise the running engine is asked.
+ */
+export function proofFingerprint(
+  saved: string | null | undefined,
+  running: () => string | null,
+): () => string | null {
+  const known = typeof saved === "string" && FINGERPRINT.test(saved) ? saved : null;
+  if (known !== null) return () => known;
+  return () => {
+    try {
+      return running();
+    } catch {
+      return null;
+    }
+  };
+}
+
+/**
  * Verifies the proof's private headers and bytes against the exact slot on screen. A wrong
  * version, frame, engine fingerprint or non-PNG body is refused before any image is shown.
  */

@@ -40,6 +40,7 @@ describe("M07 Before and After stay on one frame", () => {
     sync.seek(42);
     expect(before.calls.at(-1)).toBe("seek 42");
     expect(after.calls.at(-1)).toBe("seek 42");
+    sync.report("after", { frame: 42, playing: false, ready: true, exact: true, pending: false });
 
     sync.play(null);
     expect(after.calls.at(-1)).toBe("play");
@@ -62,6 +63,67 @@ describe("M07 Before and After stay on one frame", () => {
     sync.seek(10);
     sync.report("before", { frame: 99, playing: false, ready: true });
     expect(sync.frame).toBe(10);
+  });
+
+  test("N06 stale reports never overwrite a pending seek and live playback still advances", () => {
+    const sync = createCompareSync("after", (f) => f);
+    const after = fakeSide();
+    sync.seek(159);
+    sync.report("after", { frame: 0, playing: false, ready: false });
+    sync.register("after", after.handle);
+    expect(after.calls).toEqual(["seek 159"]);
+    // A stale ready frame and a non-exact pending frame cannot settle the requested 159.
+    sync.report("after", {
+      frame: 20,
+      playing: false,
+      ready: true,
+      exact: true,
+      pending: false,
+    });
+    expect(sync.frame).toBe(159);
+    sync.seek(159);
+    sync.report("after", {
+      frame: 159,
+      playing: false,
+      ready: true,
+      exact: false,
+      pending: false,
+    });
+    expect(sync.frame).toBe(159);
+    sync.report("after", {
+      frame: 159,
+      playing: false,
+      ready: true,
+      exact: true,
+      pending: true,
+    });
+    expect(sync.frame).toBe(159);
+    // Positive control: the first exact visible paint settles it at the requested changed frame.
+    sync.report("after", {
+      frame: 159,
+      playing: false,
+      ready: true,
+      exact: true,
+      pending: false,
+    });
+    expect(sync.frame).toBe(159);
+    // Live playback keeps updating once the pending seek has landed.
+    sync.play(null);
+    sync.report("after", {
+      frame: 160,
+      playing: true,
+      ready: true,
+      exact: false,
+      pending: true,
+    });
+    sync.report("after", {
+      frame: 161,
+      playing: true,
+      ready: true,
+      exact: false,
+      pending: true,
+    });
+    expect(sync.frame).toBe(161);
   });
 
   test("Play change spans every affected frame with a short lead on each side", () => {

@@ -459,7 +459,7 @@ describe("M13 pilot coverage", () => {
     );
     expect(source("../CanvasMenus.tsx")).toContain("useFocusReturn(open)");
     expect(source("./MotionPreview.tsx")).toContain(
-      "useFocusReturn(comparing, () => player.current)",
+      "useFocusReturn(comparing && active, () => player.current)",
     );
     expect(source("./MotionPreview.tsx")).toContain("r?.revise.compare && r.revise.comparing");
   });

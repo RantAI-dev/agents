@@ -344,6 +344,11 @@ describe("N04 pending seek playback and settled presentation", () => {
     expect(shouldRepaintForResize({ ...exact, exact: false }, false)).toBeNull();
     expect(shouldRepaintForResize(exact, true)).toBeNull();
     expect(shouldRepaintForResize(null, false)).toBeNull();
+    // A newer seek still pending is the frame a resize must resubmit, never the last shown 72.
+    expect(shouldRepaintForResize(exact, false, 159)).toBe(159);
+    expect(shouldRepaintForResize(exact, false, 212)).toBe(212);
+    expect(shouldRepaintForResize(null, false, 159)).toBe(159);
+    expect(shouldRepaintForResize(exact, true, 159)).toBeNull();
   });
 
   test("a new build keeps the prior complete picture until it is ready", async () => {

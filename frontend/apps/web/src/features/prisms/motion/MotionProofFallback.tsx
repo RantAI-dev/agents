@@ -13,6 +13,7 @@ import {
   type ProofSlot,
   confirmDisplayedProof,
   createProofLoader,
+  proofFingerprint,
 } from "./proof";
 import type { MotionScene } from "./scene";
 import type { MotionReview } from "./useMotionReview";
@@ -23,6 +24,10 @@ export interface MotionProofFallbackProps {
   version: number;
   buildKey: string;
   media?: MotionMedia | undefined;
+  /** Saved-build engine fingerprint; a proof of that build verifies even if this engine differs. */
+  savedEngineFingerprint?: string | null | undefined;
+  /** False while the preview sits in a hidden tab: no proof request or binding may arm. */
+  active?: boolean | undefined;
   review?: MotionReview | undefined;
   initialFrame?: number;
   failureTitle: string;
@@ -72,7 +77,7 @@ function decodeProofImage(bytes: Uint8Array): Promise<string> {
   });
 }
 
-function expectedFingerprint(): string | null {
+function runningFingerprint(): string | null {
   try {
     return engineFingerprint();
   } catch {
@@ -86,6 +91,8 @@ export function MotionProofFallback({
   version,
   buildKey,
   media,
+  savedEngineFingerprint,
+  active = true,
   review,
   initialFrame = 0,
   failureTitle,
@@ -98,10 +105,14 @@ export function MotionProofFallback({
   const [state, setState] = useState<ProofState>({ status: "loading", shown: null });
   const mediaRef = useRef(media);
   mediaRef.current = media;
-  const bindProof = review?.bindProof;
+  const sceneRef = useRef(scene);
+  sceneRef.current = scene;
+  const bindProofRef = useRef(review?.bindProof);
+  bindProofRef.current = review?.bindProof;
   const unsavedEdits = (review?.editor.ops.length ?? 0) > 0;
-  const hasProof = typeof media?.frameProof === "function" && scene !== null && !unsavedEdits;
-  const frameProof = media?.frameProof;
+  const hasProof =
+    active && typeof media?.frameProof === "function" && scene !== null && !unsavedEdits;
+  const durationFrames = scene?.durationFrames ?? 0;
   const epoch = useRef(0);
   const slot = useRef<ProofSlot>({
     epoch: 0,
@@ -113,7 +124,7 @@ export function MotionProofFallback({
   slot.current = { epoch: epoch.current, version, frame, buildKey, unsavedEdits };
   const invalidate = () => {
     epoch.current += 1;
-    bindProof?.(null);
+    bindProofRef.current?.(null);
   };
 
   // A different cut always starts at its own frame 0; the old proof is cleared by the effect.
@@ -125,26 +136,30 @@ export function MotionProofFallback({
     const mine = epoch.current;
     let disposed = false;
     const now = mediaRef.current;
+    const activeScene = sceneRef.current;
     if (
       !hasProof ||
-      !frameProof ||
       !now?.frameProof ||
-      !scene ||
+      !activeScene ||
+      activeScene.durationFrames !== durationFrames ||
       frame < 0 ||
-      frame >= scene.durationFrames
+      frame >= durationFrames
     ) {
       setState({ status: "unavailable", shown: null });
-      bindProof?.(null);
+      bindProofRef.current?.(null);
       return;
     }
     setState({ status: "loading", shown: null });
-    bindProof?.(null);
+    bindProofRef.current?.(null);
+    const expected = proofFingerprint(savedEngineFingerprint, runningFingerprint);
     const loader = createProofLoader({
       version,
       buildKey,
-      fingerprint: expectedFingerprint,
-      load: (wanted: number, signal?: AbortSignal): Promise<MotionFrameProof> =>
-        frameProof(wanted, signal),
+      fingerprint: expected,
+      load: (wanted: number, signal?: AbortSignal): Promise<MotionFrameProof> => {
+        const fn = mediaRef.current?.frameProof;
+        return fn ? fn(wanted, signal) : Promise.reject(new Error("proof_unavailable"));
+      },
       decode: decodeProofImage,
       release: (url) => {
         try {
@@ -159,7 +174,7 @@ export function MotionProofFallback({
       if (disposed || mine !== epoch.current) return;
       if (!shown) {
         setState({ status: "unavailable", shown: null });
-        bindProof?.(null);
+        bindProofRef.current?.(null);
         return;
       }
       // Decoded bytes are not yet a displayed picture: binding waits for the img onLoad below.
@@ -168,9 +183,9 @@ export function MotionProofFallback({
     return () => {
       disposed = true;
       loader.dispose();
-      bindProof?.(null);
+      bindProofRef.current?.(null);
     };
-  }, [version, buildKey, frame, scene, bindProof, hasProof, frameProof]);
+  }, [version, buildKey, frame, durationFrames, hasProof, savedEngineFingerprint]);
 
   const ready = state.status === "ready" ? state.shown : null;
   const readyEpoch = state.status === "ready" ? state.epoch : 0;
@@ -188,7 +203,7 @@ export function MotionProofFallback({
   const reportLoad = (shown: DisplayedProof, mine: number) => {
     if (mine !== epoch.current) return;
     confirmDisplayedProof(shown, { ...slot.current, epoch: mine }, slot.current, (proof) =>
-      bindProof?.(proof),
+      bindProofRef.current?.(proof),
     );
   };
   const retry = () => {

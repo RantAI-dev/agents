@@ -21,6 +21,10 @@ export interface SideState {
   frame: number;
   playing: boolean;
   ready: boolean;
+  /** The presented picture is the engine's exact output, not a live fast-path frame. */
+  exact?: boolean;
+  /** A newer request is still pending on this side. */
+  pending?: boolean;
 }
 
 /** Frames of lead-in and lead-out around a change when playing it (about half a second). */
@@ -61,7 +65,18 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
   };
   let side = initialSide;
   let target = 0;
+  /** The exact visible frame a seek/swap asked for; stale reports cannot overwrite it. */
+  let awaiting: number | null = null;
   const other = (s: CompareSide): CompareSide => (s === "before" ? "after" : "before");
+  const settledAt = (s: CompareSide, frame: number) => {
+    const state = states[s];
+    return (
+      state.ready &&
+      state.frame === frame &&
+      state.pending !== true &&
+      (state.playing === true || state.exact !== false)
+    );
+  };
 
   /** The hidden side follows only to a real counterpart; otherwise it stays where it was. */
   const follow = (from: CompareSide, frame: number) => {
@@ -93,6 +108,7 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
     /** The visible side goes to `frame`, the hidden one to its counterpart; the latest seek wins. */
     seek(frame: number) {
       target = frame;
+      awaiting = frame;
       handles.before?.pause();
       handles.after?.pause();
       handles[side]?.seek(frame);
@@ -108,6 +124,7 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
       const was = target;
       side = to;
       target = there;
+      awaiting = settledAt(to, there) ? null : there;
       handles[to]?.seek(there);
       handles[from]?.seek(was);
       return true;
@@ -122,8 +139,24 @@ export function createCompareSync(initialSide: CompareSide, counterpart: Counter
     /** A side reported its picture; a stop on the visible side brings the hidden one along. */
     report(s: CompareSide, next: SideState) {
       const was = states[s];
+      if (s !== side) {
+        states[s] = next;
+        return;
+      }
+      // A non-ready or stale report from before a seek landed never becomes the shared frame.
+      if (!next.ready) {
+        states[s] = next;
+        return;
+      }
+      if (awaiting !== null) {
+        const exact = next.playing === true || (next.exact !== false && next.pending !== true);
+        if (next.frame !== awaiting || !exact) {
+          states[s] = next;
+          return;
+        }
+        awaiting = null;
+      }
       states[s] = next;
-      if (s !== side) return;
       target = next.frame;
       if (was.playing && !next.playing) follow(s, next.frame);
     },
@@ -163,8 +196,8 @@ export interface AfterSlotState {
 export interface AfterSlotExpectation {
   buildKey: string;
   version: number;
-  /** Present for candidate slots; binds the displayed load to its digest. */
-  slotKey?: string;
+  /** Binds the displayed load to its exact candidate slot. */
+  slotKey: string;
   /** The comparison's current requested frame; initial frame 0 cannot verify before a seek. */
   targetFrame?: number;
   /** The candidate scene's frame count: out-of-range frames never verify. */
@@ -189,7 +222,7 @@ export function afterSlotReady(slot: AfterSlotState, expected: AfterSlotExpectat
   ) {
     return false;
   }
-  if (expected.slotKey !== undefined && slot.slotKey !== expected.slotKey) return false;
+  if (slot.slotKey !== expected.slotKey) return false;
   if (expected.generation !== undefined && slot.generation !== expected.generation) return false;
   if (expected.targetFrame !== undefined && slot.frame !== expected.targetFrame) return false;
   if (expected.durationFrames !== undefined && slot.frame >= expected.durationFrames) return false;

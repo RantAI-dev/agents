@@ -1,6 +1,8 @@
 // The parent's side of the engine worker: numbers each load (generation) and paint (seq), checks
 // every reply against the protocol, and drops any reply that is not for the current load or a
 // pending request. A worker that sends something unexpected cannot move the picture or a pin.
+// Rendered frames are staged by the worker and drawn on the visible surface here, only when the
+// staged token is still the current request; an in-progress superseded render is never shown.
 
 import { EngineError } from "@rantai/motion-engine";
 import {
@@ -20,15 +22,43 @@ export interface WorkerLike {
   terminate(): void;
 }
 
+/** The visible canvas surface the presenter draws committed frames onto (main thread). */
+export interface FrameSurface {
+  width: number;
+  height: number;
+  getContext(contextId: "2d"): {
+    putImageData(image: ImageData, dx: number, dy: number): void;
+    drawImage(image: CanvasImageSource, dx: number, dy: number): void;
+  } | null;
+}
+
+export interface EngineClientOptions {
+  /** Shared absolute clock for receipt-to-visible-commit timing; defaults to epoch milliseconds. */
+  now?: (() => number) | undefined;
+}
+
+/** Monotonic-enough cross-realm clock: both page and worker add performance.now() to timeOrigin. */
+export function epochNow(): number {
+  if (typeof performance !== "undefined") return performance.timeOrigin + performance.now();
+  return Date.now();
+}
+
 interface Pending<T> {
   resolve: (value: T) => void;
   reject: (error: EngineError) => void;
 }
 
+interface PendingPaint extends Pending<{ exact: boolean; ms: number }> {
+  frame: number;
+  mode: PaintMode;
+  width: number;
+  height: number;
+}
+
 export interface EngineClient {
   init(
     assets: Promise<{ module: WebAssembly.Module; fonts: FontBytes[] }>,
-    canvas: OffscreenCanvas | null,
+    surface: FrameSurface | null,
   ): void;
   /** Supersedes any earlier load; resolves when the worker is ready to paint this scene. */
   load(
@@ -36,7 +66,7 @@ export interface EngineClient {
     maxSchema: number,
     stills: StillBytes[],
   ): Promise<{ durationFrames: number }>;
-  /** Resolves once the frame is committed to the canvas. */
+  /** Resolves once the current frame is visibly committed to the presenter surface. */
   paint(
     frame: number,
     mode: PaintMode,
@@ -52,11 +82,24 @@ export interface EngineClient {
   dispose(): void;
 }
 
-export function createEngineClient(worker: WorkerLike): EngineClient {
+function closeBitmap(m: { bitmap: ImageBitmap | null }): void {
+  try {
+    m.bitmap?.close();
+  } catch {
+    // Already closed or not closable; nothing else to release.
+  }
+}
+
+export function createEngineClient(
+  worker: WorkerLike,
+  options: EngineClientOptions = {},
+): EngineClient {
   let generation = 0;
   let seq = 0;
   let nextId = 0;
   let broken: EngineError | null = null;
+  let surface: FrameSurface | null = null;
+  const now = options.now ?? epochNow;
   // Requests made while the engine assets are still downloading wait for `init` to go first.
   let initialized = false;
   const outbox: ToWorker[] = [];
@@ -65,7 +108,7 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
     else outbox.push(message);
   };
   let loading: (Pending<{ durationFrames: number }> & { generation: number }) | null = null;
-  const paints = new Map<number, Pending<{ exact: boolean; ms: number }>>();
+  const paints = new Map<number, PendingPaint>();
   const queries = new Map<number, Pending<unknown>>();
   const stills = new Map<
     number,
@@ -83,6 +126,24 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
     stills.clear();
   };
 
+  const present = (m: Extract<FromWorker, { type: "staged" }>): EngineError | null => {
+    if (!surface) return null;
+    try {
+      if (surface.width !== m.width) surface.width = m.width;
+      if (surface.height !== m.height) surface.height = m.height;
+      const ctx = surface.getContext("2d");
+      if (!ctx) return new EngineError("paint_failed");
+      if (m.pixels) ctx.putImageData(new ImageData(m.pixels, m.width, m.height), 0, 0);
+      else if (m.bitmap) ctx.drawImage(m.bitmap, 0, 0);
+      else return new EngineError("paint_failed");
+      return null;
+    } catch {
+      return new EngineError("paint_failed");
+    } finally {
+      if (m.bitmap) closeBitmap(m);
+    }
+  };
+
   const receive = (m: FromWorker) => {
     switch (m.type) {
       case "ready":
@@ -91,10 +152,22 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
           loading = null;
         }
         return;
-      case "painted": {
-        if (m.generation !== generation) return;
+      case "staged": {
+        if (m.generation !== generation) {
+          closeBitmap(m);
+          return;
+        }
         const pending = paints.get(m.seq);
-        if (!pending) return;
+        if (
+          !pending ||
+          pending.frame !== m.frame ||
+          pending.mode !== m.mode ||
+          pending.width !== m.width ||
+          pending.height !== m.height
+        ) {
+          closeBitmap(m);
+          return;
+        }
         // The worker paints in order; an older paint that is still waiting was superseded.
         for (const s of [...paints.keys()])
           if (s < m.seq) {
@@ -102,7 +175,12 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
             paints.delete(s);
           }
         paints.delete(m.seq);
-        pending.resolve({ exact: m.exact, ms: m.ms });
+        const error = present(m);
+        if (error) {
+          pending.reject(error);
+          return;
+        }
+        pending.resolve({ exact: m.exact, ms: Math.max(0, now() - m.receivedAt) });
         return;
       }
       case "result":
@@ -140,12 +218,14 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
   const refuse = <T>() => Promise.reject<T>(broken ?? new EngineError("engine_unavailable"));
 
   return {
-    init(assets, canvas) {
+    init(assets, nextSurface) {
+      surface = nextSurface;
       assets.then(
         ({ module, fonts }) => {
           if (broken) return;
-          // Fonts are copied, not moved: the page engine keeps its own.
-          worker.postMessage({ type: "init", module, fonts, canvas }, canvas ? [canvas] : []);
+          // Fonts are copied, not moved: the page engine keeps its own. The worker paints into
+          // its own staging surface; the visible surface never leaves this realm.
+          worker.postMessage({ type: "init", module, fonts, canvas: null }, []);
           initialized = true;
           for (const message of outbox.splice(0)) worker.postMessage(message);
         },
@@ -175,7 +255,7 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
       seq += 1;
       const mine = seq;
       return new Promise((resolve, reject) => {
-        paints.set(mine, { resolve, reject });
+        paints.set(mine, { resolve, reject, frame, mode, width, height });
         post({ type: "render", seq: mine, frame, width, height, mode });
       });
     },

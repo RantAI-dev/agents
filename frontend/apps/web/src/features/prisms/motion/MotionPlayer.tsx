@@ -42,6 +42,10 @@ export interface MotionPlayerProps {
   opening?: { at: number | null } | undefined;
   /** The player region, for returning focus to the film. */
   sectionRef?: Ref<HTMLElement> | undefined;
+  /** Saved-build engine fingerprint for proof fallback verification when engines differ. */
+  savedEngineFingerprint?: string | null | undefined;
+  /** False in a hidden tab: the proof fallback must not load or bind a frame. */
+  active?: boolean | undefined;
 }
 
 function ToolButton({
@@ -131,6 +135,8 @@ export function MotionPlayer({
   review,
   opening,
   sectionRef,
+  savedEngineFingerprint,
+  active = true,
 }: MotionPlayerProps) {
   const stage = useMotionStage(scene, { buildKey, version, media, opening });
   const [rate, setRate] = useState(1);
@@ -349,6 +355,8 @@ export function MotionPlayer({
               version={version}
               buildKey={buildKey}
               media={media}
+              savedEngineFingerprint={savedEngineFingerprint}
+              active={active}
               review={reviewHere}
               initialFrame={frame}
               failureTitle="This film can't play right now"
