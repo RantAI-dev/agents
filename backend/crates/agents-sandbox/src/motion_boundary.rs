@@ -32,8 +32,41 @@ pub fn motion_limits_from_env() -> (String, String) {
     )
 }
 
+/// Docker container name for one render attempt: job id plus attempt, sanitised to Docker's
+/// name character set and a bounded length.
+#[must_use]
+pub fn container_name(job_id: &str, attempt: i32) -> String {
+    let mut sanitized = String::new();
+    for ch in job_id.chars() {
+        if ch.is_ascii_alphanumeric() {
+            sanitized.push(ch.to_ascii_lowercase());
+        } else if !sanitized.is_empty() && !sanitized.ends_with('-') {
+            sanitized.push('-');
+        }
+    }
+    let attempt = attempt.max(0);
+    let suffix = format!("-{attempt}");
+    let prefix = "motion-render-";
+    let max_id = 63usize.saturating_sub(prefix.len() + suffix.len());
+    let trimmed = sanitized.trim_matches('-');
+    let id_part: String = trimmed.chars().take(max_id).collect();
+    let id_part = id_part.trim_end_matches('-');
+    if id_part.is_empty() {
+        format!("{prefix}job{suffix}")
+    } else {
+        format!("{prefix}{id_part}{suffix}")
+    }
+}
+
+/// Arguments that force-remove one named render container.
+#[must_use]
+pub fn docker_remove_args(name: &str) -> Vec<OsString> {
+    vec!["rm".into(), "-f".into(), name.into()]
+}
+
 /// One render child container: image, host job directories, limits and child environment.
 pub struct MotionRenderBoundary<'a> {
+    pub name: &'a str,
     pub image: &'a str,
     pub in_dir: &'a Path,
     pub out_dir: &'a Path,
@@ -51,6 +84,8 @@ impl MotionRenderBoundary<'_> {
         let mut args: Vec<OsString> = [
             "run",
             "--rm",
+            "--name",
+            self.name,
             "--network=none",
             "--read-only",
             "--cap-drop=ALL",
@@ -98,6 +133,7 @@ mod tests {
     fn docker_args_match_section_7_6() {
         let env = [("MOTION_ENCODER", "libx264".to_owned())];
         let args = MotionRenderBoundary {
+            name: "motion-render-job-1",
             image: "img@sha256:00",
             in_dir: Path::new("/j/in"),
             out_dir: Path::new("/j/out"),
@@ -112,11 +148,37 @@ mod tests {
             .collect();
         assert_eq!(
             args.join(" "),
-            "run --rm --network=none --read-only --cap-drop=ALL \
+            "run --rm --name motion-render-job-1 --network=none --read-only --cap-drop=ALL \
              --security-opt=no-new-privileges --pids-limit=256 --user=65534:65534 \
              --tmpfs=/work:rw,nosuid,size=2g --memory=6144m --cpus=4 -v /j/in:/in:ro \
              -v /j/out:/out:rw -e MOTION_RENDER_IN=/in -e MOTION_RENDER_OUT=/out \
              -e MOTION_ENCODER=libx264 img@sha256:00"
         );
+    }
+
+    #[test]
+    fn container_name_sanitizes_job_id_and_attempt() {
+        assert_eq!(
+            container_name("Job_42/Weird ID", 3),
+            "motion-render-job-42-weird-id-3"
+        );
+        assert_eq!(container_name("", 1), "motion-render-job-1");
+        let long = container_name(&"A".repeat(100), 2);
+        assert!(long.len() <= 63, "docker name too long: {}", long.len());
+        assert!(long.starts_with("motion-render-"));
+        assert!(long.ends_with("-2"));
+        assert!(
+            long.chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        );
+    }
+
+    #[test]
+    fn remove_args_force_remove_named_container() {
+        let args: Vec<String> = docker_remove_args("motion-render-job-1")
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["rm", "-f", "motion-render-job-1"]);
     }
 }

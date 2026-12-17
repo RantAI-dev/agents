@@ -5,11 +5,19 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use agents_sandbox::motion_boundary::{
-    MotionRenderBoundary, is_digest_pinned, motion_limits_from_env,
+    MotionRenderBoundary, container_name, is_digest_pinned, motion_limits_from_env,
 };
+
+static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn next_container_name() -> String {
+    let sequence = RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    container_name(&format!("eval-{}-{sequence}", std::process::id()), 0)
+}
 use serde_json::{Value, json};
 
 /// Where the render child runs.
@@ -91,9 +99,11 @@ impl ChildRunner {
                     ("MOTION_RENDER_CPUS", cpus.clone()),
                     ("MOTION_ENCODER", "libx264".to_owned()),
                 ];
+                let name = next_container_name();
                 let mut command = Command::new(docker);
                 command.args(
                     MotionRenderBoundary {
+                        name: &name,
                         image,
                         in_dir,
                         out_dir,

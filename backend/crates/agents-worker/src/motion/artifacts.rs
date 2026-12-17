@@ -337,7 +337,14 @@ pub async fn render_motion_artifacts(
             return Err(code);
         }
     };
-    let prepared = match render_prepare(body.as_bytes(), &sources).await {
+    let prepared = match render_prepare(
+        body.as_bytes(),
+        &sources,
+        &format!("{prism_id}-v{version}"),
+        claim.attempts,
+    )
+    .await
+    {
         Ok(prepared) => prepared,
         Err(RenderFailure { code }) => {
             mark_failure(pool, tenant, prism_id, version, claim, code).await;
@@ -649,7 +656,14 @@ pub async fn render_motion_proposal_artifacts(
             return Err(code);
         }
     };
-    let prepared = match render_prepare(body.as_bytes(), &sources).await {
+    let prepared = match render_prepare(
+        body.as_bytes(),
+        &sources,
+        &format!("{prism_id}-p-{proposal_id}"),
+        claim.attempts,
+    )
+    .await
+    {
         Ok(prepared) => prepared,
         Err(RenderFailure { code }) => {
             mark_proposal_failure(pool, tenant, prism_id, proposal_id, claim, code).await;
