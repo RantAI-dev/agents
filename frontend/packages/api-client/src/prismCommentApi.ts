@@ -50,10 +50,14 @@ export function createPrismCommentMethods(
       rootId: string,
       version: number,
       body: Schemas["PutPrismCommentPlacementRequest"],
+      idempotencyKey: string,
     ) =>
       unwrap(
         client.PUT("/v1/prisms/{id}/comments/{rootId}/placements/{version}", {
-          params: { path: { id, rootId, version } },
+          params: {
+            path: { id, rootId, version },
+            header: { "Idempotency-Key": idempotencyKey },
+          },
           body,
         }),
       ),

@@ -43,6 +43,7 @@ pub(crate) mod motion_storyboard_turn;
 mod motion_storyboard_validate;
 pub mod prism_checks;
 mod prism_comment_motion;
+mod prism_comment_placement;
 mod prism_comment_store;
 mod prism_comment_support;
 pub(crate) mod prism_comments;
@@ -74,6 +75,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(prisms::router())
         .merge(prism_comments::router())
+        .merge(prism_comment_placement::router())
         .merge(prism_motion_media::router())
         .merge(motion_proposals::router())
         .merge(motion_exports::router())

@@ -20,6 +20,7 @@ import {
   sendReply,
   splitDraft,
   withBounds,
+  withChangedKey,
 } from "./composer";
 import { type EngineState, type SceneCheck, geometryCache } from "./engine";
 import type { MotionGeometry } from "./geometry";
@@ -370,13 +371,16 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     edit: (patch: Partial<Pick<MotionDraft, "text" | "choiceId">>) => {
       if (!s.draft) return;
       const clear = s.status.kind === "failed" && !s.status.retry;
-      set({ draft: { ...s.draft, ...patch }, ...(clear ? { status: EDITING } : {}) });
+      const draft = withChangedKey(s.draft, { ...s.draft, ...patch });
+      set({ draft, ...(clear ? { status: EDITING } : {}) });
     },
     setBounds: (start: number, endExclusive: number) => {
-      if (s.draft) set({ draft: withBounds(s.draft, start, endExclusive) });
+      if (s.draft) {
+        set({ draft: withChangedKey(s.draft, withBounds(s.draft, start, endExclusive)) });
+      }
     },
     setRange: (range: FrameRange) => {
-      if (s.draft) set({ draft: { ...s.draft, range } });
+      if (s.draft) set({ draft: withChangedKey(s.draft, { ...s.draft, range }) });
     },
     mark: (kind: "in" | "out", frame: number) => {
       if (!s.draft) return false;
@@ -389,7 +393,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
         );
         return false;
       }
-      set({ draft: next });
+      set({ draft: withChangedKey(s.draft, next) });
       return true;
     },
     post,

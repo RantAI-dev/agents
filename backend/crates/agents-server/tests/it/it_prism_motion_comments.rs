@@ -1299,7 +1299,7 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
             &placement_path,
             Some(&fx.tok_viewer),
             Some(json!({"anchor": v2_anchor, "expectedPlacementRevision": 0})),
-            None,
+            Some(&format!("viewer-repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
@@ -1310,7 +1310,7 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
             &placement_path,
             Some(&fx.tok_owner),
             Some(json!({"anchor": v2_anchor, "expectedPlacementRevision": 0})),
-            None,
+            Some(&format!("repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{placed_value}");
@@ -1323,7 +1323,7 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
             &placement_path,
             Some(&fx.tok_owner),
             Some(json!({"anchor": v2_anchor, "expectedPlacementRevision": 0})),
-            None,
+            Some(&format!("stale-repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::CONFLICT, "{stale}");
@@ -1333,7 +1333,7 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
             &placement_path,
             Some(&fx.tok_owner),
             Some(json!({"anchor": v2_anchor, "expectedPlacementRevision": 1})),
-            None,
+            Some(&format!("repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{repinned_value}");
@@ -1352,7 +1352,7 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
             &original_path,
             Some(&fx.tok_owner),
             Some(json!({"anchor": changed_anchor, "expectedPlacementRevision": 1})),
-            None,
+            Some(&format!("original-repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
@@ -1362,7 +1362,7 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
             &original_path,
             Some(&fx.tok_owner),
             Some(json!({"anchor": root.anchor, "expectedPlacementRevision": 1})),
-            None,
+            Some(&format!("original-repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{original_value}");
@@ -1406,7 +1406,7 @@ async fn motion_placements_tenancy_and_invite_scope() -> Result<(), Box<dyn Erro
             &placement_path,
             Some(&fx.tok_outsider),
             Some(json!({"anchor": v2_anchor, "expectedPlacementRevision": 2})),
-            None,
+            Some(&format!("outsider-repin-{}", Uuid::now_v7())),
         )
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");

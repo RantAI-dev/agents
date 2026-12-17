@@ -20,15 +20,15 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::dto::{
-    CreatePrismCommentRequest, PrismCommentDto, PrismCommentPlacementDto, PrismCommentsQuery,
-    PrismCommentsResponse, PutPrismCommentPlacementRequest, UpdatePrismCommentRequest,
+    CreatePrismCommentRequest, PrismCommentDto, PrismCommentsQuery, PrismCommentsResponse,
+    UpdatePrismCommentRequest,
 };
 use super::idempotency;
 use super::prism_comment_motion::{load_version_film, validate_motion_anchor};
 use super::prism_comment_store::fetch_roots;
 use super::prism_comment_support::{
     assemble_page, clean_body, comment_scope, insert_exact_placement, invalid, load_comment_dto,
-    member_author, page_limit, parse_anchor_kind, placement_dto, require_live_prism,
+    member_author, page_limit, parse_anchor_kind, require_live_prism,
 };
 pub(crate) use super::prism_invite_comments::{create_invite_comment, list_invite_comments};
 use super::shared::{authenticate, authorize, tenant_tx};
@@ -760,203 +760,10 @@ async fn delete_prism_comment(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
-#[utoipa::path(
-    put, path = "/v1/prisms/{id}/comments/{rootId}/placements/{version}", tag = "prisms",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path), ("rootId" = Uuid, Path), ("version" = i32, Path)),
-    request_body = PutPrismCommentPlacementRequest,
-    responses(
-        (status = 200, body = PrismCommentPlacementDto),
-        (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)
-    )
-)]
-async fn put_prism_comment_placement(
-    State(state): State<AppState>,
-    Path((id, root_id, version)): Path<(Uuid, Uuid, i32)>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    payload: Result<Json<PutPrismCommentPlacementRequest>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let req = match super::motion_body::parse_json(payload) {
-        Ok(value) => value,
-        Err(err) => return err.into_response(&request_id::current()),
-    };
-    let result: ApiResult = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let raw_anchor = req.anchor.ok_or_else(invalid)?;
-        if !raw_anchor.is_object() {
-            return Err(invalid());
-        }
-        let expected = req.expected_placement_revision.ok_or_else(invalid)?;
-        if expected < 0 || version <= 0 {
-            return Err(invalid());
-        }
-        let mut tx = tenant_tx(&state, &principal).await?;
-        authorize(
-            &mut tx,
-            &authz_req(principal.user_id, id, "view", AccessLevel::View),
-            ErrorCode::NotFound,
-        )
-        .await?;
-        super::motion_gate::require_motion_review_if_motion(
-            tx.conn(),
-            principal.tenant_id,
-            id,
-        )
-        .await?;
-        let can_edit = RbacStore::authorize(
-            &mut tx,
-            &authz_req(principal.user_id, id, "edit", AccessLevel::Edit),
-        )
-        .await
-        .map(|d| matches!(d, AuthzDecision::Allow))
-        .unwrap_or(false);
-        if !can_edit {
-            return Err(ApiError::new(ErrorCode::PermissionDenied));
-        }
-        let tenant = principal.tenant_id.as_uuid();
-        require_live_prism(tx.conn(), tenant, id).await?;
-        let root: Option<(i32, String, Value)> = sqlx::query_as(
-            "SELECT version, anchor_kind, anchor_json \
-             FROM prism_comments \
-             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 AND parent_id IS NULL \
-             FOR UPDATE",
-        )
-        .bind(tenant)
-        .bind(id)
-        .bind(root_id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        let Some((root_version, root_kind, root_anchor)) = root else {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        };
-        if root_kind != "motion" {
-            return Err(invalid());
-        }
-        let existing: Option<(i32, String, Value)> = sqlx::query_as(
-            "SELECT placement_revision, mapping_state, provenance_json \
-             FROM prism_comment_placements \
-             WHERE tenant_id = $1 AND prism_id = $2 AND root_id = $3 AND version = $4 \
-             FOR UPDATE",
-        )
-        .bind(tenant)
-        .bind(id)
-        .bind(root_id)
-        .bind(version)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        let current_revision = existing.as_ref().map_or(0, |(revision, _, _)| *revision);
-        if expected != current_revision {
-            return Err(ApiError::new(ErrorCode::Conflict)
-                .message("The placement changed. Refresh and try again."));
-        }
-        let film = load_version_film(&state, tx.conn(), tenant, id, version).await?;
-        let anchor = validate_motion_anchor(&film, &raw_anchor)?;
-        let (mapping_state, provenance) = if version == root_version {
-            let existing_state = existing.as_ref().map(|(_, state, _)| state.as_str());
-            if anchor != root_anchor || existing_state.is_some_and(|state| state != "exact") {
-                return Err(invalid());
-            }
-            let provenance = existing
-                .as_ref()
-                .map_or_else(|| json!({"source": "original", "actorUserId": Value::Null}), |(_, _, value)| value.clone());
-            ("exact", provenance)
-        } else {
-            (
-                "manually_pinned",
-                json!({
-                    "source": "manual_pin",
-                    "actorUserId": principal.user_id.as_uuid(),
-                    "previousRevision": current_revision,
-                }),
-            )
-        };
-        let (returned_anchor, returned_state, placement_revision, returned_provenance, updated_at): (
-            Value,
-            String,
-            i32,
-            Value,
-            chrono::DateTime<chrono::Utc>,
-        ) = if existing.is_some() {
-            sqlx::query_as(
-                "UPDATE prism_comment_placements \
-                 SET anchor_json = $5, mapping_state = $6, provenance_json = $7, \
-                     placement_revision = placement_revision + 1, updated_at = now() \
-                 WHERE tenant_id = $1 AND prism_id = $2 AND root_id = $3 AND version = $4 \
-                 RETURNING anchor_json, mapping_state, placement_revision, provenance_json, updated_at",
-            )
-            .bind(tenant)
-            .bind(id)
-            .bind(root_id)
-            .bind(version)
-            .bind(&anchor)
-            .bind(mapping_state)
-            .bind(&provenance)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| internal())?
-        } else {
-            sqlx::query_as(
-                "INSERT INTO prism_comment_placements \
-                   (tenant_id, prism_id, root_id, version, anchor_json, mapping_state, \
-                    placement_revision, provenance_json) \
-                 VALUES ($1, $2, $3, $4, $5, $6, 1, $7) \
-                 RETURNING anchor_json, mapping_state, placement_revision, provenance_json, updated_at",
-            )
-            .bind(tenant)
-            .bind(id)
-            .bind(root_id)
-            .bind(version)
-            .bind(&anchor)
-            .bind(mapping_state)
-            .bind(&provenance)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| internal())?
-        };
-        let dto = placement_dto(
-            version,
-            returned_anchor,
-            returned_state,
-            placement_revision,
-            returned_provenance,
-            updated_at,
-        );
-        AuditStore::record(
-            &mut tx,
-            &AuditRecordInput {
-                actor_user_id: Some(principal.user_id),
-                ip_addr: None,
-                request_id: request_id::current(),
-                action: "prism.comment.placement.updated".to_owned(),
-                resource_kind: "prism".to_owned(),
-                resource_id: Some(id),
-                outcome: AuditOutcome::Allowed,
-                metadata: json!({
-                    "commentId": root_id,
-                    "version": version,
-                    "placementRevision": placement_revision,
-                    "mappingState": mapping_state,
-                }),
-            },
-        )
-        .await
-        .map_err(|_| internal())?;
-        tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(dto).into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
-}
-
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_prism_comments, create_prism_comment))
         .routes(routes!(update_prism_comment, delete_prism_comment))
-        .routes(routes!(put_prism_comment_placement))
         .layer(axum::extract::DefaultBodyLimit::max(
             super::motion_body::MOTION_JSON_BODY_LIMIT,
         ))

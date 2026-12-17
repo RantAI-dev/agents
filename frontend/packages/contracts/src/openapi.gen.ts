@@ -16003,7 +16003,10 @@ export interface operations {
     put_prism_comment_placement: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Scopes replay of one placement re-pin */
+                "Idempotency-Key": string;
+            };
             path: {
                 id: string;
                 rootId: string;
@@ -16025,6 +16028,7 @@ export interface operations {
                     "application/json": components["schemas"]["PrismCommentPlacementDto"];
                 };
             };
+            /** @description Invalid request or missing Idempotency-Key */
             400: {
                 headers: {
                     [name: string]: unknown;

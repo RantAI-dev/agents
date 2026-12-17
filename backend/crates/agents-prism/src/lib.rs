@@ -7,6 +7,7 @@ pub mod motion;
 pub mod motion_build;
 pub mod motion_lineage;
 pub mod motion_mapping;
+pub mod motion_mapping_chain;
 pub mod patching;
 pub mod svg;
 
@@ -28,6 +29,7 @@ pub use motion_lineage::{
     derive_lineage, derive_lineage_json, identity_lineage, map_shot_interval,
 };
 pub use motion_mapping::{MappingOutcome, MappingState, map_motion_anchor};
+pub use motion_mapping_chain::map_motion_anchor_across_versions;
 pub use patching::{
     CommentBridgeHandshake, PatchOptions, RidPatchOp, apply_data_rid_patches,
     apply_data_rid_patches_with_options, verify_bridge_message,

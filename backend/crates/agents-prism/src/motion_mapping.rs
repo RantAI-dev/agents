@@ -60,7 +60,7 @@ impl MappingOutcome {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AnchorInput {
+pub(crate) struct AnchorInput {
     schema: i64,
     scene_id: String,
     start_frame: i64,
@@ -74,7 +74,7 @@ struct AnchorInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TargetInput {
+pub(crate) struct TargetInput {
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -86,22 +86,22 @@ struct TargetInput {
 }
 
 #[derive(Debug, Clone)]
-enum Target {
+pub(crate) enum Target {
     Layer { layer_id: String, local: [f64; 2] },
     Point { stage: [f64; 2] },
     Frame,
 }
 
 #[derive(Debug, Clone)]
-struct ParsedAnchor {
-    schema: i64,
-    scene_id: String,
-    start_frame: i64,
-    end_frame_exclusive: i64,
-    reference_frame: i64,
-    scene_offset_frames: i64,
-    fps: i64,
-    target: Target,
+pub(crate) struct ParsedAnchor {
+    pub(crate) schema: i64,
+    pub(crate) scene_id: String,
+    pub(crate) start_frame: i64,
+    pub(crate) end_frame_exclusive: i64,
+    pub(crate) reference_frame: i64,
+    pub(crate) scene_offset_frames: i64,
+    pub(crate) fps: i64,
+    pub(crate) target: Target,
 }
 
 fn finite_pair(pair: [f64; 2]) -> bool {
@@ -112,7 +112,7 @@ fn valid_stage(pair: [f64; 2]) -> bool {
     finite_pair(pair) && pair.iter().all(|value| (0.0..=1.0).contains(value))
 }
 
-fn parse_anchor(raw: &Value) -> Option<ParsedAnchor> {
+pub(crate) fn parse_anchor(raw: &Value) -> Option<ParsedAnchor> {
     let input: AnchorInput = serde_json::from_value(raw.clone()).ok()?;
     if input.schema != 1 {
         return None;
@@ -165,7 +165,7 @@ fn parse_anchor(raw: &Value) -> Option<ParsedAnchor> {
     })
 }
 
-fn canonical_json(
+pub(crate) fn canonical_json(
     anchor: &ParsedAnchor,
     scene_id: &str,
     frames: (i64, i64, i64, i64),
@@ -185,15 +185,15 @@ fn canonical_json(
     })
 }
 
-fn find_shot<'a>(scene: &'a Scene, id: &str) -> Option<&'a Shot> {
+pub(crate) fn find_shot<'a>(scene: &'a Scene, id: &str) -> Option<&'a Shot> {
     scene.scenes.iter().find(|shot| shot.id == id)
 }
 
-fn find_layer<'a>(shot: &'a Shot, id: &str) -> Option<&'a Layer> {
+pub(crate) fn find_layer<'a>(shot: &'a Shot, id: &str) -> Option<&'a Layer> {
     shot.layers.iter().find(|layer| layer.id == id)
 }
 
-fn ancestors<'a>(shot: &'a Shot, layer: &Layer) -> Vec<&'a Layer> {
+pub(crate) fn ancestors<'a>(shot: &'a Shot, layer: &Layer) -> Vec<&'a Layer> {
     let mut out = Vec::new();
     let mut current = layer.parent.as_deref();
     let mut guard = 0;
@@ -249,15 +249,15 @@ fn transition_descriptor(
     )
 }
 
-struct ShotTiming<'a> {
-    scene: &'a Scene,
-    shot: &'a Shot,
-    index: usize,
-    start: i64,
-    end: i64,
+pub(crate) struct ShotTiming<'a> {
+    pub(crate) scene: &'a Scene,
+    pub(crate) shot: &'a Shot,
+    pub(crate) index: usize,
+    pub(crate) start: i64,
+    pub(crate) end: i64,
 }
 
-fn transition_changed(old: &ShotTiming<'_>, new: &ShotTiming<'_>) -> bool {
+pub(crate) fn transition_changed(old: &ShotTiming<'_>, new: &ShotTiming<'_>) -> bool {
     let old_transition = old.shot.transition.as_ref();
     let new_transition = new.shot.transition.as_ref();
     if old_transition.is_none() && new_transition.is_none() {
@@ -277,20 +277,35 @@ fn transition_changed(old: &ShotTiming<'_>, new: &ShotTiming<'_>) -> bool {
     old_desc != new_desc || old_window != new_window
 }
 
-fn asset_of<'a>(scene: &'a Scene, layer: &Layer) -> Option<&'a Asset> {
+pub(crate) fn asset_of<'a>(scene: &'a Scene, layer: &Layer) -> Option<&'a Asset> {
     let id = layer.asset.as_deref()?;
     scene.assets.iter().find(|asset| asset.id == id)
 }
 
-fn image_assets<'a>(scene: &'a Scene, shot: &'a Shot) -> BTreeMap<&'a str, Option<&'a Asset>> {
+pub(crate) type ImageMedia<'a> = (Option<&'a Asset>, Option<&'a [i64]>, Option<&'a str>);
+
+/// Image identity plus the crop/fit that decides what a stage point sees under it.
+pub(crate) fn image_media<'a>(
+    scene: &'a Scene,
+    shot: &'a Shot,
+) -> BTreeMap<&'a str, ImageMedia<'a>> {
     shot.layers
         .iter()
         .filter(|layer| layer.layer_type == "image")
-        .map(|layer| (layer.id.as_str(), asset_of(scene, layer)))
+        .map(|layer| {
+            (
+                layer.id.as_str(),
+                (
+                    asset_of(scene, layer),
+                    layer.crop.as_deref(),
+                    layer.fit.as_deref(),
+                ),
+            )
+        })
         .collect()
 }
 
-fn validate_layer_target(
+pub(crate) fn validate_layer_target(
     film: &Film,
     shot_id: &str,
     frame: i64,
@@ -480,8 +495,8 @@ pub fn map_motion_anchor(
             json!({ "type": "frame" })
         }
         Target::Point { stage } => {
-            let old_images = image_assets(source_scene, old_shot);
-            let new_images = image_assets(target_scene, new_shot);
+            let old_images = image_media(source_scene, old_shot);
+            let new_images = image_media(target_scene, new_shot);
             if old_images != new_images {
                 return MappingOutcome::review(source_anchor, "changed_image");
             }
@@ -496,6 +511,9 @@ pub fn map_motion_anchor(
             };
             if old_layer.layer_type != new_layer.layer_type {
                 return MappingOutcome::review(source_anchor, "layer_type_changed");
+            }
+            if old_layer.crop != new_layer.crop || old_layer.fit != new_layer.fit {
+                return MappingOutcome::review(source_anchor, "crop_changed");
             }
             if old_layer.parent != new_layer.parent {
                 return MappingOutcome::review(source_anchor, "parent_changed");
@@ -514,6 +532,9 @@ pub fn map_motion_anchor(
                 }
                 if old_parent.mask != new_parent.mask {
                     return MappingOutcome::review(source_anchor, "mask_changed");
+                }
+                if old_parent.crop != new_parent.crop || old_parent.fit != new_parent.fit {
+                    return MappingOutcome::review(source_anchor, "crop_changed");
                 }
             }
             if old_layer.mask != new_layer.mask {
@@ -597,7 +618,7 @@ pub fn map_motion_anchor(
     }
 }
 
-fn raw_target_stage(raw: &Value) -> Option<[f64; 2]> {
+pub(crate) fn raw_target_stage(raw: &Value) -> Option<[f64; 2]> {
     let input: TargetInput = serde_json::from_value(raw.get("target")?.clone()).ok()?;
     matches!(input.kind.as_str(), "layer" | "point")
         .then_some(input.stage)

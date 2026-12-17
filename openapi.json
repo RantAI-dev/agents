@@ -11002,6 +11002,15 @@
               "type": "integer",
               "format": "int32"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Scopes replay of one placement re-pin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -11026,7 +11035,7 @@
             }
           },
           "400": {
-            "description": ""
+            "description": "Invalid request or missing Idempotency-Key"
           },
           "401": {
             "description": ""

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { errorEnvelope } from "../../../lib/testing";
+import { type SeenRequest, errorEnvelope, json } from "../../../lib/testing";
 import { MotionComposer } from "./MotionComposer";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 import { MotionThreads } from "./MotionThreads";
@@ -10,6 +10,7 @@ import { ALL_ON, resetMotionSwitches } from "./switches";
 import {
   PRISM_ID,
   memoryStorage,
+  placedRoot,
   reviewFilm,
   reviewHarness,
   testGeometry,
@@ -291,5 +292,73 @@ describe("review paused by the server", () => {
     expect(html).toContain("On it");
     expect(html).toContain(PAUSED);
     expect(html).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>Post reply</);
+  });
+});
+
+describe("N15 re-pin idempotency key", () => {
+  test("re-pin PUT sends the durable draft key; retry reuses it and a changed target gets a new key", async () => {
+    const puts: SeenRequest[] = [];
+    let fail = true;
+    const h = reviewHarness({
+      versions: [versionOf(1), versionOf(2)],
+      version: 2,
+      route: (req) => {
+        if (req.method !== "PUT" || !req.path.includes("/placements/")) return null;
+        puts.push(req);
+        if (fail) {
+          fail = false;
+          return errorEnvelope(503, "internal", "Try again");
+        }
+        const body = req.body as { anchor: unknown; expectedPlacementRevision: number };
+        return json(
+          {
+            version: 2,
+            anchor: body.anchor,
+            mappingState: "manually_pinned",
+            placementRevision: body.expectedPlacementRevision + 1,
+            provenance: { source: "manual_pin" },
+            updatedAt: "2026-12-16T10:00:00.000Z",
+          },
+          200,
+        );
+      },
+    });
+    h.state.comments = [
+      placedRoot("r1", "Re-pin me", { version: 2, layerId: "reveal_label", frame: 60 }),
+    ];
+    h.snap().bindFreeze(() => ({ version: 2, buildKey: "p:2", frame: 60 }));
+    h.snap().startRepin("r1");
+    expect(h.snap().draft?.repin).toEqual({ rootId: "r1", expectedRevision: 1 });
+    const key = h.snap().draft?.key;
+    expect(key).toBeTruthy();
+    await h.snap().post();
+    expect(h.snap().status).toMatchObject({ kind: "failed", retry: true });
+    expect(h.snap().draft?.key).toBe(key ?? "missing");
+    await h.snap().post();
+    expect(puts).toHaveLength(2);
+    expect(puts[0]?.headers.get("Idempotency-Key")).toBe(key ?? "");
+    expect(puts[1]?.headers.get("Idempotency-Key")).toBe(key ?? "");
+    expect(puts[1]?.body).toEqual(puts[0]?.body);
+    expect((puts[0]?.body as { expectedPlacementRevision: number }).expectedPlacementRevision).toBe(
+      1,
+    );
+    expect(h.snap().draft).toBeNull();
+
+    // A fresh re-pin is a new intent: editing its target rotates the key, while retry reuses it.
+    h.snap().startRepin("r1");
+    const firstIntent = h.snap().draft;
+    if (!firstIntent) throw new Error("no re-pin draft");
+    const otherChoice = firstIntent.choices.find((choice) => choice.id !== firstIntent.choiceId);
+    if (!otherChoice) throw new Error("no alternate target");
+    h.snap().edit({ choiceId: otherChoice.id });
+    expect(h.snap().draft?.key).not.toBe(firstIntent.key);
+    const changedKey = h.snap().draft?.key;
+    fail = true;
+    await h.snap().post();
+    expect(h.snap().status).toMatchObject({ kind: "failed", retry: true });
+    await h.snap().post();
+    expect(puts).toHaveLength(4);
+    expect(puts[2]?.headers.get("Idempotency-Key")).toBe(changedKey ?? "");
+    expect(puts[3]?.headers.get("Idempotency-Key")).toBe(changedKey ?? "");
   });
 });

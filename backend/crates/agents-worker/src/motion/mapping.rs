@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use agents_db::DbPool;
 use agents_kernel::TenantId;
-use agents_prism::{MappingOutcome, Scene, VersionLineage, map_motion_anchor};
+use agents_prism::{MappingOutcome, Scene, VersionLineage, map_motion_anchor_across_versions};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -53,10 +53,10 @@ pub async fn map_motion_placements(
         Vec<(i32, Option<Value>)>,
         Vec<PlacementRow>,
     );
-    let (target_body, root_rows): (String, Vec<RootRow>) = {
+    let root_rows: Vec<RootRow> = {
         let mut tx = pool.begin_tenant(tenant, None).await?;
-        let target: Option<(String, String)> = sqlx::query_as(
-            "SELECT p.kind, v.body_content \
+        let target: Option<String> = sqlx::query_scalar(
+            "SELECT p.kind \
              FROM prisms p \
              JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
                AND v.version = $3 \
@@ -67,7 +67,7 @@ pub async fn map_motion_placements(
         .bind(version)
         .fetch_optional(tx.conn())
         .await?;
-        let Some((kind, target_body)) = target else {
+        let Some(kind) = target else {
             tx.commit().await?;
             return Ok(0);
         };
@@ -89,15 +89,12 @@ pub async fn map_motion_placements(
         .fetch_all(tx.conn())
         .await?;
         tx.commit().await?;
-        (target_body, rows)
+        rows
     };
     if root_rows.is_empty() {
         return Ok(0);
     }
     let options = agents_prism::ValidateOptions { max_schema: 2 };
-    let Ok(target_scene) = agents_prism::validate_scene(target_body.as_bytes(), options) else {
-        return Ok(0);
-    };
     let root_ids: Vec<Uuid> = root_rows.iter().map(|(root_id, _, _)| *root_id).collect();
     let (version_bodies, lineage_records, placements): LoadedRows = {
         let mut tx = pool.begin_tenant(tenant, None).await?;
@@ -136,10 +133,6 @@ pub async fn map_motion_placements(
         tx.commit().await?;
         (bodies, lineages, placement_rows)
     };
-    let mut bodies_by_version: BTreeMap<i32, String> = BTreeMap::new();
-    for (row_version, body) in version_bodies {
-        bodies_by_version.insert(row_version, body);
-    }
     let mut latest_placement: HashMap<Uuid, (i32, Value, String, Value)> = HashMap::new();
     for (root_id, placement_version, anchor, mapping_state, provenance) in placements {
         latest_placement.entry(root_id).or_insert((
@@ -158,7 +151,11 @@ pub async fn map_motion_placements(
             lineages.insert(record_version, record);
         }
     }
-    let mut source_scenes: BTreeMap<i32, Option<Scene>> = BTreeMap::new();
+    let mut scenes: BTreeMap<i32, Option<Scene>> = BTreeMap::new();
+    for (scene_version, body) in version_bodies {
+        let parsed = agents_prism::validate_scene(body.as_bytes(), options).ok();
+        scenes.insert(scene_version, parsed);
+    }
     let mut mapped = Vec::new();
     for (root_id, root_version, root_anchor) in root_rows {
         let (source_version, source_anchor, source_state, source_provenance) =
@@ -179,23 +176,20 @@ pub async fn map_motion_placements(
                     Value::Null,
                 )
             };
-        let source_scene = source_scenes.entry(source_version).or_insert_with(|| {
-            bodies_by_version
-                .get(&source_version)
-                .and_then(|body| agents_prism::validate_scene(body.as_bytes(), options).ok())
-        });
-        let outcome = if let Some(scene) = source_scene {
+        let outcome = if matches!(
+            source_state.as_str(),
+            "original" | "exact" | "mapped" | "manually_pinned"
+        ) {
             let chain = chain_for(&lineages, source_version, version);
-            map_motion_anchor(
+            map_motion_anchor_across_versions(
                 source_version,
                 version,
-                scene,
-                &target_scene,
+                &scenes,
                 &chain,
                 &source_anchor,
             )
         } else {
-            MappingOutcome::needs_review(&source_anchor, "invalid_source_scene")
+            MappingOutcome::needs_review(&source_anchor, "needs_review_retained")
         };
         mapped.push((
             root_id,
