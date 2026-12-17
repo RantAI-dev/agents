@@ -7,6 +7,8 @@
 mod audio;
 #[path = "agents-motion-render/metrics.rs"]
 mod metrics;
+#[path = "agents-motion-render/prepare.rs"]
+mod prepare;
 #[path = "agents-motion-render/report.rs"]
 mod report;
 
@@ -375,6 +377,7 @@ struct JobSpec {
     end: u32,
     audio: bool,
     outputs: Vec<String>,
+    frame: Option<u32>,
 }
 
 fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
@@ -383,7 +386,10 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
         .as_object()
         .ok_or_else(|| "invalid_request".to_owned())?;
     for key in object.keys() {
-        if !matches!(key.as_str(), "profile" | "frames" | "audio" | "outputs") {
+        if !matches!(
+            key.as_str(),
+            "profile" | "frames" | "audio" | "outputs" | "frame"
+        ) {
             return Err("invalid_request".into());
         }
     }
@@ -397,8 +403,17 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let allowed_outputs: &[&str] = match profile {
-        Profile::Prepare => &["poster.png", "stills", "audio"],
+        Profile::Prepare => &["poster.png", "stills", "audio", "frame.png"],
         Profile::Proof720 | Profile::Delivery1080 => &["film.mp4", "report.json"],
+    };
+    let frame = match object.get("frame") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|frame| u32::try_from(frame).ok())
+                .ok_or_else(|| "invalid_request".to_owned())?,
+        ),
     };
     let outputs = match object.get("outputs") {
         None | Some(Value::Null) => Vec::new(),
@@ -437,6 +452,11 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
             (start, Some(end))
         }
     };
+    if frame.is_some() != outputs.iter().any(|name| name == "frame.png")
+        || (frame.is_some() && profile != Profile::Prepare)
+    {
+        return Err("invalid_request".into());
+    }
     let end = end_opt.unwrap_or(u32::MAX);
     if end <= start {
         return Err("invalid_request".into());
@@ -447,6 +467,7 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
         end,
         audio,
         outputs,
+        frame,
     })
 }
 
@@ -500,13 +521,48 @@ fn stream_start_time(ffprobe: &str, path: &Path, select: &str) -> Result<Option<
         ],
     )?;
     let value = output.lines().next().map(str::trim).unwrap_or("");
-    if value.is_empty() || value == "N/A" {
+    audio::parse_start(value).map_err(str::to_owned)
+}
+
+fn packet_start_time(ffprobe: &str, path: &Path, select: &str) -> Result<Option<f64>, String> {
+    let output = run_ffprobe(
+        ffprobe,
+        &[
+            "-v".into(),
+            "error".into(),
+            "-select_streams".into(),
+            select.into(),
+            "-show_entries".into(),
+            "packet=pts_time".into(),
+            "-of".into(),
+            "default=nw=1:nk=1".into(),
+            "-read_intervals".into(),
+            "%+#1".into(),
+            path.to_string_lossy().into_owned(),
+        ],
+    )?;
+    let Some(value) = output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && *line != "N/A")
+    else {
         return Ok(None);
+    };
+    audio::parse_start(value).map_err(str::to_owned)
+}
+
+fn observed_audio_start(
+    ffprobe: &str,
+    path: &Path,
+    select: &str,
+    known_origin: Option<f64>,
+) -> Result<Option<f64>, String> {
+    let stream = stream_start_time(ffprobe, path, select)?;
+    if stream.is_some() {
+        return Ok(stream);
     }
-    value
-        .parse::<f64>()
-        .map(Some)
-        .map_err(|_| "verify_failed".to_owned())
+    let packet = packet_start_time(ffprobe, path, select)?;
+    Ok(audio::choose_observed_start(stream, packet, known_origin))
 }
 
 fn peak_rss_kib() -> u64 {
@@ -522,94 +578,6 @@ fn peak_rss_kib() -> u64 {
         }
     }
     0
-}
-
-fn prepare_child(
-    in_dir: &Path,
-    out_dir: &Path,
-    ffmpeg: &str,
-    spec: &JobSpec,
-) -> Result<(), String> {
-    let _ = std::fs::create_dir_all(out_dir);
-    if spec.outputs.iter().any(|name| name == "audio") {
-        let source = in_dir.join("source");
-        if !source.is_file() {
-            return Err("render_input_unavailable".into());
-        }
-        let output = out_dir.join("audio.wav");
-        let status = Command::new(ffmpeg)
-            .args(audio_normalize_args(
-                &source.to_string_lossy(),
-                &output.to_string_lossy(),
-            ))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| "encode_failed".to_owned())?;
-        if !status.success() || !output.is_file() {
-            return Err("encode_failed".into());
-        }
-    }
-    let wants_poster = spec.outputs.iter().any(|name| name == "poster.png");
-    let wants_stills = spec.outputs.iter().any(|name| name == "stills");
-    if !wants_poster && !wants_stills {
-        return Ok(());
-    }
-    let scene_raw = std::fs::read(in_dir.join("scene.json"))
-        .map_err(|_| "render_input_unavailable".to_owned())?;
-    let scene = validate_scene(&scene_raw, ValidateOptions { max_schema: 2 })
-        .map_err(|_| "motion_invalid".to_owned())?;
-    let fonts = Fonts::packaged();
-    let film = Film::prepare(scene, &fonts).map_err(|err| err.code().to_owned())?;
-    let stills_dir = out_dir.join("stills");
-    std::fs::create_dir_all(&stills_dir).map_err(|_| "verify_failed".to_owned())?;
-    let mut stills = Stills::new();
-    for asset in &film.scene().assets {
-        let source = in_dir.join("sources").join(&asset.id);
-        if !source.is_file() {
-            return Err("asset_unavailable".into());
-        }
-        let output = stills_dir.join(format!("{}.png", asset.id));
-        let status = Command::new(ffmpeg)
-            .args(still_normalize_args(
-                &source.to_string_lossy(),
-                &output.to_string_lossy(),
-            ))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| "asset_unavailable".to_owned())?;
-        if !status.success() {
-            return Err("asset_unavailable".into());
-        }
-        let png = std::fs::read(&output).map_err(|_| "asset_unavailable".to_owned())?;
-        stills
-            .insert_png(&asset.id, &png, asset.width, asset.height)
-            .map_err(|_| "asset_unavailable".to_owned())?;
-    }
-    if !wants_poster {
-        return Ok(());
-    }
-    let (width, height) = Profile::Proof720
-        .dimensions(
-            film.scene().width.max(1) as u32,
-            film.scene().height.max(1) as u32,
-        )
-        .ok_or_else(|| "render_input_unavailable".to_owned())?;
-    let image = film
-        .render(0, &stills, RenderTarget { width, height })
-        .map_err(|err| err.code().to_owned())?;
-    let size = tiny_skia::IntSize::from_wh(width, height)
-        .ok_or_else(|| "invalid_render_target".to_owned())?;
-    let pixmap =
-        tiny_skia::Pixmap::from_vec(image.data, size).ok_or_else(|| "verify_failed".to_owned())?;
-    let poster = pixmap
-        .encode_png()
-        .map_err(|_| "encode_failed".to_owned())?;
-    std::fs::write(out_dir.join("poster.png"), poster).map_err(|_| "verify_failed".to_owned())?;
-    Ok(())
 }
 
 fn fail_child(child: &mut std::process::Child, code: &str) -> String {
@@ -741,7 +709,7 @@ fn render_child() -> Result<(), String> {
     let start = spec.start;
     let audio = spec.audio;
     if profile == Profile::Prepare {
-        return prepare_child(&in_dir, &out_dir, &ffmpeg, &spec);
+        return prepare::prepare_child(&in_dir, &out_dir, &ffmpeg, &spec);
     }
     let scene_raw = std::fs::read(in_dir.join("scene.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
@@ -924,9 +892,10 @@ fn render_child() -> Result<(), String> {
         let best_lag = match lag {
             audio::AudioLag::Clear(value) => value,
             audio::AudioLag::Ambiguous => {
-                let encoded_start = stream_start_time(&ffprobe, &output_path, "a:0")?;
-                let reference_start = stream_start_time(&ffprobe, &audio_path, "a:0")?;
-                if !audio::timestamps_agree(encoded_start, reference_start) {
+                let encoded_start = observed_audio_start(&ffprobe, &output_path, "a:0", None)?;
+                let reference_start =
+                    observed_audio_start(&ffprobe, &audio_path, "a:0", Some(0.0))?;
+                if !audio::observed_timestamps_agree(encoded_start, reference_start) {
                     return Err("verify_failed".into());
                 }
                 0
@@ -1253,6 +1222,76 @@ mod tests {
         )
         .expect("prepare outputs allowed");
         assert_eq!(prepare.profile, Profile::Prepare);
+        let frame = parse_job(
+            br#"{"profile":"prepare","frames":[0,1],"frame":72,"audio":false,"outputs":["frame.png"]}"#,
+        )
+        .expect("frame output allowed");
+        assert_eq!(frame.frame, Some(72));
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"prepare","frames":[0,1],"audio":false,"outputs":["frame.png"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+        assert_eq!(
+            parse_job(
+                br#"{"profile":"proof720","frames":[0,1],"frame":72,"audio":false,"outputs":["film.mp4"]}"#,
+            )
+            .err()
+            .as_deref(),
+            Some("invalid_request")
+        );
+    }
+
+    #[test]
+    fn observed_audio_start_requires_packet_or_known_origin() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root =
+            std::env::temp_dir().join(format!("motion-audio-start-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+        let probe = root.join("fake-ffprobe.sh");
+        std::fs::write(
+            &probe,
+            "#!/bin/sh\nentry=\"\"; path=\"\"; prev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"-show_entries\" ]; then entry=\"$a\"; fi\n  prev=\"$a\"; path=\"$a\"\ndone\ncase \"$path\" in\n  *video*) if [ \"$entry\" = \"stream=start_time\" ]; then printf 'N/A\\n'; else printf '0.000000\\n'; fi ;;\n  *bed*) if [ \"$entry\" = \"stream=start_time\" ]; then printf 'N/A\\n'; else printf '0.000000\\n'; fi ;;\n  *missing*) printf 'N/A\\n' ;;\n  *shifted*) if [ \"$entry\" = \"stream=start_time\" ]; then printf 'N/A\\n'; else printf '0.020000\\n'; fi ;;\n  *nan*) printf 'NaN\\n' ;;\n  *) printf 'N/A\\n' ;;\nesac\n",
+        ).map_err(|err| err.to_string())?;
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755))
+            .map_err(|err| err.to_string())?;
+        let probe_text = probe.to_string_lossy().into_owned();
+        let video = root.join("video.mp4");
+        let bed = root.join("bed.wav");
+        let missing = root.join("missing.wav");
+        let shifted = root.join("shifted.wav");
+        let nan = root.join("nan.mp4");
+        for path in [&video, &bed, &missing, &shifted, &nan] {
+            std::fs::write(path, b"x").map_err(|err| err.to_string())?;
+        }
+        let encoded = observed_audio_start(&probe_text, &video, "a:0", None)
+            .map_err(|err| err.to_string())?;
+        let reference = observed_audio_start(&probe_text, &bed, "a:0", Some(0.0))
+            .map_err(|err| err.to_string())?;
+        assert!(audio::observed_timestamps_agree(encoded, reference));
+        assert_eq!(
+            observed_audio_start(&probe_text, &missing, "a:0", None)
+                .map_err(|err| err.to_string())?,
+            None
+        );
+        assert_eq!(
+            observed_audio_start(&probe_text, &missing, "a:0", Some(0.0))
+                .map_err(|err| err.to_string())?,
+            Some(0.0)
+        );
+        assert!(!audio::observed_timestamps_agree(None, Some(0.0)));
+        assert!(!audio::observed_timestamps_agree(
+            Some(0.0),
+            observed_audio_start(&probe_text, &shifted, "a:0", Some(0.0))
+                .map_err(|err| err.to_string())?
+        ));
+        assert!(observed_audio_start(&probe_text, &nan, "a:0", None).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[test]

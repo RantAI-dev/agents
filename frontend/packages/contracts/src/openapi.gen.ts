@@ -16903,14 +16903,14 @@ export interface operations {
             path: {
                 id: string;
                 version: number;
-                /** @description Confirmed film frame number; only frame 0 has a stored proof still */
+                /** @description Film frame number; in-range frames are served as confirmed proof stills */
                 frame: number;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Confirmed version-bound PNG still of frame 0, with X-Motion-Version and X-Motion-Frame headers */
+            /** @description Confirmed version-bound PNG still of the requested frame, with X-Motion-Version, X-Motion-Frame and X-Motion-Engine-Fingerprint headers */
             200: {
                 headers: {
                     [name: string]: unknown;

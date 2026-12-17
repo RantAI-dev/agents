@@ -11,9 +11,10 @@ use agents_prism::scene_build_key;
 use agents_storage::ObjectStore;
 use agents_worker::files::delete_tenant_objects;
 use agents_worker::motion::{
-    EXPORT_ATTEMPT_CAP, ExportOutcome, VerifiedReport, claim_motion_export,
+    EXPORT_ATTEMPT_CAP, ExportOutcome, RenderOutcome, VerifiedReport, claim_motion_export,
     complete_motion_export_success, export_cleanup_tenants, export_tenants,
-    process_claimed_motion_export, process_next_motion_export, sweep_motion_export_cleanup_tenant,
+    process_claimed_motion_export, process_next_motion_export, render_motion_artifacts,
+    sweep_motion_export_cleanup_tenant,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
@@ -79,8 +80,53 @@ fi
 IN="$MOTION_RENDER_IN"
 OUT="$MOTION_RENDER_OUT"
 mkdir -p "$OUT"
+SCENARIO=$(cat "$DIR/quota_scenario" 2>/dev/null || true)
+if [ -n "$SCENARIO" ]; then
+  printf '%s\n' "$$" > "$DIR/scenario_pid"
+  case "$SCENARIO" in
+    prepare)
+      truncate -s 1073741824 "$OUT/poster.png"
+      mkdir -p "$OUT/stills"
+      truncate -s 1073741824 "$OUT/stills/part1.bin"
+      truncate -s 1073741824 "$OUT/stills/part2.bin"
+      printf 'written\n' > "$DIR/overflow_written"
+      exec sleep 5
+      ;;
+    normalize)
+      truncate -s 1073741824 "$OUT/audio.wav"
+      truncate -s 1073741824 "$OUT/part1.tmp"
+      truncate -s 1073741824 "$OUT/part2.tmp"
+      printf 'written\n' > "$DIR/overflow_written"
+      exec sleep 5
+      ;;
+    export)
+      truncate -s 1073741824 "$OUT/film.mp4"
+      truncate -s 1073741824 "$OUT/part1.tmp"
+      truncate -s 1073741824 "$OUT/part2.tmp"
+      printf 'written\n' > "$DIR/overflow_written"
+      exec sleep 5
+      ;;
+    cancel)
+      printf 'started\n' > "$DIR/scenario_started"
+      exec sleep 5
+      ;;
+    timeout)
+      truncate -s 1 "$OUT/film.mp4"
+      exec sleep 5
+      ;;
+  esac
+fi
 PROFILE=$(sed -n 's/.*"profile":"\([^"]*\)".*/\1/p' "$IN/job.json")
 FRAMES=$(sed -n 's/.*"frames":\[0,\([0-9]*\)\].*/\1/p' "$IN/job.json")
+if [ "$PROFILE" = "prepare" ]; then
+  if grep -q '"audio":true' "$IN/job.json"; then
+    printf 'RIFF0000WAVE' > "$OUT/audio.wav"
+  else
+    mkdir -p "$OUT/stills"
+    cp "$DIR/poster.png" "$OUT/poster.png"
+  fi
+  exit 0
+fi
 if [ "$PROFILE" = "delivery1080" ]; then
   W=1920; H=1080; MIN=40.0
 else
@@ -93,7 +139,12 @@ elif [ -f "$DIR/missing_report_facts" ]; then
   printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":null,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" > "$OUT/report.json"
 else
   BYTES=$((FRAMES * W * H * 4))
-  printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":null,"decodedFrames":%s,"decodedBytes":%s,"decodedAudioSamples":null,"audioStreamCount":0,"unexpectedStreams":0,"blankFrames":0,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" "$FRAMES" "$BYTES" > "$OUT/report.json"
+  if grep -q '"audio":true' "$IN/job.json"; then
+    AUD_OFF=0; AUD_SAMPLES=$((FRAMES * 1600)); AUD_STREAMS=1
+  else
+    AUD_OFF=null; AUD_SAMPLES=null; AUD_STREAMS=0
+  fi
+  printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":%s,"decodedFrames":%s,"decodedBytes":%s,"decodedAudioSamples":%s,"audioStreamCount":%s,"unexpectedStreams":0,"blankFrames":0,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" "$AUD_OFF" "$FRAMES" "$BYTES" "$AUD_SAMPLES" "$AUD_STREAMS" > "$OUT/report.json"
 fi
 printf '\000\000\000\030ftypisom\000\000\000\000isom' > "$OUT/film.mp4"
 exit 0
@@ -1357,3 +1408,306 @@ async fn export_cleanup_due_tenants_only_returns_tenants_with_due_work() -> Resu
 
 #[path = "motion_export_audit.rs"]
 mod audit;
+
+fn set_quota_scenario(stub_dir: &Path, scenario: Option<&str>) -> Result<(), BoxError> {
+    let path = stub_dir.join("quota_scenario");
+    match scenario {
+        Some(value) => std::fs::write(path, value)?,
+        None => {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+    }
+    for marker in ["overflow_written", "scenario_started", "scenario_pid"] {
+        let path = stub_dir.join(marker);
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+fn assert_no_render_roots(tmp: &Path) -> Result<(), BoxError> {
+    if let Ok(entries) = std::fs::read_dir(tmp) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.starts_with("rantai-motion-"),
+                "temporary render root was not removed: {name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn assert_scenario_teardown(stub_dir: &Path, tmp: &Path) -> Result<(), BoxError> {
+    assert!(
+        stub_dir.join("overflow_written").is_file(),
+        "child never reached the over-quota state"
+    );
+    let pid: u32 = std::fs::read_to_string(stub_dir.join("scenario_pid"))?
+        .trim()
+        .parse()?;
+    tokio::task::yield_now().await;
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "over-quota child process {pid} was not torn down"
+    );
+    assert_no_render_roots(tmp)
+}
+
+async fn seed_audio_export(
+    fx: &Fx,
+    prism_id: Uuid,
+    manifest: &str,
+    build: &str,
+) -> Result<Uuid, BoxError> {
+    let job = fx
+        .seed_export(prism_id, manifest, build, "proof720", 90, "queued", 0, None)
+        .await?;
+    let raw = b"raw-audio-bytes";
+    let audio_key = format!("tenants/{}/motion/audio/{job}.wav", fx.tenant.as_uuid());
+    fx.store
+        .put(&audio_key, raw, "audio/wav")
+        .await
+        .map_err(|_| "put raw audio")?;
+    let audio_sha = sha256_hex(raw);
+    let mut tx = fx.app.begin_tenant(fx.tenant, Some(fx.user)).await?;
+    sqlx::query(
+        "UPDATE prism_motion_exports \
+         SET audio_config = $3, audio_object_key = $4, audio_byte_size = $5, \
+             audio_sha256 = $6 \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(fx.tenant.as_uuid())
+    .bind(job)
+    .bind(format!("sha256:{audio_sha}"))
+    .bind(&audio_key)
+    .bind(i64::try_from(raw.len()).unwrap_or(0))
+    .bind(&audio_sha)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(job)
+}
+
+#[tokio::test]
+async fn aggregate_output_is_bounded_during_render() -> Result<(), BoxError> {
+    const CHILD: &str = "MOTION_N08_TEST_CHILD";
+    if std::env::var(CHILD).ok().as_deref() != Some("1") {
+        if test_urls()?.is_none() {
+            return Ok(());
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "motion-n08-test-{}-{}",
+            Uuid::now_v7().simple(),
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let tmp = dir.join("tmp");
+        std::fs::create_dir_all(&tmp)?;
+        let stub = build_stub(&dir)?;
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../agents-motion/tests/golden/sola-f000.png");
+        std::fs::copy(golden, dir.join("poster.png"))?;
+        let exe = std::env::current_exe()?;
+        let output = tokio::process::Command::new(exe)
+            .args(["aggregate_output_is_bounded_during_render", "--nocapture"])
+            .env(CHILD, "1")
+            .env(STUB_DIR, &dir)
+            .env("MOTION_RENDER_BIN", &stub)
+            .env("MOTION_RENDER_SKIP_SELFTEST", "1")
+            .env("MOTION_RENDER_TIMEOUT_MS", "1000")
+            .env("TMPDIR", &tmp)
+            .env("MOTION_ENCODER_FAKE", ENGINE_FINGERPRINT)
+            .output()
+            .await?;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "N08 child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+    let stub_dir = PathBuf::from(std::env::var(STUB_DIR)?);
+    let tmp = PathBuf::from(std::env::var("TMPDIR")?);
+    let Some(fx) = Fx::new("n08", stub_dir.clone()).await? else {
+        return Ok(());
+    };
+
+    // Preparation: individually legal files summing over 2 GiB are killed while still writing.
+    set_quota_scenario(&stub_dir, Some("prepare"))?;
+    let (prism_id, _, _) = fx.create_prism(90).await?;
+    let started = std::time::Instant::now();
+    let result = render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, prism_id, 1).await;
+    assert_eq!(result.err(), Some("verify_failed"));
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "prepare overflow waited for child completion: {:?}",
+        started.elapsed()
+    );
+    assert_scenario_teardown(&stub_dir, &tmp).await?;
+    set_quota_scenario(&stub_dir, None)?;
+    let (positive, _, _) = fx.create_prism(90).await?;
+    assert_eq!(
+        render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, positive, 1).await,
+        Ok(RenderOutcome::Rendered)
+    );
+    assert_no_render_roots(&tmp)?;
+
+    // Normalization: sparse outputs exceed the aggregate quota during audio preparation.
+    set_quota_scenario(&stub_dir, Some("normalize"))?;
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let job = seed_audio_export(&fx, prism_id, &manifest, &build).await?;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        process_next_motion_export(&fx.maint, &fx.store, fx.tenant).await?,
+        Some(ExportOutcome::Failed)
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "normalization overflow waited for child completion: {:?}",
+        started.elapsed()
+    );
+    let row = fx
+        .export(job)
+        .await?
+        .ok_or("normalize failure row missing")?;
+    assert_eq!(row.error_reason.as_deref(), Some("verify_failed"));
+    assert_scenario_teardown(&stub_dir, &tmp).await?;
+    set_quota_scenario(&stub_dir, None)?;
+    let (positive, manifest, build) = fx.create_prism(90).await?;
+    let positive_job = seed_audio_export(&fx, positive, &manifest, &build).await?;
+    assert_eq!(
+        process_next_motion_export(&fx.maint, &fx.store, fx.tenant).await?,
+        Some(ExportOutcome::Succeeded)
+    );
+    assert_eq!(
+        fx.export(positive_job).await?.map(|row| row.status),
+        Some("succeeded".to_owned())
+    );
+    assert_no_render_roots(&tmp)?;
+
+    // Export: protective monitor kills the child while several legal files exceed the total.
+    set_quota_scenario(&stub_dir, Some("export"))?;
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let job = fx
+        .seed_export(
+            prism_id, &manifest, &build, "proof720", 90, "queued", 0, None,
+        )
+        .await?;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        process_next_motion_export(&fx.maint, &fx.store, fx.tenant).await?,
+        Some(ExportOutcome::Failed)
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "export overflow waited for child completion: {:?}",
+        started.elapsed()
+    );
+    let row = fx.export(job).await?.ok_or("export failure row missing")?;
+    assert_eq!(row.error_reason.as_deref(), Some("verify_failed"));
+    assert_scenario_teardown(&stub_dir, &tmp).await?;
+    set_quota_scenario(&stub_dir, None)?;
+    let (positive, manifest, build) = fx.create_prism(90).await?;
+    let positive_job = fx
+        .seed_export(
+            positive, &manifest, &build, "proof720", 90, "queued", 0, None,
+        )
+        .await?;
+    assert_eq!(
+        process_next_motion_export(&fx.maint, &fx.store, fx.tenant).await?,
+        Some(ExportOutcome::Succeeded)
+    );
+    assert_eq!(
+        fx.export(positive_job).await?.map(|row| row.status),
+        Some("succeeded".to_owned())
+    );
+    assert_no_render_roots(&tmp)?;
+
+    // Timeout teardown: the child is killed and its temporary root removed.
+    set_quota_scenario(&stub_dir, Some("timeout"))?;
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let job = fx
+        .seed_export(
+            prism_id, &manifest, &build, "proof720", 90, "queued", 0, None,
+        )
+        .await?;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        process_next_motion_export(&fx.maint, &fx.store, fx.tenant).await?,
+        Some(ExportOutcome::Failed)
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(900)
+            && started.elapsed() < Duration::from_millis(2500),
+        "timeout not bounded: {:?}",
+        started.elapsed()
+    );
+    let row = fx.export(job).await?.ok_or("timeout row missing")?;
+    assert_eq!(row.error_reason.as_deref(), Some("timeout"));
+    let pid: u32 = std::fs::read_to_string(stub_dir.join("scenario_pid"))?
+        .trim()
+        .parse()?;
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "timeout child {pid} survived"
+    );
+    assert_no_render_roots(&tmp)?;
+
+    // Cancellation teardown: a live child is killed and its temporary root removed.
+    set_quota_scenario(&stub_dir, Some("cancel"))?;
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let job = fx
+        .seed_export(
+            prism_id, &manifest, &build, "proof720", 90, "queued", 0, None,
+        )
+        .await?;
+    let pool = fx.maint.clone();
+    let store = fx.store.clone();
+    let tenant = fx.tenant;
+    let handle =
+        tokio::spawn(async move { process_next_motion_export(&pool, &store, tenant).await });
+    for _ in 0..300 {
+        if stub_dir.join("scenario_started").is_file() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        stub_dir.join("scenario_started").is_file(),
+        "cancel child never started"
+    );
+    {
+        let mut tx = fx.app.begin_tenant(fx.tenant, Some(fx.user)).await?;
+        sqlx::query(
+            "UPDATE prism_motion_exports \
+             SET status = 'cancelled', cancel_requested = true, stage = NULL, \
+                 lease_token = NULL, lease_expires_at = NULL, completed_at = now(), updated_at = now() \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(job)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let outcome = tokio::time::timeout(Duration::from_secs(3), handle)
+        .await
+        .map_err(|_| "cancel teardown timed out")???;
+    assert_eq!(outcome, Some(ExportOutcome::Cancelled));
+    let pid: u32 = std::fs::read_to_string(stub_dir.join("scenario_pid"))?
+        .trim()
+        .parse()?;
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "cancelled child {pid} survived"
+    );
+    assert_no_render_roots(&tmp)?;
+    set_quota_scenario(&stub_dir, None)?;
+    Ok(())
+}

@@ -302,6 +302,16 @@ pub fn check_output_quota(path: &Path, limit: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Enforces that an output directory is private and already within its aggregate budget before
+/// a child is spawned; setup is denied when enforcement cannot be established.
+///
+/// # Errors
+/// Returns `sandbox_unavailable` for unsafe modes/ownership or `verify_failed` over quota.
+pub fn preflight_output_budget(path: &Path, limit: u64) -> Result<(), String> {
+    validate_private_output_dir(path).map_err(|_| "sandbox_unavailable".to_owned())?;
+    check_output_quota(path, limit)
+}
+
 /// One render child container: image, host job directories, limits and child environment.
 pub struct MotionRenderBoundary<'a> {
     pub name: &'a str,
@@ -476,6 +486,22 @@ mod tests {
         std::os::unix::fs::symlink(&file, &link).expect("symlink");
         assert!(read_bounded_private(&link, 64).is_err());
         std::fs::remove_file(&link).expect("remove symlink");
+        let multi_a = dir.join("part-a.bin");
+        let multi_b = dir.join("part-b.bin");
+        let a = std::fs::File::create(&multi_a).expect("sparse a");
+        a.set_len(700).expect("len a");
+        let b = std::fs::File::create(&multi_b).expect("sparse b");
+        b.set_len(700).expect("len b");
+        assert!(
+            preflight_output_budget(&dir, 1024).is_err(),
+            "aggregate over quota"
+        );
+        assert!(
+            check_output_quota(&dir, 2048).is_ok(),
+            "small aggregate control"
+        );
+        std::fs::remove_file(&multi_a).expect("remove a");
+        std::fs::remove_file(&multi_b).expect("remove b");
         let sparse = dir.join("big.bin");
         let handle = std::fs::File::create(&sparse).expect("sparse");
         handle.set_len(1025).expect("len");

@@ -88,6 +88,7 @@ pub use proposal_validate::{
     CandidateError, PreparedCandidate, ProposalFlags, check_operation_shapes, prepare_candidate,
 };
 pub use proposal_verify::{promote_verified_proposal, proposal_visual_proof_in_conn};
+pub use render::render_motion_proof_frame;
 pub use storyboard_generate::{
     StoryboardClaim, StoryboardRunOutcome, generate_motion_storyboard_claimed,
     generate_motion_storyboard_claimed_with_store,

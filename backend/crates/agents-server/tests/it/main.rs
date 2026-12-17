@@ -73,5 +73,6 @@ mod it_sso_oauth;
 mod it_upload_safety;
 mod it_workspace;
 mod motion_controls_support;
+mod motion_proof_support;
 mod motion_proposal_support;
 mod server_tenancy;

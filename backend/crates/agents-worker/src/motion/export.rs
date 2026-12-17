@@ -180,6 +180,7 @@ enum ChildRun {
     },
     CancelledOrLost,
     TimedOut,
+    QuotaExceeded,
 }
 
 async fn run_export_child(
@@ -265,6 +266,8 @@ async fn run_export_child(
     });
     let mut interval = tokio::time::interval(Duration::from_millis(EXPORT_HEARTBEAT_INTERVAL_MS));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut quota = tokio::time::interval(Duration::from_millis(20));
+    quota.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let sleep = tokio::time::sleep_until(control.deadline);
     tokio::pin!(sleep);
     let mut loop_error: Option<WorkerError> = None;
@@ -276,6 +279,14 @@ async fn run_export_child(
                     Err(_) => (false, -1),
                 };
                 break ChildRun::Exited { success, code, stderr: String::new() };
+            }
+            _ = quota.tick() => {
+                if check_output_quota(out_dir, MOTION_OUTPUT_QUOTA_BYTES).is_err() {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                    render.remove_container().await;
+                    break ChildRun::QuotaExceeded;
+                }
             }
             _ = interval.tick() => {
                 match control.poll().await {
@@ -523,6 +534,13 @@ async fn process_in_root(
                 .await
                 .map(|o| (o, None))
         }
+        ChildRun::QuotaExceeded => finish_export_failure(
+            pool,
+            claim,
+            JobFailure::new("internal", "verify_failed", false),
+        )
+        .await
+        .map(|o| (o, None)),
         ChildRun::Exited {
             success: false,
             code,
