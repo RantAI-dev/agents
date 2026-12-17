@@ -113,10 +113,6 @@ async fn create_motion_proposal(
     };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        super::motion_gate::require_motion_capability(
-            agents_worker::motion::MotionCapability::Proposals,
-            principal.tenant_id,
-        )?;
         if req.expected_base_version <= 0 {
             return Err(invalid());
         }
@@ -128,17 +124,6 @@ async fn create_motion_proposal(
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_proposal_editor(&mut tx, principal.user_id, id).await?;
-        let payload = serde_json::to_value(&req).map_err(|_| internal())?;
-        let scope_key = idempotency::Scope {
-            actor: format!("user:{}", principal.user_id.as_uuid()),
-            action: "prism.motion.proposal.create",
-            resource: format!("prism:{id}"),
-            key,
-            request_sha256: idempotency::request_hash(&payload)?,
-        };
-        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
-            return Ok(idempotency::replay_response(replay));
-        }
         let prism_row: Option<(String, i32)> = sqlx::query_as(
             "SELECT kind, latest_version FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
@@ -154,6 +139,21 @@ async fn create_motion_proposal(
         if kind != "motion" {
             return Err(invalid());
         }
+        let payload = serde_json::to_value(&req).map_err(|_| internal())?;
+        let scope_key = idempotency::Scope {
+            actor: format!("user:{}", principal.user_id.as_uuid()),
+            action: "prism.motion.proposal.create",
+            resource: format!("prism:{id}"),
+            key,
+            request_sha256: idempotency::request_hash(&payload)?,
+        };
+        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
+            return Ok(idempotency::replay_response(replay));
+        }
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Proposals,
+            principal.tenant_id,
+        )?;
         if latest_version != req.expected_base_version {
             return Err(ApiError::new(ErrorCode::PrismConflict)
                 .details(json!({ "latestVersion": latest_version })));
@@ -514,10 +514,6 @@ async fn accept_motion_proposal(
     };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        super::motion_gate::require_motion_capability(
-            agents_worker::motion::MotionCapability::Proposals,
-            principal.tenant_id,
-        )?;
         if req.expected_base_version <= 0 || !is_digest(&req.candidate_digest) {
             return Err(invalid());
         }
@@ -534,22 +530,6 @@ async fn accept_motion_proposal(
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_proposal_editor(&mut tx, principal.user_id, id).await?;
-        let payload = json!({
-            "proposalId": proposal_id,
-            "expectedBaseVersion": req.expected_base_version,
-            "candidateDigest": req.candidate_digest,
-            "resolveRootIds": req.resolve_root_ids,
-        });
-        let scope_key = idempotency::Scope {
-            actor: format!("user:{}", principal.user_id.as_uuid()),
-            action: "prism.motion.proposal.accept",
-            resource: format!("prism:{id}:proposal:{proposal_id}"),
-            key,
-            request_sha256: idempotency::request_hash(&payload)?,
-        };
-        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
-            return Ok(idempotency::replay_response(replay));
-        }
         let prism_row: Option<(String, i32, Option<Uuid>)> = sqlx::query_as(
             "SELECT kind, latest_version, design_system_id FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -565,6 +545,33 @@ async fn accept_motion_proposal(
         if kind != "motion" {
             return Err(invalid());
         }
+        let payload = json!({
+            "proposalId": proposal_id,
+            "expectedBaseVersion": req.expected_base_version,
+            "candidateDigest": req.candidate_digest,
+            "resolveRootIds": req.resolve_root_ids,
+        });
+        let scope_key = idempotency::Scope {
+            actor: format!("user:{}", principal.user_id.as_uuid()),
+            action: "prism.motion.proposal.accept",
+            resource: format!("prism:{id}:proposal:{proposal_id}"),
+            key,
+            request_sha256: idempotency::request_hash(&payload)?,
+        };
+        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
+            super::motion_proposal_store::require_live_proposal_for_replay(
+                tx.conn(),
+                tenant,
+                id,
+                proposal_id,
+            )
+            .await?;
+            return Ok(idempotency::replay_response(replay));
+        }
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Proposals,
+            principal.tenant_id,
+        )?;
         if latest_version != req.expected_base_version {
             return Err(ApiError::new(ErrorCode::PrismConflict)
                 .details(json!({ "latestVersion": latest_version })));

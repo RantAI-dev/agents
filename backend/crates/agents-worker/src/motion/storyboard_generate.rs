@@ -141,11 +141,18 @@ pub(crate) async fn recover_motion_storyboard_with_store(
     user: UserId,
     storyboard_id: Uuid,
 ) -> GenResult<StoryboardRunOutcome> {
+    if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).authoring {
+        return Ok(StoryboardRunOutcome::Skipped);
+    }
     let claim: Option<(i32, DateTime<Utc>)> = {
         let mut tx = pool
             .begin_tenant(tenant, Some(user))
             .await
             .map_err(|_| "internal")?;
+        if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).authoring {
+            tx.rollback().await.map_err(|_| "internal")?;
+            return Ok(StoryboardRunOutcome::Skipped);
+        }
         let claim: Option<(i32, DateTime<Utc>)> = sqlx::query_as(
             "UPDATE prism_motion_storyboards \
              SET state = 'building', attempts = attempts + 1, claimed_at = now(), \
@@ -227,6 +234,7 @@ async fn generate_claimed(
             mark_failed(pool, tenant, user, storyboard_id, claim, code, diagnostic).await;
             return Ok(StoryboardRunOutcome::Failed);
         }
+        Err(SnapshotError::Paused) => return Ok(StoryboardRunOutcome::Skipped),
         Err(SnapshotError::Internal) => return Err("internal"),
     };
     let user_prompt = format!(

@@ -185,12 +185,6 @@ pub(crate) async fn create_invite_comment(
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        crate::routes_prisms_billing::motion_gate::require_motion_review_if_motion(
-            tx.conn(),
-            TenantId::from_uuid(tenant),
-            prism_id,
-        )
-        .await?;
         let prism_kind: String = sqlx::query_scalar(
             "SELECT kind FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
@@ -272,6 +266,12 @@ pub(crate) async fn create_invite_comment(
                 && let Some(replay) = idempotency::begin(tx.conn(), tenant, scope).await?
             {
                 return Ok(idempotency::replay_response(replay));
+            }
+            if is_motion_prism {
+                crate::routes_prisms_billing::motion_gate::require_motion_capability(
+                    agents_worker::motion::MotionCapability::Review,
+                    TenantId::from_uuid(tenant),
+                )?;
             }
             let new_revision = root_revision.checked_add(1).ok_or_else(internal)?;
             let updated = sqlx::query(
@@ -366,6 +366,12 @@ pub(crate) async fn create_invite_comment(
             && let Some(replay) = idempotency::begin(tx.conn(), tenant, scope).await?
         {
             return Ok(idempotency::replay_response(replay));
+        }
+        if motion {
+            crate::routes_prisms_billing::motion_gate::require_motion_capability(
+                agents_worker::motion::MotionCapability::Review,
+                TenantId::from_uuid(tenant),
+            )?;
         }
         let comment_id = Uuid::now_v7();
         sqlx::query(

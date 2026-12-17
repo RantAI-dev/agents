@@ -50,6 +50,23 @@ impl MotionFileError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispatchFileError {
+    NotFound,
+    Expired,
+    Denied,
+    Internal,
+}
+
+impl DispatchFileError {
+    fn as_motion(self) -> MotionFileError {
+        match self {
+            Self::Internal => MotionFileError::Internal,
+            Self::NotFound | Self::Expired | Self::Denied => MotionFileError::NotFound,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AuthorizedMotionFile {
     pub file_id: Uuid,
@@ -96,13 +113,13 @@ struct ChatFileRow {
     expired: bool,
 }
 
-async fn chat_attachment_for_actor(
+async fn chat_attachment_for_actor_detail(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     actor: Uuid,
     file_id: Uuid,
     use_: MotionFileUse,
-) -> Result<Option<AuthorizedMotionFile>, MotionFileError> {
+) -> Result<Option<AuthorizedMotionFile>, DispatchFileError> {
     let row: Option<ChatFileRow> = sqlx::query_as(
         "SELECT user_id, kind, mime_type, object_key, byte_size, sha256, is_incognito, \
                 (expires_at IS NOT NULL AND expires_at <= now()) AS expired \
@@ -112,18 +129,20 @@ async fn chat_attachment_for_actor(
     .bind(file_id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|_| MotionFileError::Internal)?;
+    .map_err(|_| DispatchFileError::Internal)?;
     let Some(row) = row else {
         return Ok(None);
     };
     if row.user_id != actor
         || row.is_incognito
-        || row.expired
         || row.kind != use_.attachment_kind()
         || !mime_matches_use(&row.mime_type, use_)
         || row.byte_size < 0
     {
-        return Err(MotionFileError::NotFound);
+        return Err(DispatchFileError::Denied);
+    }
+    if row.expired {
+        return Err(DispatchFileError::Expired);
     }
     Ok(Some(AuthorizedMotionFile {
         file_id,
@@ -133,6 +152,18 @@ async fn chat_attachment_for_actor(
         byte_size: row.byte_size,
         object_key: row.object_key,
     }))
+}
+
+async fn chat_attachment_for_actor(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    actor: Uuid,
+    file_id: Uuid,
+    use_: MotionFileUse,
+) -> Result<Option<AuthorizedMotionFile>, MotionFileError> {
+    chat_attachment_for_actor_detail(conn, tenant_id, actor, file_id, use_)
+        .await
+        .map_err(DispatchFileError::as_motion)
 }
 
 /// Authorizes one chat attachment for the acting user and intended use.
@@ -158,13 +189,13 @@ struct ProjectFileRow {
     status: String,
 }
 
-async fn project_file_for_actor(
+async fn project_file_for_actor_detail(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     actor: Uuid,
     file_id: Uuid,
     use_: MotionFileUse,
-) -> Result<Option<AuthorizedMotionFile>, MotionFileError> {
+) -> Result<Option<AuthorizedMotionFile>, DispatchFileError> {
     let row: Option<ProjectFileRow> = sqlx::query_as(
         "SELECT project_id, content_type, size_bytes, object_key, source_kind, status \
          FROM project_files WHERE tenant_id = $1 AND id = $2",
@@ -173,7 +204,7 @@ async fn project_file_for_actor(
     .bind(file_id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|_| MotionFileError::Internal)?;
+    .map_err(|_| DispatchFileError::Internal)?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -182,10 +213,10 @@ async fn project_file_for_actor(
         || row.size_bytes < 0
         || !mime_matches_use(&row.content_type, use_)
     {
-        return Err(MotionFileError::NotFound);
+        return Err(DispatchFileError::Denied);
     }
     if !project_viewable(conn, tenant_id, actor, row.project_id).await? {
-        return Err(MotionFileError::NotFound);
+        return Err(DispatchFileError::Denied);
     }
     Ok(Some(AuthorizedMotionFile {
         file_id,
@@ -202,7 +233,7 @@ async fn project_viewable(
     tenant_id: Uuid,
     actor: Uuid,
     project_id: Uuid,
-) -> Result<bool, MotionFileError> {
+) -> Result<bool, DispatchFileError> {
     let owner: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT owner_user_id FROM projects \
          WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
@@ -211,7 +242,7 @@ async fn project_viewable(
     .bind(project_id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|_| MotionFileError::Internal)?;
+    .map_err(|_| DispatchFileError::Internal)?;
     let Some(owner) = owner else {
         return Ok(false);
     };
@@ -226,7 +257,7 @@ async fn project_viewable(
     .bind(actor)
     .fetch_one(&mut *conn)
     .await
-    .map_err(|_| MotionFileError::Internal)?;
+    .map_err(|_| DispatchFileError::Internal)?;
     if !member {
         return Ok(false);
     }
@@ -247,8 +278,25 @@ async fn project_viewable(
     .bind(actor)
     .fetch_one(&mut *conn)
     .await
-    .map_err(|_| MotionFileError::Internal)?;
+    .map_err(|_| DispatchFileError::Internal)?;
     Ok(granted)
+}
+
+async fn authorize_file_for_actor_detail(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    actor: Uuid,
+    file_id: Uuid,
+    use_: MotionFileUse,
+) -> Result<AuthorizedMotionFile, DispatchFileError> {
+    if let Some(chat) =
+        chat_attachment_for_actor_detail(conn, tenant_id, actor, file_id, use_).await?
+    {
+        return Ok(chat);
+    }
+    project_file_for_actor_detail(conn, tenant_id, actor, file_id, use_)
+        .await?
+        .ok_or(DispatchFileError::NotFound)
 }
 
 /// Authorizes a chat attachment or project file for the acting user and intended use.
@@ -259,12 +307,9 @@ pub async fn authorize_file_for_actor(
     file_id: Uuid,
     use_: MotionFileUse,
 ) -> Result<AuthorizedMotionFile, MotionFileError> {
-    if let Some(chat) = chat_attachment_for_actor(conn, tenant_id, actor, file_id, use_).await? {
-        return Ok(chat);
-    }
-    project_file_for_actor(conn, tenant_id, actor, file_id, use_)
-        .await?
-        .ok_or(MotionFileError::NotFound)
+    authorize_file_for_actor_detail(conn, tenant_id, actor, file_id, use_)
+        .await
+        .map_err(DispatchFileError::as_motion)
 }
 
 fn scene_asset_matches(asset: &Asset, file: &AuthorizedMotionFile) -> Result<(), MotionFileError> {
@@ -550,4 +595,49 @@ pub async fn authorize_replacement_asset(
         return Err(MotionFileError::NotFound);
     }
     Ok(file)
+}
+
+/// Rechecks frozen version grants and live file authorization before a proposal model dispatch.
+/// Expired or revoked live access is drift; a vanished frozen file row is an unavailable asset.
+pub(crate) async fn revalidate_dispatch_version_files(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+    version: i32,
+    scene: &Scene,
+) -> Result<(), DispatchFileError> {
+    let grants = load_version_file_grants(conn, tenant_id, prism_id, version)
+        .await
+        .map_err(|error| match error {
+            MotionFileError::NotFound => DispatchFileError::NotFound,
+            MotionFileError::Internal => DispatchFileError::Internal,
+        })?;
+    for asset in &scene.assets {
+        let file_id =
+            Uuid::parse_str(asset.file_id.trim()).map_err(|_| DispatchFileError::NotFound)?;
+        let grant = grants.get(&asset.id).ok_or(DispatchFileError::NotFound)?;
+        if grant.file_id != file_id {
+            return Err(DispatchFileError::NotFound);
+        }
+        let expected_hash = normalize_sha256(&asset.hash).ok_or(DispatchFileError::NotFound)?;
+        let grant_hash = normalize_sha256(&grant.sha256).ok_or(DispatchFileError::NotFound)?;
+        if grant_hash != expected_hash
+            || !asset.mime.eq_ignore_ascii_case(&grant.mime)
+            || i64::try_from(asset.bytes).ok() != Some(grant.byte_size)
+        {
+            return Err(DispatchFileError::NotFound);
+        }
+        let file = authorize_file_for_actor_detail(
+            conn,
+            tenant_id,
+            grant.authorized_user_id,
+            file_id,
+            MotionFileUse::Image,
+        )
+        .await?;
+        if file.source_kind != grant.source_kind {
+            return Err(DispatchFileError::Denied);
+        }
+    }
+    Ok(())
 }

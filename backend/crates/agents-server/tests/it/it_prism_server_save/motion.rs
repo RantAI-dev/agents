@@ -339,11 +339,7 @@ async fn motion_explicit_save_is_switch_gated_and_schema_checked_before_insert()
                 ])
                 .env("MOTION_SAVE_CHILD", mode)
                 .env_remove("MOTION_MAX_SCHEMA");
-            if mode == "off" {
-                command.env("MOTION_AUTHORING", "off");
-            } else {
-                command.env_remove("MOTION_AUTHORING");
-            }
+            command.env("MOTION_AUTHORING", if mode == "off" { "off" } else { "on" });
             let output = command.output().await?;
             assert!(
                 output.status.success(),

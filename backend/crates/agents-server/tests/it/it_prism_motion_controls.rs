@@ -1022,3 +1022,329 @@ async fn motion_authoring_switch_gates_raw_operations_duplicate_storyboard_put_a
     assert_eq!(fx.motion_prism_count(fx.tenant_b).await?, before_b + 1);
     Ok(())
 }
+
+async fn enter_pilot_policy_case(
+    test_name: &str,
+    mode: &str,
+    tenant_a: Uuid,
+    tenant_b: Uuid,
+) -> TestResult<Option<Fx>> {
+    if std::env::var("MOTION_PILOT_POLICY_CHILD").ok().as_deref() == Some(test_name) {
+        return Ok(Some(Fx::from_env().await?));
+    }
+    if crate::common::pg_urls().is_none() {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(None);
+    }
+    let renderer_dir =
+        std::env::temp_dir().join(format!("motion-policy-render-{}", Uuid::now_v7()));
+    let renderer = crate::common::fake_motion_renderer(&renderer_dir)?;
+    let exe = std::env::current_exe()?;
+    let mut command = tokio::process::Command::new(exe);
+    command
+        .args([test_name, "--nocapture"])
+        .env("MOTION_PILOT_POLICY_CHILD", test_name)
+        .env("MOTION_PILOT_POLICY_MODE", mode)
+        .env("MOTION_TEST_TENANT_A", tenant_a.to_string())
+        .env("MOTION_TEST_TENANT_B", tenant_b.to_string())
+        .env("MOTION_RENDER_BIN", &renderer)
+        .env("MOTION_RENDER_SKIP_SELFTEST", "1")
+        .env("MOTION_RENDER_TIMEOUT_MS", "30000");
+    let vars = [
+        "MOTION_AUTHORING",
+        "MOTION_REVIEW",
+        "MOTION_PROPOSALS",
+        "MOTION_EXPORT",
+    ];
+    match mode {
+        "unset" => {
+            for key in vars {
+                command.env_remove(key);
+            }
+        }
+        "blank" => {
+            for key in vars {
+                command.env(key, "");
+            }
+        }
+        "malformed" => {
+            for key in vars {
+                command.env(key, "not-a-list");
+            }
+        }
+        "unlisted" => {
+            let other = Uuid::now_v7().to_string();
+            for key in vars {
+                command.env(key, &other);
+            }
+        }
+        "on" => {
+            for key in vars {
+                command.env(key, "on");
+            }
+        }
+        "listed" => {
+            for key in vars {
+                command.env(key, tenant_b.to_string());
+            }
+        }
+        _ => return Err(format!("unknown pilot policy mode {mode}").into()),
+    }
+    let output = command.output().await?;
+    let _ = std::fs::remove_dir_all(&renderer_dir);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "motion policy child {mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    Ok(None)
+}
+
+async fn motion_flags(fx: &Fx, token: &str) -> TestResult<(bool, bool, bool, bool)> {
+    let (status, value, _) = fx
+        .call(Method::GET, "/v1/me", Some(token), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let flag = |field: &str| {
+        value
+            .pointer(&format!("/motion/{field}"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    };
+    Ok((
+        flag("authoring"),
+        flag("review"),
+        flag("proposals"),
+        flag("export"),
+    ))
+}
+
+#[tokio::test]
+async fn pilot_denies_unconfigured_work() -> TestResult<()> {
+    const NAME: &str = "pilot_denies_unconfigured_work";
+    if std::env::var("MOTION_PILOT_POLICY_CHILD").ok().as_deref() == Some(NAME) {
+        let mode = std::env::var("MOTION_PILOT_POLICY_MODE")?;
+        let fx = Fx::from_env().await?;
+        let allowed_a = matches!(mode.as_str(), "on");
+        let allowed_b = matches!(mode.as_str(), "on" | "listed");
+        assert_eq!(
+            motion_flags(&fx, &fx.tok_a).await?,
+            (allowed_a, allowed_a, allowed_a, allowed_a),
+            "tenant A flags for {mode}"
+        );
+        assert_eq!(
+            motion_flags(&fx, &fx.tok_b).await?,
+            (allowed_b, allowed_b, allowed_b, allowed_b),
+            "tenant B flags for {mode}"
+        );
+
+        if !allowed_a {
+            let (status, value, _) = fx
+                .call(
+                    Method::POST,
+                    "/v1/prisms",
+                    Some(&fx.tok_a),
+                    Some(json!({
+                        "kind": "motion",
+                        "title": "Denied A",
+                        "entryFile": "motion.json",
+                        "bodyContent": scene_multi().to_string(),
+                        "files": []
+                    })),
+                    Some(&format!("deny-a-{}", Uuid::now_v7())),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{mode}: {value}");
+            assert_eq!(error_code(&value), "motion_disabled");
+        }
+        if !allowed_b {
+            let (status, value, _) = fx
+                .call(
+                    Method::POST,
+                    "/v1/prisms",
+                    Some(&fx.tok_b),
+                    Some(json!({
+                        "kind": "motion",
+                        "title": "Denied B",
+                        "entryFile": "motion.json",
+                        "bodyContent": scene_multi().to_string(),
+                        "files": []
+                    })),
+                    Some(&format!("deny-b-{}", Uuid::now_v7())),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{mode}: {value}");
+            assert_eq!(error_code(&value), "motion_disabled");
+        }
+
+        if !allowed_a && !allowed_b {
+            // Existing reads, cancellation and cleanup work with unconfigured switches.
+            let prism_a = seed_controls_prism(&fx, fx.tenant_a, fx.owner_a, &scene_multi()).await?;
+            let (status, read, _) = fx
+                .call(
+                    Method::GET,
+                    &format!("/v1/prisms/{prism_a}"),
+                    Some(&fx.tok_a),
+                    None,
+                    None,
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{mode}: {read}");
+
+            let queued_proposal = Uuid::now_v7();
+            {
+                let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+                sqlx::query(
+                    "INSERT INTO prism_motion_proposals \
+                       (id, tenant_id, prism_id, base_version, owner_user_id, state, scope, \
+                        selected_threads_json, context_json, model, expires_at, updated_at) \
+                     VALUES ($1, $2, $3, 1, $4, 'queued', 'target_in_scene', '[]'::jsonb, \
+                             '{}'::jsonb, 'stub-model', now() + INTERVAL '1 hour', \
+                             now() - INTERVAL '1 hour')",
+                )
+                .bind(queued_proposal)
+                .bind(fx.tenant_a.as_uuid())
+                .bind(prism_a)
+                .bind(fx.owner_a.as_uuid())
+                .execute(tx.conn())
+                .await?;
+                tx.commit().await?;
+            }
+            let sweep_pool = fx.maint.as_ref().unwrap_or(&fx.pool);
+            let report = sweep_motion_proposals_tenant(
+                sweep_pool,
+                &ProposalLlmConfig::default(),
+                fx.tenant_a,
+                50,
+            )
+            .await?;
+            assert_eq!(report, Default::default(), "{mode}: {report:?}");
+            let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+            let state: String = sqlx::query_scalar(
+                "SELECT state FROM prism_motion_proposals WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(fx.tenant_a.as_uuid())
+            .bind(queued_proposal)
+            .fetch_one(tx.conn())
+            .await?;
+            tx.commit().await?;
+            assert_eq!(state, "queued", "{mode}: unconfigured worker claimed work");
+
+            let export_id = Uuid::now_v7();
+            {
+                let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+                sqlx::query(
+                    "INSERT INTO prism_motion_exports \
+                       (id, tenant_id, prism_id, version, requester_user_id, request_id, format, \
+                        profile, audio_config, manifest_sha256, build_key, engine_fingerprint, \
+                        status, attempts, total_frames) \
+                     VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'proof720', 'none', $5, \
+                             'build', $6, 'queued', 0, 180)",
+                )
+                .bind(export_id)
+                .bind(fx.tenant_a.as_uuid())
+                .bind(prism_a)
+                .bind(fx.owner_a.as_uuid())
+                .bind(sha256_hex(scene_multi().to_string().as_bytes()))
+                .bind(agents_motion::ENGINE_FINGERPRINT)
+                .execute(tx.conn())
+                .await?;
+                sqlx::query(
+                    "INSERT INTO prism_motion_export_requests \
+                       (tenant_id, prism_id, export_id, requester_user_id) \
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(fx.tenant_a.as_uuid())
+                .bind(prism_a)
+                .bind(export_id)
+                .bind(fx.owner_a.as_uuid())
+                .execute(tx.conn())
+                .await?;
+                tx.commit().await?;
+            }
+            let (status, value, _) = fx
+                .call(
+                    Method::DELETE,
+                    &format!("/v1/prisms/{prism_a}/exports/{export_id}"),
+                    Some(&fx.tok_a),
+                    None,
+                    None,
+                )
+                .await?;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{mode}: {value}");
+            let mut tx = fx.pool.begin_tenant(fx.tenant_a, None).await?;
+            let export_status: String = sqlx::query_scalar(
+                "SELECT status FROM prism_motion_exports WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(fx.tenant_a.as_uuid())
+            .bind(export_id)
+            .fetch_one(tx.conn())
+            .await?;
+            tx.commit().await?;
+            assert_eq!(export_status, "cancelled", "{mode}: cancel blocked");
+
+            let cleanup_id = Uuid::now_v7();
+            {
+                let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner_a)).await?;
+                sqlx::query(
+                    "INSERT INTO prism_motion_exports \
+                       (id, tenant_id, prism_id, version, requester_user_id, request_id, format, \
+                        profile, audio_config, manifest_sha256, build_key, engine_fingerprint, \
+                        status, attempts, total_frames, output_object_key, output_sha256, \
+                        output_bytes, output_duration_ms, output_expired_at, expires_at, \
+                        completed_at) \
+                     VALUES ($1, $2, $3, 1, $4, 'req', 'mp4', 'proof720', 'none', $5, \
+                             'build', $6, 'succeeded', 1, 180, 'tenants/cleanup/key.mp4', $7, \
+                             10, 1000, NULL, now() - INTERVAL '1 hour', now())",
+                )
+                .bind(cleanup_id)
+                .bind(fx.tenant_a.as_uuid())
+                .bind(prism_a)
+                .bind(fx.owner_a.as_uuid())
+                .bind(sha256_hex(scene_multi().to_string().as_bytes()))
+                .bind(agents_motion::ENGINE_FINGERPRINT)
+                .bind("a".repeat(64))
+                .execute(tx.conn())
+                .await?;
+                tx.commit().await?;
+            }
+            let cleanup = agents_worker::motion::sweep_motion_export_cleanup_tenant(
+                sweep_pool,
+                fx.tenant_a,
+                50,
+            )
+            .await?;
+            assert!(cleanup.expired >= 1, "{mode}: cleanup blocked {cleanup:?}");
+        }
+
+        if allowed_a {
+            let prism = fx.create_motion_prism(&fx.tok_a, &scene_multi()).await?;
+            let _ = fx
+                .add_root(&fx.tok_a, prism, &can_anchor(), "Allowed A")
+                .await?;
+        }
+        if allowed_b {
+            let prism = fx.create_motion_prism(&fx.tok_b, &scene_multi()).await?;
+            let _ = fx
+                .add_root(&fx.tok_b, prism, &can_anchor(), "Allowed B")
+                .await?;
+        }
+        return Ok(());
+    }
+
+    for mode in ["unset", "blank", "malformed", "unlisted", "listed", "on"] {
+        let tenant_a = Uuid::now_v7();
+        let tenant_b = Uuid::now_v7();
+        if enter_pilot_policy_case(NAME, mode, tenant_a, tenant_b)
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+    }
+    Ok(())
+}

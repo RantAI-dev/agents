@@ -126,7 +126,7 @@ impl Fx {
                (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, \
                 body_content, design_snapshot_json, entry_file, language, saved_by_person, \
                 validation_status, origin) \
-             VALUES ($1, $2, $3, 1, $4, $5, $6, NULL, 'motion.json', 'json', true, 'pending', 'person')",
+             VALUES ($1, $2, $3, 1, $4, $5, $6, NULL, 'motion.json', 'json', true, 'ok', 'person')",
         )
         .bind(Uuid::now_v7())
         .bind(self.tenant.as_uuid())

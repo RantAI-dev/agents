@@ -183,7 +183,7 @@ async fn candidates(
            AND ( \
              (state = 'queued' \
               AND updated_at < now() - make_interval(secs => $2)) \
-             OR (state IN ('generating', 'validating') \
+             OR (state = 'generating' \
                  AND (claimed_at IS NULL \
                       OR claimed_at < now() - make_interval(secs => $2))) \
            ) \
@@ -214,12 +214,12 @@ async fn fail_exhausted(
              candidate_digest = NULL, candidate_body = NULL, duration_delta_frames = 0, \
              affected_scope_json = '{}'::jsonb, updated_at = now() \
          WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
-           AND state IN ('queued', 'generating', 'validating') \
+           AND state IN ('queued', 'generating') \
            AND attempts >= $6 AND expires_at > now() \
            AND ( \
              (state = 'queued' \
               AND updated_at < now() - make_interval(secs => $7)) \
-             OR (state IN ('generating', 'validating') \
+             OR (state = 'generating' \
                  AND (claimed_at IS NULL \
                       OR claimed_at < now() - make_interval(secs => $7))) \
            )",
