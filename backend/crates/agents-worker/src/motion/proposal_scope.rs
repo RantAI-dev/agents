@@ -343,6 +343,8 @@ pub fn build_context(
     Ok(json!({
         "baseVersion": base_version,
         "scope": scope,
+        "operationSchema": agents_motion::operation_schema(),
+        "workedExample": agents_motion::worked_example(),
         "approvals": {
             "allowDurationChange": allow_duration_change,
             "allowAssetReplacement": allow_asset_replacement,

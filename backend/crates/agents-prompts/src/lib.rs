@@ -318,7 +318,7 @@ const PRISM_REPAIR: Prompt = Prompt {
 };
 const PRISM_MOTION_PROPOSAL: Prompt = Prompt {
     id: PromptId::PrismMotionProposal,
-    rev: 1,
+    rev: 2,
     text: include_str!("../prompts/prism/motion_proposal.md"),
 };
 const PRISM_MOTION_STORYBOARD_BUILD: Prompt = Prompt {

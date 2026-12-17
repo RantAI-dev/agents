@@ -7,6 +7,7 @@ mod mapping;
 mod model_call;
 mod proposal_assets;
 mod proposal_generate;
+mod proposal_reply;
 mod proposal_scope;
 mod proposal_sweep;
 mod proposal_validate;

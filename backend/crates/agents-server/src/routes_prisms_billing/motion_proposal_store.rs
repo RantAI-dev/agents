@@ -54,8 +54,11 @@ pub(super) fn proposal_dto(row: ProposalRow) -> Result<MotionProposalDto, ApiErr
         .collect();
     let operations: Vec<Value> =
         serde_json::from_value(row.operations_json).map_err(|_| internal())?;
-    let outcomes: Vec<MotionProposalOutcomeDto> =
-        serde_json::from_value(row.outcomes_json).map_err(|_| internal())?;
+    let outcomes: Vec<MotionProposalOutcomeDto> = if row.state == "failed" {
+        Vec::new()
+    } else {
+        serde_json::from_value(row.outcomes_json).map_err(|_| internal())?
+    };
     let diagnostics: Vec<String> =
         serde_json::from_value(row.diagnostics_json).map_err(|_| internal())?;
     let retry_after_ms = matches!(row.state.as_str(), "queued" | "generating" | "validating")
