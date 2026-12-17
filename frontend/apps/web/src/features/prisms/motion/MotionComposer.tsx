@@ -92,6 +92,10 @@ export function MotionComposer({ review }: { review: MotionReview }) {
   // Paused mid-draft: the words and frame stay, only posting waits.
   const paused = !review.switches.review;
   const elsewhere = draft.version !== review.version;
+  const proofOnly =
+    review.proof !== null &&
+    review.proof.version === draft.version &&
+    (review.playerUnavailable || review.engine === "failed");
   const cut = shotEnd(scene, draft.range.reference);
   const ranged = hasRange(draft);
   const time = rangeLabel(draft.range.start, draft.range.endExclusive, fps);
@@ -174,7 +178,7 @@ export function MotionComposer({ review }: { review: MotionReview }) {
           <input
             type="checkbox"
             checked={ranged}
-            disabled={elsewhere || cut - draft.range.reference < 2}
+            disabled={elsewhere || proofOnly || cut - draft.range.reference < 2}
             onChange={(e) => review.setRange(withRange(scene, draft, e.target.checked).range)}
           />
           Range

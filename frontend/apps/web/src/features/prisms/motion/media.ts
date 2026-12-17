@@ -7,5 +7,6 @@ export function motionMedia(api: RantaiApi, prismId: string, version: number): M
   return {
     posterUrl: api.motionPosterUrl(prismId, version),
     still: (assetId) => api.motionStill(prismId, version, assetId),
+    frameProof: (frame, signal) => api.motionFrameProof(prismId, version, frame, signal),
   };
 }

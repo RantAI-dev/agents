@@ -13,13 +13,20 @@ import "./motionPlayer.css";
 import "./motionReview.css";
 import { MotionMarkers } from "./MotionMarkers";
 import { MotionPins } from "./MotionPins";
+import { MotionProofFallback } from "./MotionProofFallback";
 import { startEngine } from "./engine";
 import { type Capture, capturePin } from "./pins";
 import { SPEEDS, clampFrame, formatTime, keyAction, reviewKeyAction, stepFrame } from "./playback";
 import { type MotionScene, shotAt } from "./scene";
 import { motionTelemetry, nowMs } from "./telemetry";
 import type { MotionReview } from "./useMotionReview";
-import { type MotionMedia, ratioStyle, screenStyle, useMotionStage } from "./useMotionStage";
+import {
+  type MotionMedia,
+  overlaysAllowed,
+  ratioStyle,
+  screenStyle,
+  useMotionStage,
+} from "./useMotionStage";
 import type { FailureCode } from "./workerProtocol";
 
 export interface MotionPlayerProps {
@@ -134,7 +141,8 @@ export function MotionPlayer({
   const ready = status === "ready";
   const shot = shotAt(scene, frame);
   const time = formatTime(frame, scene.fps);
-  const r = review && review.version === version && review.geometry ? review : null;
+  const reviewHere = review && review.version === version ? review : undefined;
+  const r = reviewHere?.geometry ? reviewHere : null;
   const range = r?.loopRange ?? null;
   const draft = r?.draft && !r.dismissed && r.draft.version === version ? r.draft : null;
   const frameBox = useRef<HTMLDivElement>(null);
@@ -143,14 +151,18 @@ export function MotionPlayer({
   const ran = useRef(0);
   const pinAsked = useRef<number | null>(null);
   const draftPin = r?.pins.some((p) => p.draft) ?? false;
-  // `pin_visible`: from the confirmed click to the frame that shows the draft's pin.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new draft's pin is timed again
+  const overlays = overlaysAllowed(stage.state, buildKey, version);
+  // `pin_visible`: from the confirmed pause to the frame that shows the draft's pin.
   useEffect(() => {
     const asked = pinAsked.current;
+    if (!draft) {
+      pinAsked.current = null;
+      return;
+    }
     if (asked === null || !draftPin) return;
     pinAsked.current = null;
-    requestAnimationFrame(() => motionTelemetry().record("pin_visible", nowMs() - asked));
-  }, [draftPin, draft?.key]);
+    requestAnimationFrame(() => motionTelemetry().pinVisible(nowMs() - asked));
+  }, [draftPin, draft?.key, draft]);
 
   const freeze = () => {
     const shown = ready ? stage.freeze() : null;
@@ -160,6 +172,12 @@ export function MotionPlayer({
     r?.bindFreeze(freeze);
     return () => r?.bindFreeze(null);
   });
+  const bindUnavailable = reviewHere?.bindPlayerUnavailable;
+  useEffect(() => {
+    if (!bindUnavailable) return;
+    bindUnavailable(status === "failed");
+    return () => bindUnavailable(false);
+  }, [bindUnavailable, status]);
   const command = r?.command ?? null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per command, when its version is ready
   useEffect(() => {
@@ -177,6 +195,16 @@ export function MotionPlayer({
     stage.adapter?.pause();
     stage.seek(clampFrame(to, total));
   };
+  /** The frame the person just paused on; pin-visible timing starts at confirmation. */
+  const confirmFreeze = () => {
+    const shown = ready ? stage.freeze() : null;
+    if (shown) pinAsked.current = nowMs();
+    return shown;
+  };
+  const confirmFrozen = () => {
+    const shown = confirmFreeze();
+    return shown ? { version, buildKey, frame: shown.frame } : null;
+  };
   const toggle = () => {
     if (!stage.adapter || !ready) return;
     if (playing) stage.adapter.pause();
@@ -191,7 +219,7 @@ export function MotionPlayer({
     const onFilm = e.target instanceof HTMLCanvasElement;
     const action = reviewKeyAction(e.key, { onFilm, draftOpen: draft !== null });
     if (action === "escape") return r.onEscape();
-    if (action === "compose") r.compose(freeze());
+    if (action === "compose") r.compose(confirmFrozen());
     else if (action) r.mark(action, frame);
     return action !== null;
   };
@@ -204,11 +232,10 @@ export function MotionPlayer({
     const { left, top, width, height } = e.currentTarget.getBoundingClientRect();
     const box = { left, top, width, height };
     const { clientX, clientY } = e;
-    const shown = ready ? stage.freeze() : null;
+    const shown = confirmFreeze();
     const at = (frame: number) => ({ version, buildKey, frame });
     // With the inspector open a click picks the topmost layer to edit instead of starting a pin.
     const route = (c: Capture) => {
-      if (c.kind === "captured" && !r.editor.open) pinAsked.current = nowMs();
       if (!r.editor.open) r.capture(c);
       else if (c.kind === "captured" && c.hits[0]) r.editor.select(c.hits[0].layerId);
     };
@@ -219,6 +246,7 @@ export function MotionPlayer({
     // A paint is pending (the pause's own repaint or a seek): the click waits for exactly that
     // picture and is dropped, visibly, if anything newer overtakes it.
     void stage.whenSettled().then((settled) => {
+      if (settled) pinAsked.current = nowMs();
       route(capturePin(geometry, settled && at(settled.frame), box, clientX, clientY));
     });
   };
@@ -255,7 +283,11 @@ export function MotionPlayer({
       data-status={status}
     >
       <div className="mp-stage">
-        <div ref={frameBox} className="mp-frame" style={screenStyle(scene)}>
+        <div
+          ref={frameBox}
+          className="mp-frame"
+          style={{ ...screenStyle(scene), ...(status === "failed" ? { display: "none" } : null) }}
+        >
           <canvas
             key={stage.canvasKey}
             ref={stage.canvasRef}
@@ -274,7 +306,7 @@ export function MotionPlayer({
                 }
               : { role: "img", "aria-label": `${title}, ${shot?.name ?? "film"} at ${time}` })}
           />
-          {r?.geometry && (r.pinsOn || draft) ? (
+          {r?.geometry && overlays && (r.pinsOn || draft) ? (
             <MotionPins
               geometry={r.geometry}
               pins={r.pinsOn ? r.pins : r.pins.filter((p) => p.draft)}
@@ -296,11 +328,26 @@ export function MotionPlayer({
             Loading film…
           </output>
         ) : status === "failed" ? (
-          <PlayerFailure
-            reason={stage.state.reason ?? "paint_failed"}
-            reviewing={r !== null}
-            onRetry={retry}
-          />
+          media?.frameProof ? (
+            <MotionProofFallback
+              key={`${version}:${buildKey}`}
+              scene={scene}
+              version={version}
+              buildKey={buildKey}
+              media={media}
+              review={reviewHere}
+              initialFrame={frame}
+              failureTitle="This film can't play right now"
+              failureBody={`${FAILURE_COPY[stage.state.reason ?? "paint_failed"]}${r !== null ? " New comments need the player; threads stay readable." : ""}`}
+              onRetry={retry}
+            />
+          ) : (
+            <PlayerFailure
+              reason={stage.state.reason ?? "paint_failed"}
+              reviewing={r !== null}
+              onRetry={retry}
+            />
+          )
         ) : null}
       </div>
       <div className="mp-controls">

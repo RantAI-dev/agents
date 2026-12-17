@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { errorEnvelope } from "../../../lib/testing";
+import { errorEnvelope, json } from "../../../lib/testing";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 import { MotionRevisePanel } from "./MotionRevisePanel";
+import { afterSlotReady } from "./compare";
+import { proposalCompareBuildKey } from "./reviseStore";
 import { ALL_ON, resetMotionSwitches } from "./switches";
 import { type ProposalScript, proposalOf, proposalRoute } from "./testProposals";
-import { placedRoot, reviewHarness, settle, versionOf } from "./testScenes";
+import { PRISM_ID, placedRoot, reviewHarness, settle, versionOf } from "./testScenes";
 
 function revising(script: Partial<ProposalScript> = {}, opts: { version?: number } = {}) {
   const h = reviewHarness({
@@ -242,9 +244,35 @@ async function ready(script: Partial<ProposalScript> = {}) {
   return h;
 }
 
+function afterProof(h: ReturnType<typeof revising>, patch: Record<string, unknown> = {}) {
+  const p = h.snap().revise.proposal;
+  const compare = h.snap().revise.compare;
+  if (!p || !compare) throw new Error("proposal not ready");
+  return {
+    proposalId: p.id,
+    candidateDigest: compare.candidateDigest,
+    baseVersion: compare.baseVersion,
+    nextVersion: compare.nextVersion,
+    buildKey: proposalCompareBuildKey(PRISM_ID, p.id),
+    generation: 1,
+    frame: 0,
+    exact: true,
+    visible: true,
+    ...patch,
+  };
+}
+
+function acknowledge(h: ReturnType<typeof revising>) {
+  h.snap().revise.acknowledgeAfter(afterProof(h));
+  expect(h.snap().revise.afterVerified).toBe(true);
+}
+
+const acceptButton = (html: string) => html.match(/<button[^>]*>Accept as v3<\/button>/)?.[0] ?? "";
+
 describe("accepting or discarding a preview", () => {
   test("accept sends the base, the digest and only the notes chosen to resolve", async () => {
     const h = await ready();
+    acknowledge(h);
     h.snap().revise.toggleResolve("r1");
     expect(panel(h)).toContain("No notes will be resolved.");
     h.snap().revise.toggleResolve("r1");
@@ -263,6 +291,7 @@ describe("accepting or discarding a preview", () => {
 
   test("a refused accept keeps the comparison, explains, and restarts only when asked", async () => {
     const h = await ready({ acceptError: errorEnvelope(409, "prism_conflict", "x") });
+    acknowledge(h);
     await h.snap().revise.accept();
     expect(h.state.saved).toEqual([]);
     expect(h.snap().revise.stage).toBe("ready");
@@ -291,6 +320,140 @@ describe("accepting or discarding a preview", () => {
     const html = panel(h);
     expect(html).toContain("can&#x27;t be accepted");
     expect(html).toMatch(/<button[^>]*disabled[^>]*>Accept as v3/);
+  });
+});
+
+describe("N05 acceptance waits for the presented candidate", () => {
+  test("only a visible settled exact After slot of this build can acknowledge", () => {
+    const expected = { buildKey: "p:proposal:pr1", version: 3 };
+    const good = {
+      status: "ready" as const,
+      exact: true,
+      pending: false,
+      buildKey: expected.buildKey,
+      version: expected.version,
+      generation: 1,
+      frame: 72,
+    };
+    expect(afterSlotReady(good, expected)).toBe(true);
+    for (const bad of [
+      { ...good, status: "loading" as const },
+      { ...good, status: "failed" as const },
+      { ...good, exact: false },
+      { ...good, pending: true },
+      { ...good, buildKey: "p:proposal:other" },
+      { ...good, version: 4 },
+      { ...good, generation: 0 },
+      { ...good, frame: -1 },
+    ]) {
+      expect(afterSlotReady(bad, expected)).toBe(false);
+    }
+  });
+
+  test("accept_waits_for_presented_candidate_digest", async () => {
+    const h = await ready();
+    const p = h.snap().revise.proposal;
+    if (!p) throw new Error("proposal missing");
+    expect(h.snap().revise.compare?.after.ok).toBe(true);
+    expect(h.snap().revise.afterVerified).toBe(false);
+    let html = panel(h);
+    expect(acceptButton(html)).toContain('disabled=""');
+    expect(html).toContain("Review the exact After frame in the comparison, then accept.");
+
+    // Store submission is refused while only the parsed candidate exists.
+    await h.snap().revise.accept();
+    expect(sent(h, "POST", "/accept")).toHaveLength(0);
+    expect(h.state.saved).toEqual([]);
+
+    // Stalled, failed, wrong version/generation/digest/build or invisible After proof cannot ack.
+    for (const patch of [
+      { exact: false, visible: false },
+      { exact: false, visible: true },
+      { exact: true, visible: false },
+      { generation: 0 },
+      { frame: -1 },
+      { nextVersion: 99 },
+      { baseVersion: 1 },
+      { proposalId: "other" },
+      { candidateDigest: "sha256:stale" },
+      { buildKey: "wrong" },
+    ]) {
+      h.snap().revise.acknowledgeAfter(afterProof(h, patch));
+      expect(h.snap().revise.afterVerified).toBe(false);
+      await h.snap().revise.accept();
+      expect(sent(h, "POST", "/accept")).toHaveLength(0);
+    }
+
+    // Verified exact visible After permits one explicit accept.
+    acknowledge(h);
+    html = panel(h);
+    expect(acceptButton(html)).not.toContain('disabled=""');
+    h.snap().revise.toggleResolve("r1");
+    await h.snap().revise.accept();
+    expect(sent(h, "POST", "/accept")).toHaveLength(1);
+    expect(h.state.saved).toEqual([3]);
+    expect(h.snap().revise.afterVerified).toBe(false);
+
+    // Replacing the proposal resets the acknowledgement and rejects the old candidate's proof.
+    let currentId = "pr1";
+    const baseRoute = proposalRoute({ polls: [proposalOf("ready")] });
+    const replaced = reviewHarness({
+      versions: [versionOf(1), versionOf(2)],
+      version: 2,
+      route: (req) => {
+        if (req.method === "POST" && req.path.endsWith("/motion/proposals")) {
+          return json({ id: currentId, state: "queued", retryAfterMs: 800 }, 202);
+        }
+        if (
+          req.method === "GET" &&
+          req.path === `/v1/prisms/${PRISM_ID}/motion/proposals/${currentId}`
+        ) {
+          return json(
+            proposalOf("ready", {
+              id: currentId,
+              candidateDigest: currentId === "pr1" ? "sha256:abc" : "sha256:def",
+            }),
+          );
+        }
+        return baseRoute(req);
+      },
+    });
+    replaced.state.comments = [placedRoot("r1", "Say it warmer", { version: 2 })];
+    replaced.snap().revise.toggle("r1");
+    replaced.snap().revise.review();
+    await replaced.snap().revise.submit();
+    let off = replaced.store.attach();
+    await replaced.tick();
+    off();
+    expect(replaced.snap().revise.afterVerified).toBe(false);
+    const first = afterProof(replaced);
+    replaced.snap().revise.acknowledgeAfter(first);
+    expect(replaced.snap().revise.afterVerified).toBe(true);
+    replaced.snap().revise.invalidateAfter(first.proposalId);
+    expect(replaced.snap().revise.afterVerified).toBe(false);
+
+    await replaced.snap().revise.restart();
+    currentId = "pr2";
+    if (!replaced.snap().revise.chosen.includes("r1")) replaced.snap().revise.toggle("r1");
+    replaced.snap().revise.review();
+    await replaced.snap().revise.submit();
+    off = replaced.store.attach();
+    await replaced.tick();
+    off();
+    expect(replaced.snap().revise.proposal?.id).toBe("pr2");
+    expect(replaced.snap().revise.afterVerified).toBe(false);
+    // The old candidate's proof no longer verifies the replacement.
+    replaced.snap().revise.acknowledgeAfter(first);
+    expect(replaced.snap().revise.afterVerified).toBe(false);
+    await replaced.snap().revise.accept();
+    expect(sent(replaced, "POST", "/accept")).toHaveLength(0);
+    // Only the replacement's own digest and build key verify.
+    replaced
+      .snap()
+      .revise.acknowledgeAfter(afterProof(replaced, { candidateDigest: "sha256:abc" }));
+    expect(replaced.snap().revise.afterVerified).toBe(false);
+    replaced.snap().revise.acknowledgeAfter(afterProof(replaced));
+    expect(replaced.snap().revise.afterVerified).toBe(true);
   });
 });
 

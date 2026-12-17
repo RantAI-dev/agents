@@ -23,10 +23,120 @@ export const TELEMETRY_PATH = "/v1/telemetry/motion";
 /** The server takes at most 50 samples per call. */
 export const MAX_BATCH = 50;
 export const FLUSH_MS = 10_000;
-/** Live playback reports one frame in ten, so a long play doesn't flood the batch. */
+/** Operational analytics report one painted live frame in ten so a long play is not a flood. */
 export const LIVE_SAMPLE_EVERY = 10;
+/** Live frames above this are slow; a frame at exactly 33.3 ms passes. */
+export const SLOW_FRAME_MS = 33.3;
+/** Live-playback p95 budget. */
+export const LIVE_BUDGET_MS = 25;
+/** Visible pin budget after a confirmed pause. */
+export const PIN_VISIBLE_BUDGET_MS = 100;
 /** Anything longer is a stalled tab, not a timing. */
 const MAX_VALUE_MS = 600_000;
+
+export type TelemetrySampling = "operational" | "complete";
+
+/** Exact statistics from every live frame of a controlled run, never sampled or rounded. */
+export interface MotionTrialSummary {
+  frames: number;
+  dropped: number;
+  failed: number;
+  slowFrames: number;
+  slowFraction: number;
+  overBudgetFrames: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  maxMs: number | null;
+  pinVisible: {
+    count: number;
+    overBudget: number;
+    p50Ms: number | null;
+    p95Ms: number | null;
+    maxMs: number | null;
+  };
+}
+
+export interface MotionTrial {
+  /** One live frame from worker receipt through paint. */
+  frame: (valueMs: number) => void;
+  dropped: () => void;
+  failed: () => void;
+  /** From the confirmed pause to the draft pin's first visible frame. */
+  pinVisible: (valueMs: number) => void;
+  summary: () => MotionTrialSummary;
+  reset: () => void;
+}
+
+const percentile = (sorted: readonly number[], fraction: number): number | null => {
+  if (sorted.length === 0) return null;
+  const rank = Math.min(sorted.length, Math.max(1, Math.ceil(sorted.length * fraction)));
+  return sorted[rank - 1] ?? null;
+};
+
+const emptyTrialSummary = (): MotionTrialSummary => ({
+  frames: 0,
+  dropped: 0,
+  failed: 0,
+  slowFrames: 0,
+  slowFraction: 0,
+  overBudgetFrames: 0,
+  p50Ms: null,
+  p95Ms: null,
+  maxMs: null,
+  pinVisible: { count: 0, overBudget: 0, p50Ms: null, p95Ms: null, maxMs: null },
+});
+
+/** Complete controlled-run collector, separate from sampled operational analytics. */
+export function createMotionTrial(): MotionTrial {
+  let frames: number[] = [];
+  let pins: number[] = [];
+  let dropped = 0;
+  let failed = 0;
+  const valid = (valueMs: number) => Number.isFinite(valueMs) && valueMs >= 0;
+  return {
+    frame(valueMs) {
+      if (valid(valueMs)) frames.push(valueMs);
+    },
+    dropped() {
+      dropped += 1;
+    },
+    failed() {
+      failed += 1;
+    },
+    pinVisible(valueMs) {
+      if (valid(valueMs)) pins.push(valueMs);
+    },
+    summary() {
+      const sortedFrames = [...frames].sort((a, b) => a - b);
+      const sortedPins = [...pins].sort((a, b) => a - b);
+      const slowFrames = frames.filter((ms) => ms > SLOW_FRAME_MS).length;
+      return {
+        frames: frames.length,
+        dropped,
+        failed,
+        slowFrames,
+        slowFraction: frames.length === 0 ? 0 : slowFrames / frames.length,
+        overBudgetFrames: frames.filter((ms) => ms > LIVE_BUDGET_MS).length,
+        p50Ms: percentile(sortedFrames, 0.5),
+        p95Ms: percentile(sortedFrames, 0.95),
+        maxMs: sortedFrames.at(-1) ?? null,
+        pinVisible: {
+          count: pins.length,
+          overBudget: pins.filter((ms) => ms > PIN_VISIBLE_BUDGET_MS).length,
+          p50Ms: percentile(sortedPins, 0.5),
+          p95Ms: percentile(sortedPins, 0.95),
+          maxMs: sortedPins.at(-1) ?? null,
+        },
+      };
+    },
+    reset() {
+      frames = [];
+      pins = [];
+      dropped = 0;
+      failed = 0;
+    },
+  };
+}
 
 export interface TelemetryEnv {
   fetch: (url: string, init: RequestInit) => Promise<unknown>;
@@ -36,15 +146,32 @@ export interface TelemetryEnv {
   schedule: (run: () => void, ms: number) => () => void;
 }
 
+export interface TelemetryOptions {
+  /**
+   * `operational` samples one painted live frame in ten for the server histogram; `complete` is a
+   * controlled run and queues every painted frame. Both keep the complete trial ledger locally.
+   */
+  sampling?: TelemetrySampling;
+}
+
 export interface MotionTelemetry {
   record: (metric: MotionMetric, valueMs: number) => void;
-  /** One live playback frame's paint time; only every tenth is kept. */
+  /** One live playback frame from worker receipt through paint; unrounded. */
   liveFrame: (valueMs: number) => void;
+  /** A queued live frame replaced before it painted. */
+  droppedFrame: () => void;
+  /** A live frame whose paint failed. */
+  failedFrame: () => void;
+  /** From the confirmed pause to the draft pin's first visible frame. */
+  pinVisible: (valueMs: number) => void;
+  /** Complete controlled-run statistics, distinct from the sampled operational queue. */
+  trial: () => MotionTrialSummary;
+  resetTrial: () => void;
   /** Sends what is queued now, with `fetch`. */
   flush: () => void;
   /** The page is going away: `sendBeacon` survives unload; `fetch` with `keepalive` if it refuses. */
   flushOnHide: () => void;
-  /** Queued samples, for tests. */
+  /** Queued operational samples, for tests. */
   queued: () => readonly MotionSample[];
 }
 
@@ -62,10 +189,15 @@ function payload(samples: readonly MotionSample[]): string {
   });
 }
 
-export function createMotionTelemetry(env: TelemetryEnv): MotionTelemetry {
+export function createMotionTelemetry(
+  env: TelemetryEnv,
+  options: TelemetryOptions = {},
+): MotionTelemetry {
   let queue: MotionSample[] = [];
   let cancel: (() => void) | null = null;
   let frames = 0;
+  const sampling = options.sampling ?? "operational";
+  const trial = createMotionTrial();
 
   const take = (): MotionSample[][] => {
     cancel?.();
@@ -104,7 +236,8 @@ export function createMotionTelemetry(env: TelemetryEnv): MotionTelemetry {
     } catch {
       // Keep the default class.
     }
-    const value = Math.round(Math.min(valueMs, MAX_VALUE_MS) * 10) / 10;
+    // Keep the exact value: threshold counters compare before any presentation rounding.
+    const value = Math.min(valueMs, MAX_VALUE_MS);
     queue.push({ metric, valueMs: value, device });
     if (queue.length >= MAX_BATCH) flush();
     else if (!cancel) {
@@ -118,8 +251,22 @@ export function createMotionTelemetry(env: TelemetryEnv): MotionTelemetry {
   return {
     record,
     liveFrame: (valueMs) => {
+      trial.frame(valueMs);
       frames += 1;
-      if (frames % LIVE_SAMPLE_EVERY === 0) record("live_frame", valueMs);
+      if (sampling === "complete" || frames % LIVE_SAMPLE_EVERY === 0) {
+        record("live_frame", valueMs);
+      }
+    },
+    droppedFrame: () => trial.dropped(),
+    failedFrame: () => trial.failed(),
+    pinVisible: (valueMs) => {
+      trial.pinVisible(valueMs);
+      record("pin_visible", valueMs);
+    },
+    trial: () => trial.summary(),
+    resetTrial: () => {
+      trial.reset();
+      frames = 0;
     },
     flush,
     flushOnHide: () => {
@@ -142,6 +289,11 @@ export function createMotionTelemetry(env: TelemetryEnv): MotionTelemetry {
 const idle: MotionTelemetry = {
   record: () => undefined,
   liveFrame: () => undefined,
+  droppedFrame: () => undefined,
+  failedFrame: () => undefined,
+  pinVisible: () => undefined,
+  trial: emptyTrialSummary,
+  resetTrial: () => undefined,
   flush: () => undefined,
   flushOnHide: () => undefined,
   queued: () => [],

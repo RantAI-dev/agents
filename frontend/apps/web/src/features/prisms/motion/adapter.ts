@@ -80,6 +80,8 @@ export interface AdapterHost {
   paint(scene: MotionScene, frame: number, mode: PaintMode): void | PromiseLike<{ exact: boolean }>;
   /** Resolves once the engine, fonts and stills are ready for this scene. */
   prepare(scene: MotionScene): Promise<void>;
+  /** A queued request replaced before it reached the canvas. */
+  dropped?(frame: number, mode: PaintMode): void;
   now(): number;
   requestFrame(callback: () => void): number;
   cancelFrame(handle: number): void;
@@ -90,6 +92,8 @@ interface Playing {
   range: PlayRange;
   loop: boolean;
   handle: number;
+  /** The first exact frame of a pending seek; the clock holds until it lands. */
+  awaitFrame: number | null;
 }
 
 interface Request {
@@ -142,10 +146,14 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
 
   const commit = (r: Request, exact: boolean, revision: number) => {
     if (disposed || revision !== generation) return;
-    // A superseded request that was already on its way still reached the screen: report the truth.
-    // It is not settled, though: the newer request is sent right after and pins wait for that one.
+    // A superseded request still reached the canvas, so keep the truth for freeze, but it is not a
+    // presentation the page may show overlays or bind a pin to.
     last = { token: r.token, seq: r.seq, frame: r.frame, geometryRevision: revision, exact };
     lastMode = r.mode;
+    if (playing && r.mode === "exact" && exact && playing.awaitFrame === r.frame) {
+      playing.awaitFrame = null;
+    }
+    if (r.token !== wanted) return;
     emit({ type: "presented", ...last });
   };
 
@@ -154,6 +162,7 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
     if (!scene || !ready || disposed || broken) return;
     wanted = r.token;
     if (inFlight) {
+      if (waiting) host.dropped?.(waiting.frame, waiting.mode);
       waiting = r;
       return;
     }
@@ -221,6 +230,12 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
 
   const loopFrame = () => {
     if (!playing || !scene) return;
+    if (playing.awaitFrame !== null) {
+      // A pending exact seek is the first playback frame: hold the clock until it is on screen.
+      playing.clock = startClock(playing.awaitFrame, host.now(), playing.clock.rate);
+      playing.handle = host.requestFrame(loopFrame);
+      return;
+    }
     const t = tick(playing.clock, host.now(), scene.fps, playing.range, playing.loop);
     const shown = waiting?.frame ?? inFlight?.frame ?? last?.frame;
     if (t.frame !== shown) send(request(t.frame, latestSeq, "live"));
@@ -277,6 +292,7 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
       const target = clampFrame(frame, scene.durationFrames);
       pendingFrame = target;
       if (playing) {
+        playing.awaitFrame = null;
         playing.clock = startClock(target, host.now(), playing.clock.rate);
         send(request(target, seq, "live", true));
       } else send(request(target, seq, "exact", true));
@@ -313,11 +329,21 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
     play(rate, bounds = null, loop = false) {
       if (!scene || !ready) return;
       const range = clampRange(bounds, scene.durationFrames);
-      const from = playStart(last?.frame ?? range.start, range);
+      // A pending exact seek is newer than the picture on screen; playback starts there.
+      const pending = waiting ?? inFlight;
+      const exact = pending?.mode === "exact" ? pending : null;
+      const from = playStart(exact?.frame ?? last?.frame ?? range.start, range);
+      const awaiting = exact !== null && exact.frame === from ? from : null;
       if (playing) host.cancelFrame(playing.handle);
-      if (from !== last?.frame) send(request(from, latestSeq, "live"));
+      if (from !== last?.frame && awaiting === null) send(request(from, latestSeq, "live"));
       const wasPlaying = playing !== null;
-      playing = { clock: startClock(from, host.now(), rate), range, loop, handle: 0 };
+      playing = {
+        clock: startClock(from, host.now(), rate),
+        range,
+        loop,
+        handle: 0,
+        awaitFrame: awaiting,
+      };
       playing.handle = host.requestFrame(loopFrame);
       if (!wasPlaying) emit({ type: "playback", playing: true });
     },

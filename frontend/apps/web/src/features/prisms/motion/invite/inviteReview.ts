@@ -40,10 +40,11 @@ export function inviteReviewApi(api: RantaiApi, token: string): RantaiApi {
   };
 }
 
-export function inviteMedia(api: RantaiApi, token: string): MotionMedia {
+export function inviteMedia(api: RantaiApi, token: string, version: number): MotionMedia {
   return {
     posterUrl: api.inviteMotionPosterUrl(token),
     still: (assetId) => api.inviteMotionStill(token, assetId),
+    frameProof: (frame, signal) => api.inviteMotionFrameProof(token, version, frame, signal),
   };
 }
 

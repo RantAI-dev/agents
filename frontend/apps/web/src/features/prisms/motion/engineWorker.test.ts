@@ -302,6 +302,38 @@ describe("M11 message identity", () => {
   });
 });
 
+describe("N12 live frame timings", () => {
+  test("the worker measures every live frame from receipt through paint", async () => {
+    const sent: FromWorker[] = [];
+    const times = [100, 133.31];
+    let calls = 0;
+    const worker: WorkerLike = {
+      onmessage: null,
+      postMessage: (message) => queueMicrotask(() => void host.handle(message)),
+      terminate: () => undefined,
+    };
+    const host = createEngineHost({
+      post: (message) => {
+        sent.push(message);
+        queueMicrotask(() => worker.onmessage?.({ data: message }));
+      },
+      initEngine: async (module) => initEngineSync(module),
+      now: () => times[Math.min(calls++, times.length - 1)] ?? 0,
+    });
+    const client = createEngineClient(worker);
+    client.init(Promise.resolve({ module: MODULE, fonts: packagedFontFiles() }), null);
+    await client.load(SOLA, 2, []);
+    calls = 0;
+    const result = await client.paint(72, "live", 320, 180);
+    expect(result).toEqual({ exact: true, ms: 33.31 });
+    expect(sent.filter((m) => m.type === "painted").at(-1)).toMatchObject({
+      frame: 72,
+      mode: "live",
+      ms: 33.31,
+    });
+  });
+});
+
 describe("live playback sizing and the fast-path switch", () => {
   test("render targets keep the film's exact aspect ratio inside the engine's limits", () => {
     expect(renderSize(1920, 1080, 1280)).toEqual({ width: 1280, height: 720 });

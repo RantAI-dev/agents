@@ -91,7 +91,10 @@ function InviteReady({
   const [filter, setFilter] = useState<ThreadFilter>("open");
   const guestApi = useMemo(() => inviteReviewApi(api, token), [api, token]);
   const versions = useMemo(() => [inviteVersion(invite)], [invite]);
-  const media = useMemo(() => inviteMedia(api, token), [api, token]);
+  const media = useMemo(
+    () => inviteMedia(api, token, invite.version),
+    [api, token, invite.version],
+  );
   const cmt = useInviteComments(api, token, setNotice);
   const review = useMotionReview({
     enabled: true,

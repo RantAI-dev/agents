@@ -316,6 +316,7 @@ function Result({ review }: { review: MotionReview }) {
   const delta = durationDelta(p.durationDeltaFrames, scene?.fps ?? 30);
   const compare = revise.compare;
   const invalid = compare === null || !compare.after.ok;
+  const unverified = !invalid && !revise.afterVerified;
   const next = compare?.nextVersion ?? review.latest + 1;
   const blocked = revise.problem?.kind === "newer" || revise.problem?.kind === "changed";
   return (
@@ -326,7 +327,9 @@ function Result({ review }: { review: MotionReview }) {
           <p className="mr-revise__lede">
             {invalid
               ? "This preview can't play here, so it can't be accepted."
-              : `Compare Before and After on the film. Accepting saves v${next}.`}
+              : unverified
+                ? "Review the exact After frame in the comparison, then accept."
+                : `Compare Before and After on the film. Accepting saves v${next}.`}
           </p>
         </header>
 
@@ -361,7 +364,12 @@ function Result({ review }: { review: MotionReview }) {
         <Button
           variant="primary"
           disabled={
-            accepting || invalid || blocked || !p.candidateDigest || !review.switches.proposals
+            accepting ||
+            invalid ||
+            unverified ||
+            blocked ||
+            !p.candidateDigest ||
+            !review.switches.proposals
           }
           onClick={() => void revise.accept()}
         >

@@ -1,15 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { errorEnvelope } from "../../../lib/testing";
+import { errorEnvelope, json } from "../../../lib/testing";
 import { MotionComposer } from "./MotionComposer";
 import { MotionReviewPanel } from "./MotionReviewPanel";
 import { MotionThreads } from "./MotionThreads";
+import { createMotionAdapter } from "./adapter";
 import { sendDraft } from "./composer";
 import { pointerCapture, stageToBox } from "./pins";
+import { reviewKeyAction } from "./playback";
 import { ALL_ON, resetMotionSwitches } from "./switches";
 import {
   PRISM_ID,
   memoryStorage,
+  placedRoot,
   reviewFilm,
   reviewHarness,
   testGeometry,
@@ -291,5 +294,175 @@ describe("review paused by the server", () => {
     expect(html).toContain("On it");
     expect(html).toContain(PAUSED);
     expect(html).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>Post reply</);
+  });
+});
+
+describe("N04 posted frame and geometry follow the confirmed frame", () => {
+  test("resize, pause, step, pointer, keyboard and re-pin post their own frame and geometry", async () => {
+    const ticks = new Map<number, () => void>();
+    let now = 0;
+    let nextTick = 1;
+    const adapter = createMotionAdapter({
+      paint: () => undefined,
+      prepare: () => Promise.resolve(),
+      now: () => now,
+      requestFrame: (cb) => {
+        ticks.set(nextTick, cb);
+        return nextTick++;
+      },
+      cancelFrame: (handle) => ticks.delete(handle),
+    });
+    const advance = (ms: number) => {
+      now += ms;
+      const due = [...ticks.values()];
+      ticks.clear();
+      for (const cb of due) cb();
+    };
+    adapter.load({ buildKey: "p:1", version: 1, generation: 1, scene: film });
+    await Promise.resolve();
+    await Promise.resolve();
+    let seq = 1;
+    const freeze = () => {
+      seq += 1;
+      const shown = adapter.freeze(seq);
+      return shown ? { version: 1, buildKey: "p:1", frame: shown.frame } : null;
+    };
+    const h = reviewHarness({
+      route: (req) => {
+        if (req.method === "PUT" && req.path.includes("/placements/")) {
+          return json({ ok: true });
+        }
+        return null;
+      },
+    });
+    h.snap().bindFreeze(() => freeze());
+    const localAt = (frame: number, local: { x: number; y: number }) => {
+      const stage = geometry.stageOf(frame, "reveal_label", local);
+      if (!stage) throw new Error(`label hidden at ${frame}`);
+      return stage;
+    };
+    const captureLabel = (frame: number, local: { x: number; y: number }, rect = box) => {
+      const stage = localAt(frame, local);
+      const p = stageToBox(rect, film.width, film.height, stage);
+      return pointerCapture(
+        geometry,
+        freeze(),
+        { getBoundingClientRect: () => rect },
+        rect.left + p.x,
+        rect.top + p.y,
+      );
+    };
+    const sentAnchors = () =>
+      h.seen
+        .filter((r) => r.method === "POST" && r.path.endsWith("/comments"))
+        .map(
+          (r) =>
+            (
+              r.body as {
+                anchor: {
+                  startFrame: number;
+                  target: { type: string; layerId?: string; local?: number[]; stage?: number[] };
+                };
+              }
+            ).anchor,
+        );
+    const assertAnchor = (
+      anchor: ReturnType<typeof sentAnchors>[number],
+      frame: number,
+      local?: { x: number; y: number },
+    ) => {
+      expect(anchor.startFrame).toBe(frame);
+      if (!local) return;
+      expect(anchor.target.type).toBe("layer");
+      expect(anchor.target.layerId).toBe("reveal_label");
+      expect(anchor.target.local?.[0]).toBeCloseTo(local.x, 6);
+      expect(anchor.target.local?.[1]).toBeCloseTo(local.y, 6);
+      const stage = localAt(frame, local);
+      expect(anchor.target.stage?.[0]).toBeCloseTo(stage.x, 6);
+      expect(anchor.target.stage?.[1]).toBeCloseTo(stage.y, 6);
+    };
+
+    // Resize: the same frame repaints at a different CSS box; the posted local point is unchanged.
+    adapter.seek(72, ++seq);
+    h.snap().capture(
+      captureLabel(72, { x: 0.3, y: 0.6 }, { left: 20, top: 10, width: 640, height: 360 }),
+    );
+    h.snap().edit({ text: "Resize note" });
+    await h.snap().post();
+    assertAnchor(sentAnchors().at(-1) as ReturnType<typeof sentAnchors>[number], 72, {
+      x: 0.3,
+      y: 0.6,
+    });
+
+    // Pause during playback, then a keyboard compose at the confirmed paused frame.
+    adapter.seek(0, ++seq);
+    adapter.play(1);
+    advance(2400);
+    const paused = freeze();
+    expect(paused?.frame).toBe(72);
+    expect(reviewKeyAction("Enter", { onFilm: true, draftOpen: false })).toBe("compose");
+    h.snap().compose(paused);
+    const pausedChoice = h.snap().draft?.choices.find((c) => c.label === "Can label");
+    if (!pausedChoice) throw new Error("no keyboard layer choice");
+    h.snap().edit({ choiceId: pausedChoice.id, text: "Paused note" });
+    await h.snap().post();
+    assertAnchor(sentAnchors().at(-1) as ReturnType<typeof sentAnchors>[number], 72, {
+      x: 0.5,
+      y: 0.5,
+    });
+
+    // Step one frame: pointer geometry is evaluated at 73, not at the previous picture.
+    adapter.seek(73, ++seq);
+    h.snap().capture(captureLabel(73, { x: 0.4, y: 0.4 }));
+    h.snap().edit({ text: "Step note" });
+    await h.snap().post();
+    assertAnchor(sentAnchors().at(-1) as ReturnType<typeof sentAnchors>[number], 73, {
+      x: 0.4,
+      y: 0.4,
+    });
+
+    // Keyboard compose at another frame uses that frame's layer projection.
+    adapter.seek(110, ++seq);
+    const at110 = freeze();
+    expect(at110?.frame).toBe(110);
+    h.snap().compose(at110);
+    const choice110 = h.snap().draft?.choices.find((c) => c.label === "Can label");
+    if (!choice110) throw new Error("no layer choice at 110");
+    h.snap().edit({ choiceId: choice110.id, text: "Keyboard note" });
+    await h.snap().post();
+    assertAnchor(sentAnchors().at(-1) as ReturnType<typeof sentAnchors>[number], 110, {
+      x: 0.5,
+      y: 0.5,
+    });
+
+    // Re-pin an existing root at the confirmed frame posts the placement anchor for that frame.
+    h.state.comments = [
+      ...h.state.comments,
+      placedRoot("r-repin", "Move this pin", { version: 1, layerId: "reveal_headline" }),
+    ];
+    adapter.seek(40, ++seq);
+    expect(freeze()?.frame).toBe(40);
+    h.snap().startRepin("r-repin");
+    const repinChoice = h.snap().draft?.choices.find((c) => c.label === "Can label");
+    if (!repinChoice) throw new Error("no repin choice");
+    h.snap().edit({ choiceId: repinChoice.id });
+    await h.snap().post();
+    const rePin = h.seen.find((r) => r.method === "PUT" && r.path.includes("/placements/1"));
+    expect(rePin?.path).toBe(`/v1/prisms/${PRISM_ID}/comments/r-repin/placements/1`);
+    const body = rePin?.body as {
+      expectedPlacementRevision: number;
+      anchor: { startFrame: number; target: { type: string; local?: number[]; stage?: number[] } };
+    };
+    expect(body.expectedPlacementRevision).toBe(1);
+    expect(body.anchor.startFrame).toBe(40);
+    const stage40 = localAt(40, { x: 0.5, y: 0.5 });
+    expect(body.anchor.target).toMatchObject({
+      type: "layer",
+      layerId: "reveal_label",
+    });
+    expect(body.anchor.target.local?.[0]).toBeCloseTo(0.5, 6);
+    expect(body.anchor.target.local?.[1]).toBeCloseTo(0.5, 6);
+    expect(body.anchor.target.stage?.[0]).toBeCloseTo(stage40.x, 6);
+    expect(body.anchor.target.stage?.[1]).toBeCloseTo(stage40.y, 6);
   });
 });

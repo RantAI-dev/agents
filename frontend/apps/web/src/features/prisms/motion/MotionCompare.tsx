@@ -6,18 +6,22 @@ import "./motionRevise.css";
 import {
   type CompareSide,
   type CompareSync,
+  afterSlotReady,
   changeRange,
   changedOutlines,
-  counterpartFrame,
-  counterpartSpans,
   createCompareSync,
+  createLineageMaps,
   firstChanged,
   inFrames,
 } from "./compare";
 import { useMotionEngine } from "./engine";
 import type { MotionGeometry } from "./geometry";
 import { clampFrame, formatTime, keyAction, stepFrame } from "./playback";
-import type { CompareView } from "./reviseStore";
+import {
+  type AfterAcknowledgement,
+  type CompareView,
+  proposalCompareBuildKey,
+} from "./reviseStore";
 import { type MotionScene, shotAt } from "./scene";
 import { motionTelemetry, nowMs } from "./telemetry";
 import { type MotionMedia, ratioStyle, screenStyle, useMotionStage } from "./useMotionStage";
@@ -28,6 +32,8 @@ export interface MotionCompareProps {
   prismId: string;
   version: number;
   media?: MotionMedia | undefined;
+  onAfterVerified?: ((proof: AfterAcknowledgement) => void) | undefined;
+  onAfterInvalidated?: ((proposalId?: string) => void) | undefined;
 }
 
 /**
@@ -58,29 +64,48 @@ function useSideGeometry(scene: MotionScene | null): MotionGeometry | null {
  * Before and After of a proposal on the WebAssembly engine, held on one frame. Changed frames are
  * marked on the scrubber and changed layers are outlined on the paused picture.
  */
-export function MotionCompare({ compare, title, prismId, version, media }: MotionCompareProps) {
+export function MotionCompare({
+  compare,
+  title,
+  prismId,
+  version,
+  media,
+  onAfterVerified,
+  onAfterInvalidated,
+}: MotionCompareProps) {
   const after = compare.after.ok ? compare.after.scene : null;
   const before = compare.before;
   // A candidate the engine refused never takes the screen; Before is all there is to show.
   const opening: CompareSide = after ? "after" : "before";
-  const sync = useMemo(() => {
-    const retimed = new Set(compare.retimed);
-    return createCompareSync(opening, (frame, from) => {
-      if (!after) return null;
-      return from === "before"
-        ? counterpartFrame(before, after, frame, retimed)
-        : counterpartFrame(after, before, frame, retimed);
-    });
-  }, [opening, before, after, compare.retimed]);
-  // Changed frames come on the candidate's timeline; Before marks the same moments on its own.
+  const maps = useMemo(() => {
+    if (!after) return null;
+    return createLineageMaps(compare.baseVersion, compare.nextVersion, [
+      {
+        fromVersion: compare.baseVersion,
+        toVersion: compare.nextVersion,
+        fromScene: before,
+        toScene: after,
+        lineage: compare.lineage,
+      },
+    ]);
+  }, [after, before, compare.baseVersion, compare.nextVersion, compare.lineage]);
+  const sync = useMemo(
+    () =>
+      createCompareSync(opening, (frame, from) => {
+        if (!maps) return null;
+        return from === "before" ? maps.toAfter(frame) : maps.toBefore(frame);
+      }),
+    [opening, maps],
+  );
+  // Changed frames come on the candidate's timeline; Before maps the same moments only through
+  // validated server lineage.
   const bands = useMemo(() => {
     if (!after) return { before: [], after: [] };
-    const retimed = new Set(compare.retimed);
     return {
-      before: counterpartSpans(after, before, compare.frames, retimed),
+      before: maps ? maps.toBeforeSpans(compare.frames) : [],
       after: compare.frames,
     };
-  }, [after, before, compare.frames, compare.retimed]);
+  }, [after, maps, compare.frames]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [side, setSide] = useState<CompareSide>(opening);
   const shownScene = side === "after" && after ? after : before;
@@ -94,6 +119,9 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
   const geometry = { before: useSideGeometry(before), after: useSideGeometry(after) };
   const opened = useRef(false);
   const toggled = useRef<number | null>(null);
+  useEffect(() => {
+    if (side !== "after" || !after) onAfterInvalidated?.(compare.proposalId);
+  }, [side, after, compare.proposalId, onAfterInvalidated]);
 
   // Open on the first changed frame, so the edit is on screen without hunting for it.
   useEffect(() => {
@@ -203,12 +231,20 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
               side="after"
               scene={after}
               label={`After, preview of v${compare.nextVersion}`}
-              buildKey={`${prismId}:proposal:${compare.proposalId}`}
-              version={version}
+              buildKey={proposalCompareBuildKey(prismId, compare.proposalId)}
+              version={compare.nextVersion}
               media={media}
               visible={side === "after"}
               sync={sync}
               onChange={redraw}
+              acknowledgement={{
+                proposalId: compare.proposalId,
+                candidateDigest: compare.candidateDigest,
+                baseVersion: compare.baseVersion,
+                nextVersion: compare.nextVersion,
+              }}
+              onVerified={onAfterVerified}
+              onInvalidated={onAfterInvalidated}
             />
           ) : null}
           {outlines.length > 0 ? (
@@ -353,6 +389,9 @@ function CompareStage({
   visible,
   sync,
   onChange,
+  acknowledgement,
+  onVerified,
+  onInvalidated,
 }: {
   side: CompareSide;
   scene: MotionScene;
@@ -363,6 +402,14 @@ function CompareStage({
   visible: boolean;
   sync: CompareSync;
   onChange: () => void;
+  acknowledgement?: {
+    proposalId: string;
+    candidateDigest: string;
+    baseVersion: number;
+    nextVersion: number;
+  };
+  onVerified?: ((proof: AfterAcknowledgement) => void) | undefined;
+  onInvalidated?: ((proposalId?: string) => void) | undefined;
 }) {
   const stage = useMotionStage(scene, { buildKey, version, media });
   const { frame, playing, status } = stage.state;
@@ -370,6 +417,29 @@ function CompareStage({
   const { adapter } = stage;
   const seekRef = useRef(stage.seek);
   seekRef.current = stage.seek;
+
+  // Only the visible exact paint of this candidate's current build can verify After.
+  useEffect(() => {
+    if (side !== "after" || !acknowledgement) return;
+    if (!visible) {
+      onInvalidated?.(acknowledgement.proposalId);
+      return;
+    }
+    const state = stage.state;
+    const matches = afterSlotReady(state, { buildKey, version });
+    if (matches) {
+      onVerified?.({
+        ...acknowledgement,
+        buildKey,
+        generation: state.generation,
+        frame: state.frame,
+        exact: true,
+        visible: true,
+      });
+    } else {
+      onInvalidated?.(acknowledgement.proposalId);
+    }
+  }, [side, acknowledgement, visible, stage.state, buildKey, version, onVerified, onInvalidated]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a handle per adapter, once it has a picture
   useEffect(() => {

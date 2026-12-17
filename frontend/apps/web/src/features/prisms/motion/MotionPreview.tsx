@@ -5,6 +5,7 @@ import { useFocusReturn } from "../focusReturn";
 import "./motionPlayer.css";
 import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
+import { MotionProofFallback } from "./MotionProofFallback";
 import { type SceneCheck, checkNow, savedScene, startEngine, useMotionEngine } from "./engine";
 import { renderPoster } from "./posters";
 import type { MotionScene } from "./scene";
@@ -42,11 +43,22 @@ export function MotionPreview({
   useFocusReturn(Boolean(r?.revise.compare), () => player.current);
   // Unsaved inspector edits play here first; the engine checks them like any other body.
   const shown = r?.editor.draftBody ?? body;
+  const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
   if (engine.status === "loading") return <MotionWaiting title={title} media={media} />;
-  if (engine.status === "failed") return <MotionUnavailable media={media} />;
+  if (engine.status === "failed") {
+    return (
+      <MotionUnavailable
+        title={title}
+        body={shown}
+        version={version}
+        buildKey={buildKey}
+        media={media}
+        review={r}
+      />
+    );
+  }
   const checked = engine.check(shown);
   if (!checked.ok) return <MotionInvalid result={checked} />;
-  const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
   if (r?.revise.compare) {
     return (
       <MotionCompare
@@ -55,6 +67,8 @@ export function MotionPreview({
         prismId={prismId ?? "draft"}
         version={version}
         media={media}
+        onAfterVerified={r.revise.acknowledgeAfter}
+        onAfterInvalidated={r.revise.invalidateAfter}
       />
     );
   }
@@ -86,7 +100,37 @@ function MotionWaiting({ title, media }: { title: string; media: MotionMedia | u
  * The engine didn't start. Only the server's poster of this version is shown, as a poster: no other
  * renderer stands in, and no frame is offered for comments because none is confirmed on screen.
  */
-function MotionUnavailable({ media }: { media: MotionMedia | undefined }) {
+function MotionUnavailable({
+  title,
+  body,
+  version,
+  buildKey,
+  media,
+  review,
+}: {
+  title: string;
+  body: string;
+  version: number;
+  buildKey: string;
+  media: MotionMedia | undefined;
+  review: MotionReview | undefined;
+}) {
+  const scene = review?.sceneFor(version) ?? savedScene(body);
+  if (media?.frameProof && scene) {
+    return (
+      <MotionProofFallback
+        key={`${version}:${buildKey}`}
+        scene={scene}
+        version={version}
+        buildKey={buildKey}
+        media={media}
+        review={review}
+        failureTitle="This film can't play in this browser"
+        failureBody="The player didn't start, so it can't play or take new comments."
+        onRetry={() => startEngine(true)}
+      />
+    );
+  }
   return (
     <div className="mp-state" role="alert">
       <PosterFrame media={media} />
