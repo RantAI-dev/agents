@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 use uuid::Uuid;
 
 use super::artifacts::sha256_bytes_hex;
+use super::due::export_tenants;
 use super::export_cleanup as cleanup;
 use super::export_verify::{
     JobFailure, VerifiedReport, failure_from_code, failure_from_render, profile_dimensions,
@@ -961,9 +962,7 @@ pub async fn sweep_motion_exports(
         return Ok(ExportSweepReport::default());
     }
     let _ = cleanup::sweep_motion_export_cleanup(pool, batch_limit).await?;
-    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tenants ORDER BY id")
-        .fetch_all(pool.raw_pool())
-        .await?;
+    let tenants = export_tenants(pool).await?;
     let mut report = ExportSweepReport::default();
     let mut remaining = batch_limit;
     while remaining > 0 {
@@ -972,7 +971,7 @@ pub async fn sweep_motion_exports(
             if remaining == 0 {
                 break;
             }
-            match process_next_motion_export(pool, store, TenantId::from_uuid(*tenant)).await {
+            match process_next_motion_export(pool, store, *tenant).await {
                 Ok(Some(outcome)) => {
                     report.record(outcome);
                     remaining -= 1;

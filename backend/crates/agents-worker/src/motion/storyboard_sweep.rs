@@ -8,6 +8,7 @@ use agents_kernel::{TenantId, UserId};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::due::storyboard_tenants;
 use super::model_call::ProposalLlmConfig;
 use super::proposal_generate::{PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS};
 use super::storyboard_generate::{StoryboardRunOutcome, recover_motion_storyboard};
@@ -30,7 +31,7 @@ struct Candidate {
     attempts: i32,
 }
 
-/// Sweeps all tenants; one tenant's failure is logged and does not stop the others.
+/// Sweeps the tenants with due work; one tenant's failure is logged and does not stop the others.
 ///
 /// # Errors
 /// Returns a database error when the tenant list cannot be read.
@@ -39,14 +40,10 @@ pub async fn sweep_motion_storyboards(
     llm: &ProposalLlmConfig,
     batch_limit: usize,
 ) -> Result<StoryboardSweepReport, WorkerError> {
-    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tenants")
-        .fetch_all(pool.raw_pool())
-        .await?;
+    let tenants = storyboard_tenants(pool).await?;
     let mut total = StoryboardSweepReport::default();
     for tenant in tenants {
-        match sweep_motion_storyboards_tenant(pool, llm, TenantId::from_uuid(tenant), batch_limit)
-            .await
-        {
+        match sweep_motion_storyboards_tenant(pool, llm, tenant, batch_limit).await {
             Ok(report) => {
                 total.recovered += report.recovered;
                 total.failed += report.failed;
