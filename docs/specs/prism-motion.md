@@ -801,13 +801,14 @@ Layout applies to both schemas; schema-1 layers use the defaults.
 
 ## 12. Error codes
 
-This is the single list of codes this specification uses. Each code appears once. **Envelope** codes are rows of [`.agents/error-codes.tsv`](../../.agents/error-codes.tsv) and appear as `error.code`; every one used here already exists, so Motion adds no envelope row. **Scene** codes appear as `error.details.code` of `400 motion_invalid` (with `error.details.path`, a JSON Pointer) and as `MotionError::code()`. **Engine** codes appear as `EngineError` codes, as the player's `failed(reason)`, and as `error.details.code` of a failed export job. **Job** reasons are `error.details.code` values of a failed export job.
+This is the single list of codes this specification uses. Each code appears once. **Envelope** codes are rows of [`.agents/error-codes.tsv`](../../.agents/error-codes.tsv) and appear as `error.code`; `motion_disabled` is the one Motion envelope row (milestone 6 capability switches). **Scene** codes appear as `error.details.code` of `400 motion_invalid` (with `error.details.path`, a JSON Pointer) and as `MotionError::code()`. **Engine** codes appear as `EngineError` codes, as the player's `failed(reason)`, and as `error.details.code` of a failed export job. **Job** reasons are `error.details.code` values of a failed export job.
 
 | Code | Kind | Meaning |
 |---|---|---|
 | `invalid_request` | Envelope 400 | Malformed request body or parameters other than scene content. |
 | `unauthenticated` | Envelope 401 | No or invalid credentials. |
 | `permission_denied` | Envelope 403 | Known caller, action not allowed. |
+| `motion_disabled` | Envelope 403 | Motion capability switched off for this workspace during the pilot. |
 | `not_found` | Envelope 404 | Missing, invisible or foreign-tenant resource, including a still not in the version. |
 | `conflict` | Envelope 409 | Idempotency key reused with another body, or a state transition that is not allowed. |
 | `prism_conflict` | Envelope 409 | `expectedBaseVersion` is not the latest version. |

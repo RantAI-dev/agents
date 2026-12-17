@@ -306,6 +306,9 @@ pub(super) async fn store_turn(
         // answer's tags stay plain text and only an explicit save after `done`
         // may still persist them through the save endpoint.
         && chat.prism_turn.enabled;
+    let motion_authoring =
+        crate::routes_prisms_billing::motion_gate::effective_switches(principal.tenant_id)
+            .authoring;
     let (prism_artifacts, storyboard_artifacts) = if prism_eligible {
         let parsed = parse_answer_artifacts(&assistant_content);
         let had_tag = !parsed.is_empty();
@@ -316,6 +319,9 @@ pub(super) async fn store_turn(
             .filter(|a| a.saveable && !turn.prism_draft_ordinals.contains(&a.ordinal))
         {
             if artifact.kind == agents_prism::PrismKind::Motion {
+                if !motion_authoring {
+                    continue;
+                }
                 let restored = chat.prism_turn.placeholders.restore(&artifact.body);
                 if motion_storyboard_turn::is_storyboard_body(&restored) {
                     storyboards.push((artifact.ordinal, restored));

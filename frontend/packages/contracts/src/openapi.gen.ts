@@ -211,6 +211,22 @@ export interface paths {
         patch: operations["update_admin_policy"];
         trace?: never;
     };
+    "/v1/admin/motion/scorecard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["motion_scorecard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/org-units": {
         parameters: {
             query?: never;
@@ -3385,6 +3401,22 @@ export interface paths {
         patch: operations["scim_patch_user"];
         trace?: never;
     };
+    "/v1/telemetry/motion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["record_motion_samples"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/usage/export.csv": {
         parameters: {
             query?: never;
@@ -5331,6 +5363,8 @@ export interface components {
             displayName: string;
             email: string;
             isAdmin: boolean;
+            /** @description Effective Motion pilot capability switches for this tenant. */
+            motion: components["schemas"]["MotionSwitchesDto"];
             nickname: string;
             planTier: string;
             roleSlug: string;
@@ -5560,6 +5594,38 @@ export interface components {
             /** Format: int32 */
             threadRevision: number;
         };
+        /** @enum {string} */
+        MotionSampleDevice: "desktop" | "phone";
+        MotionSampleDto: {
+            device: components["schemas"]["MotionSampleDevice"];
+            metric: components["schemas"]["MotionSampleMetric"];
+            /** Format: double */
+            valueMs: number;
+        };
+        /** @enum {string} */
+        MotionSampleMetric: "first_preview" | "warm_seek" | "live_frame" | "pin_visible" | "comment_ack" | "compare_toggle";
+        MotionSamplesRequest: {
+            samples: components["schemas"]["MotionSampleDto"][];
+        };
+        MotionScorecardDto: {
+            data: components["schemas"]["MotionScorecardRowDto"][];
+            from: string;
+            to: string;
+        };
+        MotionScorecardRowDto: {
+            /** Format: int64 */
+            count: number;
+            /** @description `desktop`/`phone` for client metrics, or `proof720`/`delivery1080` for export metrics. */
+            device: string;
+            /** Format: int64 */
+            errors: number;
+            metric: string;
+            /** Format: int64 */
+            p50?: number | null;
+            /** Format: int64 */
+            p95?: number | null;
+            unit: string;
+        };
         MotionStoryboardAudio: {
             /** @description `none` or `licensed`. */
             choice: string;
@@ -5610,6 +5676,12 @@ export interface components {
             durationFrames: number;
             id: string;
             notes: string;
+        };
+        MotionSwitchesDto: {
+            authoring: boolean;
+            export: boolean;
+            proposals: boolean;
+            review: boolean;
         };
         MoveChatProjectRequest: {
             /** Format: uuid */
@@ -7769,6 +7841,51 @@ export interface operations {
                 content?: never;
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    motion_scorecard: {
+        parameters: {
+            query: {
+                /** @description Inclusive UTC start date (YYYY-MM-DD) */
+                from: string;
+                /** @description Inclusive UTC end date (YYYY-MM-DD) */
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionScorecardDto"];
+                };
+            };
+            /** @description Invalid date range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Scorecard is not enabled for this caller */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17631,6 +17748,56 @@ export interface operations {
             };
             /** @description User is not a member of this tenant */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    record_motion_samples: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MotionSamplesRequest"];
+            };
+        };
+        responses: {
+            /** @description Samples recorded in fixed histogram buckets */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid sample shape, metric, device, count or value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description CSRF origin rejected */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Per-user sample request limit exceeded */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

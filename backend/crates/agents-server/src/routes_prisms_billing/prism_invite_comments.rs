@@ -180,6 +180,12 @@ pub(crate) async fn create_invite_comment(
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
+        crate::routes_prisms_billing::motion_gate::require_motion_review_if_motion(
+            tx.conn(),
+            TenantId::from_uuid(tenant),
+            prism_id,
+        )
+        .await?;
         if req.version.is_some_and(|version| version != invite_version) {
             return Err(invalid());
         }

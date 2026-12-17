@@ -32,6 +32,7 @@ export const ERROR_CODES = {
   motion_invalid: { status: 400, message: "The Motion Prism scene is not valid." },
   idempotency_key_required: { status: 400, message: "An Idempotency-Key header is required for this request." },
   idempotency_conflict: { status: 409, message: "This Idempotency-Key was already used with a different request." },
+  motion_disabled: { status: 403, message: "Motion is turned off for this workspace." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

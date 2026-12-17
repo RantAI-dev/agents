@@ -127,6 +127,14 @@ async fn prepare(
         body,
     } = turn;
     let stop = control.stop.clone();
+    if let Some(PrismIntent::Create(intent)) = &body.prism_intent
+        && matches!(intent.kind, Some(agents_prism::PrismKind::Motion))
+    {
+        crate::routes_prisms_billing::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Authoring,
+            principal.tenant_id,
+        )?;
+    }
     // An edit of an older version than the head is refused before any model call, including
     // routing's decision call.
     if let Some(PrismIntent::Edit(intent)) = &body.prism_intent {

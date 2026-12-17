@@ -78,6 +78,8 @@ pub struct VerifiedReport {
     pub sanitized: Value,
     pub render_ms: i64,
     pub duration_ms: i64,
+    /// The render child's peak RSS from its own `/proc/self/status` `VmHWM`, in bytes.
+    pub peak_rss_bytes: Option<u64>,
 }
 
 pub(crate) fn verify_report(
@@ -150,9 +152,11 @@ pub(crate) fn verify_report(
             return Err("verify_failed");
         }
     }
-    if object.get("peakRssKiB").and_then(Value::as_u64).is_none() {
-        return Err("verify_failed");
-    }
+    let peak_rss_kib = object
+        .get("peakRssKiB")
+        .and_then(Value::as_u64)
+        .ok_or("verify_failed")?;
+    let peak_rss_bytes = peak_rss_kib.saturating_mul(1024);
     let mut sanitized = serde_json::Map::new();
     for key in [
         "engineFingerprint",
@@ -179,6 +183,7 @@ pub(crate) fn verify_report(
         sanitized: Value::Object(sanitized),
         render_ms,
         duration_ms: i64::try_from(expected_duration_ms).unwrap_or(i64::MAX),
+        peak_rss_bytes: (peak_rss_bytes > 0).then_some(peak_rss_bytes),
     })
 }
 

@@ -12,6 +12,7 @@ mod routes_kb_mcp;
 pub mod routes_me;
 pub mod routes_parity;
 pub mod routes_prisms_billing;
+pub mod routes_telemetry;
 pub mod routes_workspace;
 
 use std::sync::Arc;
@@ -303,6 +304,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .merge(routes_workspace::router())
         .merge(routes_prisms_billing::router())
         .merge(routes_me::router())
+        .merge(routes_telemetry::router())
         .merge(routes_parity::router())
         .route("/s/{token}", axum::routing::get(public_share_shell))
         .route("/s/invite/{token}", axum::routing::get(public_invite_shell))

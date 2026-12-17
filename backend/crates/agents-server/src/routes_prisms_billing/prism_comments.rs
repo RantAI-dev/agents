@@ -165,6 +165,12 @@ async fn create_prism_comment(
         let Some((prism_kind, published)) = prism_row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
+        if prism_kind == "motion" {
+            super::motion_gate::require_motion_capability(
+                agents_worker::motion::MotionCapability::Review,
+                principal.tenant_id,
+            )?;
+        }
 
         if let Some(parent_id) = req.parent_id {
             let parent: Option<(Option<Uuid>,)> = sqlx::query_as(
@@ -456,6 +462,8 @@ async fn update_prism_comment(
             ErrorCode::NotFound,
         )
         .await?;
+        super::motion_gate::require_motion_review_if_motion(tx.conn(), principal.tenant_id, id)
+            .await?;
         let tenant = principal.tenant_id.as_uuid();
         require_live_prism(tx.conn(), tenant, id).await?;
         let target: Option<Option<Uuid>> = sqlx::query_scalar(
@@ -606,6 +614,8 @@ async fn delete_prism_comment(
             ErrorCode::NotFound,
         )
         .await?;
+        super::motion_gate::require_motion_review_if_motion(tx.conn(), principal.tenant_id, id)
+            .await?;
         let tenant = principal.tenant_id.as_uuid();
         require_live_prism(tx.conn(), tenant, id).await?;
         let target: Option<Option<Uuid>> = sqlx::query_scalar(
@@ -768,6 +778,12 @@ async fn put_prism_comment_placement(
             &mut tx,
             &authz_req(principal.user_id, id, "view", AccessLevel::View),
             ErrorCode::NotFound,
+        )
+        .await?;
+        super::motion_gate::require_motion_review_if_motion(
+            tx.conn(),
+            principal.tenant_id,
+            id,
         )
         .await?;
         let can_edit = RbacStore::authorize(

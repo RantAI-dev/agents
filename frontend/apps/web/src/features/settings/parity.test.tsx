@@ -24,6 +24,7 @@ const ME: MeProfileDto = {
   roleSlug: "member",
   planTier: "pro",
   isAdmin: false,
+  motion: { authoring: true, review: true, proposals: true, export: true },
 };
 
 function session(over: Partial<UserSessionDto>): UserSessionDto {

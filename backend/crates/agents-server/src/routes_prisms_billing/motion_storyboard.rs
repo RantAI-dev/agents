@@ -356,6 +356,10 @@ async fn create_motion_storyboard_draft(
     let req_id = request_id::current();
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Authoring,
+            principal.tenant_id,
+        )?;
         if body.expected_revision <= 0 {
             return Err(invalid());
         }

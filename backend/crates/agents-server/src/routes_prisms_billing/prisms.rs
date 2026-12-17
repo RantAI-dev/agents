@@ -208,6 +208,14 @@ async fn create_prism(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
+    if body.kind == PrismKind::Motion
+        && let Err(err) = super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Authoring,
+            principal.tenant_id,
+        )
+    {
+        return err.into_response(&req_id);
+    }
     if body.title.trim().is_empty() || body.title.chars().count() > 200 {
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
     }

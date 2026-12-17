@@ -180,6 +180,9 @@ pub async fn generate_motion_storyboard_claimed(
     storyboard_id: Uuid,
     claim: StoryboardClaim,
 ) -> GenResult<StoryboardRunOutcome> {
+    if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).authoring {
+        return Ok(StoryboardRunOutcome::Skipped);
+    }
     match generate_claimed(pool, llm, tenant, user, storyboard_id, claim).await {
         Ok(outcome) => Ok(outcome),
         Err(code) => {

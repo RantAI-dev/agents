@@ -54,8 +54,10 @@ Seen, not fixed here:
 Measured values come from `GET /v1/admin/motion/scorecard`, which aggregates the samples the
 web client posts to `POST /v1/telemetry/motion` (metrics `first_preview`, `warm_seek`,
 `live_frame`, `pin_visible`, `comment_ack`, `compare_toggle`, split by `desktop` and `phone`).
-The route is being added on the backend. Export, download size and correctness rows come from
-the render worker and server checks, not from client telemetry.
+The route is staff-only: `MOTION_SCORECARD_STAFF` is a comma-separated list of user UUIDs that
+may read the platform-wide aggregates; unset or empty allows nobody, and any other authenticated
+caller gets `404`. Export, download size and correctness rows come from the render worker and
+server checks, not from client telemetry.
 
 | Check | Pilot gate | Metric | Measured desktop | Measured phone | Pass |
 |---|---|---|---|---|---|

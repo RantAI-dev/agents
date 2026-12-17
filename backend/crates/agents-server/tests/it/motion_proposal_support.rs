@@ -98,6 +98,10 @@ impl Stub {
         })
     }
 
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub(crate) fn llm_config(&self) -> agents_worker::motion::ProposalLlmConfig {
         agents_worker::motion::ProposalLlmConfig {
             base_url: Some(Arc::from(self.base_url.as_str())),

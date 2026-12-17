@@ -39,3 +39,4 @@ prism_placeholder_unrestored	400	This Prism contains a placeholder whose origina
 motion_invalid	400	The Motion Prism scene is not valid.
 idempotency_key_required	400	An Idempotency-Key header is required for this request.
 idempotency_conflict	409	This Idempotency-Key was already used with a different request.
+motion_disabled	403	Motion is turned off for this workspace.

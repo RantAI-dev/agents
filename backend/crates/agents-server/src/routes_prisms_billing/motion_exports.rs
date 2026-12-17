@@ -387,6 +387,10 @@ async fn create_motion_export(
             return Err(invalid());
         }
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Export,
+            principal.tenant_id,
+        )?;
         let key = idempotency::optional_key(&headers)?
             .ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
         let tenant = principal.tenant_id.as_uuid();

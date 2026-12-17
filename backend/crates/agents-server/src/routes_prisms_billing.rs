@@ -28,6 +28,7 @@ mod motion_direct;
 mod motion_export_dto;
 mod motion_export_list;
 mod motion_exports;
+pub(crate) mod motion_gate;
 mod motion_proposal_dto;
 mod motion_proposal_generate;
 mod motion_proposal_store;

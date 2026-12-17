@@ -68,7 +68,7 @@ pub async fn sweep_motion_proposals_tenant(
     tenant: TenantId,
     batch_limit: usize,
 ) -> Result<ProposalSweepReport, WorkerError> {
-    if batch_limit == 0 {
+    if batch_limit == 0 || !super::switches::MotionSwitches::from_env(tenant.as_uuid()).proposals {
         return Ok(ProposalSweepReport::default());
     }
     let mut report = ProposalSweepReport::default();
