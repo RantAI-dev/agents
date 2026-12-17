@@ -1,8 +1,9 @@
-import type { ChatAttachmentDto, MotionStoryboardDto } from "@rantai/api-client";
+import type { ChatAttachmentDto, MotionStoryboardDto, RantaiApi } from "@rantai/api-client";
 import { Button } from "@rantai/ui";
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { CanvasGlyph } from "../../canvasGlyphs";
 import { timers } from "../motionReview";
+import { PAUSED_COPY, useMotionSwitches } from "../switches";
 import { StoryboardEditor } from "./StoryboardEditor";
 import "./storyboard.css";
 import { FAILURE_COPY, STATE_COPY, fileLabel, seconds, totalFrames } from "./storyboardModel";
@@ -15,7 +16,7 @@ import {
 } from "./storyboardStore";
 
 export interface MotionStoryboardCardProps {
-  api: StoryboardDeps["api"];
+  api: StoryboardDeps["api"] & Pick<RantaiApi, "getMe">;
   chatId: string;
   messageId: string;
   ordinal: number;
@@ -53,6 +54,7 @@ function useStoryboard(props: MotionStoryboardCardProps, announce: (m: string) =
 
 /** The storyboard a turn proposed, in the chat: check it, change it, then build the draft. */
 export function MotionStoryboardCard(props: MotionStoryboardCardProps) {
+  useMotionSwitches(props.api);
   const [said, setSaid] = useState("");
   const { store, view } = useStoryboard(props, setSaid);
   return (
@@ -240,6 +242,7 @@ const PROBLEM_COPY: Record<StoryboardProblem["kind"], string> = {
   invalid: "Fix the marked fields, then save.",
   denied: "You can't change this storyboard.",
   offline: "Couldn't reach the server. Your edits are kept; try again.",
+  paused: `${PAUSED_COPY.authoring} The storyboard and your edits are kept.`,
 };
 
 function ProblemNote({
@@ -280,6 +283,14 @@ function StoryboardActions({
   board: MotionStoryboardDto;
   onOpenPrism: (prismId: string, version: number) => void;
 }) {
+  const paused = !useMotionSwitches().authoring;
+  const reasonId = useId();
+  const reason = paused ? (
+    <output className="sb__wait" id={reasonId}>
+      {PAUSED_COPY.authoring}
+    </output>
+  ) : null;
+  const draftLock = paused ? { "aria-describedby": reasonId } : {};
   if (board.state === "building") {
     return (
       <footer className="sb__foot">
@@ -309,6 +320,7 @@ function StoryboardActions({
   if (view.edit) {
     return (
       <footer className="sb__foot">
+        {reason}
         <span className="sb__grow" />
         <Button variant="ghost" size="sm" disabled={busy} onClick={store.cancelEdit}>
           Cancel
@@ -319,7 +331,8 @@ function StoryboardActions({
         <Button
           variant="primary"
           size="sm"
-          disabled={busy}
+          disabled={busy || paused}
+          {...draftLock}
           onClick={() => void store.createDraft()}
         >
           Create draft
@@ -329,6 +342,7 @@ function StoryboardActions({
   }
   return (
     <footer className="sb__foot">
+      {reason}
       <span className="sb__grow" />
       <Button
         variant="ghost"
@@ -339,7 +353,13 @@ function StoryboardActions({
       >
         Edit
       </Button>
-      <Button variant="primary" size="sm" disabled={busy} onClick={() => void store.createDraft()}>
+      <Button
+        variant="primary"
+        size="sm"
+        disabled={busy || paused}
+        {...draftLock}
+        onClick={() => void store.createDraft()}
+      >
         {view.busy === "drafting"
           ? "Starting…"
           : board.state === "failed"

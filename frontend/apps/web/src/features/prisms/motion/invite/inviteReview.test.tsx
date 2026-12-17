@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { InviteMotionDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope, json, mockApi } from "../../../../lib/testing";
 import { reviewKeyAction } from "../playback";
+import { resetMotionSwitches } from "../switches";
 import { placedRoot, reviewFilm, reviewHarness } from "../testScenes";
 import { InviteMotionReview, InviteReviewLayout, InviteStateView } from "./InviteMotionReview";
 import {
@@ -180,5 +181,36 @@ describe("invite motion review", () => {
     const html = layout(h, "Comment posted.");
     expect(html).toContain('aria-live="polite"');
     expect(html).toContain("Comment posted.");
+  });
+});
+
+describe("invite review paused by the server", () => {
+  afterEach(() => resetMotionSwitches());
+
+  test("a refused post pauses commenting on the page; the threads stay readable", async () => {
+    const { h, press, seek } = guest();
+    seek(12);
+    press("c");
+    h.snap().edit({ text: "First note." });
+    await h.snap().post();
+    expect(layout(h)).toContain("Pause on a frame and press C to comment.");
+
+    const paused = reviewHarness({
+      versions: [inviteVersion(invite)],
+      canEdit: false,
+      wrapApi: (api) => inviteReviewApi(api, TOKEN),
+      route: (req) =>
+        req.method === "POST" ? errorEnvelope(403, "motion_review_disabled", "Off.") : null,
+    });
+    paused.state.comments = h.state.comments;
+    paused.snap().bindFreeze(() => ({ version: 1, buildKey: "invite:1", frame: 40 }));
+    paused.snap().compose();
+    paused.snap().edit({ text: "Second note." });
+    await paused.snap().post();
+    expect(paused.snap().draft?.text).toBe("Second note.");
+    const html = layout(paused);
+    expect(html).toContain("Comments are paused. Existing threads stay readable.");
+    expect(html).not.toContain("Pause on a frame and press C to comment.");
+    expect(html).toContain("First note.");
   });
 });

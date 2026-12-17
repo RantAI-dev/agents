@@ -10,6 +10,7 @@ import {
   type RantaiApi,
 } from "@rantai/api-client";
 import { newKey } from "../composer";
+import { pausedBy } from "../switches";
 import { isActive, isExpired } from "./exportModel";
 
 type ExportApi = Pick<
@@ -40,7 +41,9 @@ export type ExportProblem =
   | { kind: "expired" }
   | { kind: "audio" }
   | { kind: "busy" }
-  | { kind: "offline" };
+  | { kind: "offline" }
+  /** The server turned export off; finished files stay listed. */
+  | { kind: "paused" };
 
 export interface ExportView {
   profile: MotionExportProfile;
@@ -80,6 +83,7 @@ const HIDDEN_FACTOR = 4;
 export const RECENT = 5;
 
 function problemOf(err: unknown, now: number): ExportProblem {
+  if (pausedBy(err, "export")) return { kind: "paused" };
   if (!(err instanceof ApiRequestError)) return { kind: "offline" };
   if (err.code === "rate_limited")
     return { kind: "quota", until: now + (err.retryAfterMs ?? 30_000) };

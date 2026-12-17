@@ -13,6 +13,7 @@ import {
   endedOutcomes,
 } from "./reviseModel";
 import type { MotionRevise, ReviseProblem } from "./reviseStore";
+import { PAUSED_COPY } from "./switches";
 import type { MotionReview } from "./useMotionReview";
 
 const MAX_INSTRUCTION = 2000;
@@ -21,6 +22,9 @@ const MAX_INSTRUCTION = 2000;
 export function MotionReviseBar({ review }: { review: MotionReview }) {
   const { revise } = review;
   const count = revise.chosen.length;
+  if (!review.switches.proposals) {
+    return <output className="mr-revise-bar mr-revise-bar--paused">{PAUSED_COPY.proposals}</output>;
+  }
   return (
     <div className="mr-revise-bar">
       <span className="mr-revise-bar__count" aria-live="polite">
@@ -210,7 +214,7 @@ function Confirm({ review }: { review: MotionReview }) {
           <Button
             type="submit"
             variant="primary"
-            disabled={sending || notes.length === 0}
+            disabled={sending || notes.length === 0 || !review.switches.proposals}
             aria-describedby="mr-revise-summary"
           >
             {sending ? "Sending…" : "Ask agent to preview"}
@@ -349,7 +353,9 @@ function Result({ review }: { review: MotionReview }) {
         </Button>
         <Button
           variant="primary"
-          disabled={accepting || invalid || blocked || !p.candidateDigest}
+          disabled={
+            accepting || invalid || blocked || !p.candidateDigest || !review.switches.proposals
+          }
           onClick={() => void revise.accept()}
         >
           {accepting ? "Saving…" : `Accept as v${next}`}
@@ -427,6 +433,7 @@ const PROBLEM_COPY: Record<ReviseProblem["kind"], { title: string; body: string 
     body: "Shorten the instruction or select fewer notes.",
   },
   offline: { title: "Couldn't reach the server.", body: "Check your connection and try again." },
+  paused: { title: PAUSED_COPY.proposals, body: "Existing versions stay viewable." },
 };
 
 function ProblemNote({ problem, revise }: { problem: ReviseProblem | null; revise: MotionRevise }) {

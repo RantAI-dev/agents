@@ -3,6 +3,7 @@
 //! §7.6, §8).
 
 mod artifacts;
+mod due;
 mod export;
 mod export_claim;
 mod export_cleanup;
@@ -29,6 +30,9 @@ use agents_motion::Fonts;
 pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
     render_motion_artifacts, render_motion_proposal_artifacts,
+};
+pub use due::{
+    export_cleanup_tenants, export_tenants, motion_tenants, proposal_tenants, storyboard_tenants,
 };
 pub use export::{
     EXPORT_ATTEMPT_CAP, EXPORT_CLAIM_LEASE_SECS, EXPORT_HEARTBEAT_INTERVAL_MS,

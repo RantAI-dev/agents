@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useRef } from "react";
 import { initialFrom } from "../prismAccess";
 import { MAPPING_LABELS } from "./anchor";
 import { type MotionThreadView, type ThreadFilter, filterThreads } from "./reviewModel";
+import { PAUSED_COPY } from "./switches";
 import type { MotionReview } from "./useMotionReview";
 
 /** Motion threads: time, target, version and placement, replies, resolve and re-pin. */
@@ -66,6 +67,7 @@ export function MotionThreads({ review, filter }: { review: MotionReview; filter
 function PickBox({ view, review }: { view: MotionThreadView; review: MotionReview }) {
   const { revise } = review;
   if (!revise.available || revise.stage !== "select" || view.root.status !== "open") return null;
+  if (!review.switches.proposals) return null;
   const id = view.root.id;
   const checked = revise.chosen.includes(id);
   const block = checked ? null : revise.blockOf(id);
@@ -111,6 +113,7 @@ function Thread({
   const reply = review.replyDraft(id);
   const sending = review.replyStatus.kind === "sending";
   const failed = replying && review.replyStatus.kind === "failed" ? review.replyStatus : null;
+  const paused = !review.switches.review;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -179,7 +182,7 @@ function Thread({
                 Open on v{root.version}
               </button>
             ) : null}
-            {review.canEdit && review.geometry ? (
+            {review.canEdit && review.geometry && review.switches.review ? (
               <button type="button" className="mr-link" onClick={() => review.startRepin(id)}>
                 Re-pin on this version
               </button>
@@ -215,6 +218,7 @@ function Thread({
           type="button"
           className="mr-link"
           aria-expanded={replying}
+          disabled={paused && !replying}
           onClick={() => review.openReply(replying ? null : id)}
         >
           Reply
@@ -262,7 +266,9 @@ function Thread({
             value={reply.text}
             onChange={(e) => review.editReply(id, e.target.value)}
           />
-          {failed ? (
+          {paused ? (
+            <output className="mr-composer__problem">{PAUSED_COPY.review}</output>
+          ) : failed ? (
             <p className="mr-composer__problem" role="alert">
               <span>{failed.message}</span>
               {failed.retry ? (
@@ -280,7 +286,7 @@ function Thread({
               size="sm"
               variant="primary"
               type="submit"
-              disabled={sending || !reply.text.trim()}
+              disabled={sending || !reply.text.trim() || paused}
             >
               {sending ? "Posting…" : "Post reply"}
             </Button>

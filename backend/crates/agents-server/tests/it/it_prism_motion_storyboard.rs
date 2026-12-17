@@ -761,3 +761,105 @@ async fn stale_storyboard_build_claim_is_recovered_by_the_worker_sweep()
     assert_eq!(motion_prism_count(&fx).await?, 1);
     Ok(())
 }
+
+async fn seed_building_storyboard(
+    pool: &agents_db::DbPool,
+    tenant: agents_kernel::TenantId,
+    user: agents_kernel::UserId,
+    claimed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Uuid, Box<dyn Error>> {
+    let chat_id = Uuid::now_v7();
+    let message_id = Uuid::now_v7();
+    let storyboard_id = Uuid::now_v7();
+    let mut tx = pool.begin_tenant(tenant, Some(user)).await?;
+    sqlx::query(
+        "INSERT INTO chat_sessions (id, tenant_id, user_id, title) \
+         VALUES ($1, $2, $3, 'Due sweep')",
+    )
+    .bind(chat_id)
+    .bind(tenant.as_uuid())
+    .bind(user.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content) \
+         VALUES ($1, $2, $3, 1, 'user', '{}'::jsonb)",
+    )
+    .bind(message_id)
+    .bind(tenant.as_uuid())
+    .bind(chat_id)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO prism_motion_storyboards \
+           (id, tenant_id, chat_id, message_id, ordinal, owner_user_id, title, shots_json, \
+            audio_json, state, attempts, claimed_at, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, 0, $5, 'Due sweep', '[]'::jsonb, '{}'::jsonb, \
+                 'building', 1, $6, now(), $6)",
+    )
+    .bind(storyboard_id)
+    .bind(tenant.as_uuid())
+    .bind(chat_id)
+    .bind(message_id)
+    .bind(user.as_uuid())
+    .bind(claimed_at)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(storyboard_id)
+}
+
+#[tokio::test]
+async fn storyboard_sweep_due_tenants_only_returns_tenants_with_due_work()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let migrator = agents_db::DbPool::connect(&std::env::var("MIGRATOR_DATABASE_URL")?, 2).await?;
+    let maint = agents_db::DbPool::connect(&std::env::var("MAINTENANCE_DATABASE_URL")?, 2).await?;
+    let old = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let now = chrono::Utc::now();
+    let _due = seed_building_storyboard(&fx.pool, fx.tenant_a, fx.owner, old).await?;
+
+    let live_tenant = agents_kernel::TenantId::new();
+    let live_user = agents_kernel::UserId::new();
+    sqlx::query("INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'Storyboard live')")
+        .bind(live_tenant.as_uuid())
+        .bind(format!(
+            "storyboard-live-{}",
+            live_tenant.as_uuid().simple()
+        ))
+        .execute(migrator.raw_pool())
+        .await?;
+    sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Storyboard live')")
+        .bind(live_user.as_uuid())
+        .bind(format!(
+            "storyboard-live-{}@example.test",
+            live_user.as_uuid().simple()
+        ))
+        .execute(migrator.raw_pool())
+        .await?;
+    let _live = seed_building_storyboard(&fx.pool, live_tenant, live_user, now).await?;
+
+    let idle = agents_kernel::TenantId::new();
+    sqlx::query("INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'Storyboard idle')")
+        .bind(idle.as_uuid())
+        .bind(format!("storyboard-idle-{}", idle.as_uuid().simple()))
+        .execute(migrator.raw_pool())
+        .await?;
+
+    let tenants = agents_worker::motion::storyboard_tenants(&maint).await?;
+    assert!(
+        tenants.contains(&fx.tenant_a),
+        "due tenant missing: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&live_tenant),
+        "live lease tenant was returned: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&idle),
+        "idle tenant was returned: {tenants:?}"
+    );
+    Ok(())
+}
