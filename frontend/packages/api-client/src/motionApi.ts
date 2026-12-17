@@ -134,6 +134,23 @@ export function createMotionMethods(
           ...key(idempotencyKey),
         }),
       ),
+    /** The caller's own uncancelled export requests on a Prism, newest first. */
+    listMotionExports: (
+      id: string,
+      query: { version?: number; limit?: number; cursor?: string | null } = {},
+    ) =>
+      unwrap(
+        client.GET("/v1/prisms/{id}/exports", {
+          params: {
+            path: { id },
+            query: {
+              ...(query.version === undefined ? {} : { version: query.version }),
+              ...(query.limit === undefined ? {} : { limit: query.limit }),
+              ...(query.cursor ? { cursor: query.cursor } : {}),
+            },
+          },
+        }),
+      ),
     getMotionExport: (id: string, jobId: string) =>
       unwrap(client.GET("/v1/prisms/{id}/exports/{jobId}", { params: { path: { id, jobId } } })),
     cancelMotionExport: (id: string, jobId: string) =>

@@ -6,6 +6,7 @@ import createClient from "openapi-fetch";
 import { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./chatStream";
 import { ApiRequestError, errorFromEnvelope, errorFromResponse, networkError } from "./errors";
 import { createFeedbackMethods } from "./feedbackApi";
+import { createFileMethods } from "./fileApi";
 import type { ApiClientConfig } from "./index";
 import { createMotionMethods } from "./motionApi";
 import { createPrismCommentMethods } from "./prismCommentApi";
@@ -256,9 +257,7 @@ export function createRantaiApi(config: ApiClientConfig) {
       ),
     deleteChat: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/chats/{id}", { params: { path: { id } } })),
-    uploadFile: (body: UploadFileRequest) => unwrap(client.POST("/v1/files", { body })),
-    deleteFile: (id: string) =>
-      unwrapEmpty(client.DELETE("/v1/files/{id}", { params: { path: { id } } })),
+    ...createFileMethods(client, unwrap, unwrapEmpty),
     fileContentUrl: (idOrPath: string) =>
       joinUrl(
         config.baseUrl,
