@@ -9,9 +9,10 @@ use agents_kernel::{TenantId, UserId};
 use agents_motion::{ENGINE_FINGERPRINT, ValidateOptions, validate_scene};
 use agents_prism::scene_build_key;
 use agents_storage::ObjectStore;
+use agents_worker::files::delete_tenant_objects;
 use agents_worker::motion::{
     EXPORT_ATTEMPT_CAP, ExportOutcome, VerifiedReport, claim_motion_export,
-    complete_motion_export_success, process_next_motion_export,
+    complete_motion_export_success, process_next_motion_export, sweep_motion_export_cleanup_tenant,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
@@ -154,9 +155,11 @@ struct ExportRow {
     attempts: i32,
     error_code: Option<String>,
     error_reason: Option<String>,
+    output_object_key: Option<String>,
     output_sha256: Option<String>,
     output_bytes: Option<i64>,
     output_duration_ms: Option<i64>,
+    output_expired_at: Option<DateTime<Utc>>,
     lease_token: Option<Uuid>,
     verification_json: Option<Value>,
 }
@@ -164,6 +167,7 @@ struct ExportRow {
 struct Fx {
     app: DbPool,
     maint: DbPool,
+    migrator: DbPool,
     tenant: TenantId,
     user: UserId,
     store: ObjectStore,
@@ -196,6 +200,7 @@ impl Fx {
         Ok(Some(Self {
             app,
             maint,
+            migrator,
             tenant,
             user,
             store,
@@ -314,8 +319,9 @@ impl Fx {
     async fn export(&self, id: Uuid) -> Result<Option<ExportRow>, BoxError> {
         let mut tx = self.app.begin_tenant(self.tenant, None).await?;
         let row = sqlx::query_as(
-            "SELECT status, stage, attempts, error_code, error_reason, output_sha256, \
-                    output_bytes, output_duration_ms, lease_token, verification_json \
+            "SELECT status, stage, attempts, error_code, error_reason, output_object_key, \
+                    output_sha256, output_bytes, output_duration_ms, output_expired_at, \
+                    lease_token, verification_json \
              FROM prism_motion_exports WHERE tenant_id = $1 AND id = $2",
         )
         .bind(self.tenant.as_uuid())
@@ -324,6 +330,94 @@ impl Fx {
         .await?;
         tx.commit().await?;
         Ok(row)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per seeded finished export column under test"
+    )]
+    async fn seed_finished_export(
+        &self,
+        prism_id: Uuid,
+        content_sha: &str,
+        build_key: &str,
+        profile: &str,
+        status: &str,
+        output: Option<&[u8]>,
+        expires_in_secs: Option<i64>,
+    ) -> Result<(Uuid, Option<String>), BoxError> {
+        let id = Uuid::now_v7();
+        let sha = output.map(sha256_hex);
+        let key = sha.as_deref().map(|sha| {
+            agents_prism::motion_export_object_key(
+                &self.tenant.as_uuid().to_string(),
+                &id.to_string(),
+                sha,
+            )
+        });
+        if let (Some(bytes), Some(key)) = (output, key.as_deref()) {
+            self.store
+                .put(key, bytes, "video/mp4")
+                .await
+                .map_err(|_| "store output")?;
+        }
+        let succeeded = status == "succeeded";
+        let failed = status == "failed";
+        let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_exports \
+               (id, tenant_id, prism_id, version, requester_user_id, request_id, format, profile, \
+                audio_config, manifest_sha256, build_key, engine_fingerprint, status, attempts, \
+                total_frames, completed_frames, run_after, error_code, error_reason, \
+                output_object_key, output_sha256, output_bytes, output_duration_ms, \
+                expires_at, created_at, updated_at, completed_at) \
+             VALUES ($1, $2, $3, 1, $4, 'req-test', 'mp4', $5, 'none', $6, $7, $8, $9, 1, \
+                     90, $10, now(), $11, $12, $13, $14, $15, $16, \
+                     CASE WHEN $17::bigint IS NULL THEN NULL \
+                          ELSE now() + make_interval(secs => $17::bigint) END, \
+                     now(), now(), CASE WHEN $9 <> 'queued' THEN now() ELSE NULL END)",
+        )
+        .bind(id)
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(self.user.as_uuid())
+        .bind(profile)
+        .bind(content_sha)
+        .bind(build_key)
+        .bind(ENGINE_FINGERPRINT)
+        .bind(status)
+        .bind(if succeeded { 90_i32 } else { 0_i32 })
+        .bind(failed.then_some("internal"))
+        .bind(failed.then_some("encode_failed"))
+        .bind(key.as_deref())
+        .bind(sha.as_deref())
+        .bind(output.map(|bytes| i64::try_from(bytes.len()).unwrap_or(0)))
+        .bind(succeeded.then_some(3_000_i64))
+        .bind(expires_in_secs)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_export_requests \
+               (tenant_id, prism_id, export_id, requester_user_id) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(id)
+        .bind(self.user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok((id, key))
+    }
+
+    async fn deletion_keys(&self) -> Result<Vec<String>, BoxError> {
+        let keys = sqlx::query_scalar(
+            "SELECT object_key FROM object_deletions WHERE tenant_id = $1 ORDER BY created_at, id",
+        )
+        .bind(self.tenant.as_uuid())
+        .fetch_all(self.maint.raw_pool())
+        .await?;
+        Ok(keys)
     }
 
     async fn usage_count(&self, export_id: Uuid) -> Result<i64, BoxError> {
@@ -734,5 +828,226 @@ async fn motion_export_success_fence_rejects_lost_lease() -> Result<(), BoxError
     assert_eq!(row.status, "succeeded");
     assert!(row.output_sha256.is_some());
     assert_eq!(fx.usage_count(live).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_export_expired_output_cleans_once_under_concurrent_sweeps() -> Result<(), BoxError>
+{
+    let Some(fx) = Fx::new("cleanup-expired", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let expired_bytes = b"expired-mp4-bytes".to_vec();
+    let live_bytes = b"live-mp4-bytes".to_vec();
+    let (expired, expired_key) = fx
+        .seed_finished_export(
+            prism_id,
+            &manifest,
+            &build,
+            "proof720",
+            "succeeded",
+            Some(&expired_bytes),
+            Some(-60),
+        )
+        .await?;
+    let (live, live_key) = fx
+        .seed_finished_export(
+            prism_id,
+            &manifest,
+            &build,
+            "delivery1080",
+            "succeeded",
+            Some(&live_bytes),
+            Some(3_600),
+        )
+        .await?;
+    let expired_key = expired_key.ok_or("expired output key missing")?;
+    let live_key = live_key.ok_or("live output key missing")?;
+
+    let (first, second) = tokio::join!(
+        sweep_motion_export_cleanup_tenant(&fx.maint, fx.tenant, 50),
+        sweep_motion_export_cleanup_tenant(&fx.maint, fx.tenant, 50),
+    );
+    let cleaned = first?;
+    let other = second?;
+    assert_eq!(
+        cleaned.expired + other.expired,
+        1,
+        "two concurrent sweeps must clean the expired output once"
+    );
+    let again = sweep_motion_export_cleanup_tenant(&fx.maint, fx.tenant, 50).await?;
+    assert_eq!(again.expired, 0, "cleanup is not idempotent");
+    assert_eq!(fx.deletion_keys().await?, vec![expired_key.clone()]);
+
+    let expired_row = fx.export(expired).await?.ok_or("expired row missing")?;
+    assert_eq!(expired_row.status, "succeeded");
+    assert!(expired_row.output_expired_at.is_some());
+    assert_eq!(
+        expired_row.output_object_key.as_deref(),
+        Some(expired_key.as_str())
+    );
+    let live_row = fx.export(live).await?.ok_or("live row missing")?;
+    assert!(live_row.output_expired_at.is_none());
+    assert_eq!(
+        live_row.output_object_key.as_deref(),
+        Some(live_key.as_str())
+    );
+
+    // The queued key goes through the existing file sweep once; the unexpired MP4 stays.
+    let (_, queued_store): (String, Option<Uuid>) =
+        sqlx::query_as("SELECT object_key, store_id FROM object_deletions WHERE tenant_id = $1")
+            .bind(fx.tenant.as_uuid())
+            .fetch_one(fx.maint.raw_pool())
+            .await?;
+    let store_id = match queued_store {
+        Some(id) => id,
+        None => {
+            let id = Uuid::now_v7();
+            sqlx::query(
+                "UPDATE object_deletions SET store_id = $2 \
+                 WHERE tenant_id = $1 AND object_key = $3 AND store_id IS NULL",
+            )
+            .bind(fx.tenant.as_uuid())
+            .bind(id)
+            .bind(&expired_key)
+            .execute(fx.migrator.raw_pool())
+            .await?;
+            id
+        }
+    };
+    let report = delete_tenant_objects(&fx.maint, &fx.store, store_id, fx.tenant).await?;
+    assert_eq!(report.deleted, 1, "the expired MP4 was not deleted once");
+    assert!(!fx.storage_root.join(&expired_key).is_file());
+    assert!(fx.storage_root.join(&live_key).is_file());
+    assert!(fx.deletion_keys().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_export_unexpired_output_is_untouched() -> Result<(), BoxError> {
+    let Some(fx) = Fx::new("cleanup-live", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let (live, live_key) = fx
+        .seed_finished_export(
+            prism_id,
+            &manifest,
+            &build,
+            "proof720",
+            "succeeded",
+            Some(b"live-mp4-bytes"),
+            Some(3_600),
+        )
+        .await?;
+    let live_key = live_key.ok_or("live output key missing")?;
+    let report = sweep_motion_export_cleanup_tenant(&fx.maint, fx.tenant, 50).await?;
+    assert_eq!(report.expired, 0);
+    let row = fx.export(live).await?.ok_or("live row missing")?;
+    assert!(row.output_expired_at.is_none());
+    assert_eq!(row.output_object_key.as_deref(), Some(live_key.as_str()));
+    assert!(fx.deletion_keys().await?.is_empty());
+    assert!(fx.storage_root.join(&live_key).is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_export_cleanup_removes_abandoned_and_deleted_prism_outputs() -> Result<(), BoxError>
+{
+    let Some(fx) = Fx::new("cleanup-abandoned", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let (prism_id, manifest, build) = fx.create_prism(90).await?;
+    let (failed, failed_key) = fx
+        .seed_finished_export(
+            prism_id,
+            &manifest,
+            &build,
+            "proof720",
+            "failed",
+            Some(b"failed-partial"),
+            None,
+        )
+        .await?;
+    let (cancelled, cancelled_key) = fx
+        .seed_finished_export(
+            prism_id,
+            &manifest,
+            &build,
+            "delivery1080",
+            "cancelled",
+            Some(b"cancelled-partial"),
+            None,
+        )
+        .await?;
+    let (deleted_prism, _, _) = fx.create_prism(90).await?;
+    let (orphaned, orphaned_key) = fx
+        .seed_finished_export(
+            deleted_prism,
+            &manifest,
+            &build,
+            "proof720",
+            "succeeded",
+            Some(b"deleted-prism-mp4"),
+            Some(3_600),
+        )
+        .await?;
+    let (hard_deleted_prism, _, _) = fx.create_prism(90).await?;
+    let (_, hard_deleted_key) = fx
+        .seed_finished_export(
+            hard_deleted_prism,
+            &manifest,
+            &build,
+            "proof720",
+            "succeeded",
+            Some(b"hard-deleted-mp4"),
+            Some(3_600),
+        )
+        .await?;
+    let (live, live_key) = fx
+        .seed_finished_export(
+            prism_id,
+            &manifest,
+            &build,
+            "proof720",
+            "succeeded",
+            Some(b"still-live-mp4"),
+            Some(3_600),
+        )
+        .await?;
+    {
+        let mut tx = fx.app.begin_tenant(fx.tenant, Some(fx.user)).await?;
+        sqlx::query("UPDATE prisms SET deleted_at = now() WHERE tenant_id = $1 AND id = $2")
+            .bind(fx.tenant.as_uuid())
+            .bind(deleted_prism)
+            .execute(tx.conn())
+            .await?;
+        sqlx::query("DELETE FROM prisms WHERE tenant_id = $1 AND id = $2")
+            .bind(fx.tenant.as_uuid())
+            .bind(hard_deleted_prism)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+    let report = sweep_motion_export_cleanup_tenant(&fx.maint, fx.tenant, 50).await?;
+    assert_eq!(report.expired, 3);
+    let failed_key = failed_key.ok_or("failed key missing")?;
+    let cancelled_key = cancelled_key.ok_or("cancelled key missing")?;
+    let orphaned_key = orphaned_key.ok_or("orphaned key missing")?;
+    let hard_deleted_key = hard_deleted_key.ok_or("hard-deleted key missing")?;
+    let live_key = live_key.ok_or("live key missing")?;
+    let mut keys = fx.deletion_keys().await?;
+    keys.sort();
+    let mut expected = vec![failed_key, cancelled_key, orphaned_key, hard_deleted_key];
+    expected.sort();
+    assert_eq!(keys, expected);
+    assert!(!keys.contains(&live_key));
+    for id in [failed, cancelled, orphaned] {
+        let row = fx.export(id).await?.ok_or("cleaned row missing")?;
+        assert!(row.output_expired_at.is_some());
+    }
+    let live_row = fx.export(live).await?.ok_or("live row missing")?;
+    assert!(live_row.output_expired_at.is_none());
     Ok(())
 }

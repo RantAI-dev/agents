@@ -3,7 +3,7 @@
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -16,7 +16,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::common::{ApiResult, INCOGNITO_TTL, internal};
+use super::audio;
+use super::common::{ApiResult, INCOGNITO_TTL, internal, page_limit};
 use super::file_extract::{AttachmentKind, ExtractedFile, MAX_FILE_BYTES, Pages, Unreadable};
 use crate::AppState;
 use crate::http::request_id;
@@ -43,7 +44,7 @@ pub struct ChatAttachmentDto {
     pub id: Uuid,
     pub filename: String,
     pub mime_type: String,
-    /// One of `image`, `pdf`, `document`, `text`.
+    /// One of `image`, `pdf`, `document`, `text`, `audio`.
     pub kind: String,
     pub byte_size: i64,
     pub page_count: i32,
@@ -54,12 +55,137 @@ pub struct ChatAttachmentDto {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatAttachmentPage {
+    pub data: Vec<ChatAttachmentDto>,
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileListQuery {
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub cursor: Option<Uuid>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(upload_file))
+        .routes(routes!(list_files, upload_file))
         .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT))
         .routes(routes!(get_file_content))
         .routes(routes!(delete_file))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/files",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("limit" = Option<i64>, Query, description = "Page size (1-100)"),
+        ("cursor" = Option<Uuid>, Query, description = "Last attachment id from the previous page"),
+        ("kind" = Option<String>, Query, description = "Optional kind filter: image, pdf, document, text or audio")
+    ),
+    responses(
+        (status = 200, description = "Caller-owned unexpired chat attachments, newest first", body = ChatAttachmentPage),
+        (status = 400, description = "Unknown kind or invalid pagination cursor"),
+        (status = 401, description = "Authentication required")
+    )
+)]
+async fn list_files(
+    State(state): State<AppState>,
+    Query(query): Query<FileListQuery>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let kind = query
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty());
+        if kind.is_some_and(|kind| {
+            !matches!(kind, "image" | "pdf" | "document" | "text" | "audio")
+        }) {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let limit = page_limit(query.limit);
+        let tenant = principal.tenant_id.as_uuid();
+        let mut tx = tenant_tx(&state, &principal).await?;
+        type FileRow = (
+            Uuid,
+            String,
+            String,
+            String,
+            i64,
+            i32,
+            Jsonb<Vec<String>>,
+            DateTime<Utc>,
+        );
+        let rows: Vec<FileRow> = sqlx::query_as(
+            "SELECT id, filename, mime_type, kind, byte_size, page_count, visual_page_keys, created_at \
+             FROM chat_attachments \
+             WHERE tenant_id = $1 AND user_id = $2 \
+               AND (expires_at IS NULL OR expires_at > now()) \
+               AND ($3::text IS NULL OR kind = $3) \
+               AND ($4::uuid IS NULL OR id < $4) \
+             ORDER BY id DESC LIMIT $5",
+        )
+        .bind(tenant)
+        .bind(principal.user_id.as_uuid())
+        .bind(kind)
+        .bind(query.cursor)
+        .bind(limit.saturating_add(1))
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+        let mut data: Vec<ChatAttachmentDto> = rows
+            .iter()
+            .map(
+                |(
+                     id,
+                     filename,
+                     mime_type,
+                     kind,
+                     byte_size,
+                     page_count,
+                     visual_keys,
+                     created_at,
+                 )| ChatAttachmentDto {
+                    id: *id,
+                    filename: filename.clone(),
+                    mime_type: mime_type.clone(),
+                    kind: kind.clone(),
+                    byte_size: *byte_size,
+                    page_count: *page_count,
+                    visual_page_count: i32::try_from(visual_keys.0.len()).unwrap_or(0),
+                    content_url: format!("/v1/files/{id}/content"),
+                    created_at: format_iso_utc(*created_at),
+                },
+            )
+            .collect();
+        let has_more = i64::try_from(data.len()).unwrap_or(0) > limit;
+        if has_more {
+            data.truncate(usize::try_from(limit).unwrap_or(0));
+        }
+        let next_cursor = if has_more {
+            data.last().map(|row| row.id)
+        } else {
+            None
+        };
+        Ok(Json(ChatAttachmentPage { data, next_cursor }).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
 }
 
 fn safe_filename(raw: &str) -> String {
@@ -144,11 +270,19 @@ async fn upload_file(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let raw = Bytes::from(raw);
+        let audio_claimed = audio::has_audio_extension(&filename)
+            || body
+                .mime_type
+                .as_deref()
+                .is_some_and(audio::is_audio_mime_claim);
         let extracted = state
             .file_extractor
             .extract(&filename, &raw, Pages::Visual)
             .await
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
+        if audio_claimed && extracted.kind != AttachmentKind::Audio {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
         if let Some(reason) = unusable(&extracted) {
             return Err(reason.refusal());
         }

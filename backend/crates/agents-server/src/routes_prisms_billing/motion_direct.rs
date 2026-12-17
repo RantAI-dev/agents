@@ -18,6 +18,10 @@ fn motion_invalid(code: &str, path: &str) -> ApiError {
 fn diagnostic_details(diagnostics: &[String]) -> Option<(String, String)> {
     let first = diagnostics.first()?;
     let (code, path) = first.split_once(" at ").unwrap_or((first.as_str(), ""));
+    let code = code
+        .split_whitespace()
+        .next()
+        .unwrap_or("unknown_operation");
     Some((code.trim().to_owned(), path.trim().to_owned()))
 }
 

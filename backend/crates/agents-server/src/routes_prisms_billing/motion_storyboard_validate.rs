@@ -198,22 +198,28 @@ pub(crate) async fn validate_storyboard_content(
         .into_iter()
         .collect();
     if !unique_ids.is_empty() {
-        let found: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM chat_attachments WHERE tenant_id = $1 AND id = ANY($2)",
+        let found: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, kind FROM chat_attachments WHERE tenant_id = $1 AND id = ANY($2)",
         )
         .bind(tenant_id)
         .bind(&unique_ids)
         .fetch_all(&mut *conn)
         .await
         .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-        let found_set: BTreeSet<Uuid> = found.into_iter().collect();
+        let found_kinds: std::collections::BTreeMap<Uuid, String> = found.into_iter().collect();
         for (file_id, field) in referenced {
-            if !found_set.contains(&file_id) {
-                errors.push(invalid(
+            match found_kinds.get(&file_id) {
+                None => errors.push(invalid(
                     field,
                     "not_found",
                     "The asset is not available in this workspace.",
-                ));
+                )),
+                Some(kind) if field == "/audio/fileId" && kind != "audio" => errors.push(invalid(
+                    field,
+                    "invalid_value",
+                    "The audio file must be an audio upload.",
+                )),
+                Some(_) => {}
             }
         }
     }

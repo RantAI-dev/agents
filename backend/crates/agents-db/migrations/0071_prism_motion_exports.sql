@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS prism_motion_exports (
   output_bytes BIGINT CHECK (output_bytes IS NULL OR output_bytes > 0),
   output_duration_ms BIGINT CHECK (output_duration_ms IS NULL OR output_duration_ms > 0),
   expires_at TIMESTAMPTZ,
+  output_expired_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   started_at TIMESTAMPTZ,
@@ -65,6 +66,9 @@ CREATE TABLE IF NOT EXISTS prism_motion_exports (
     CHECK ((status = 'failed') = (error_code IS NOT NULL AND error_reason IS NOT NULL))
 );
 
+ALTER TABLE prism_motion_exports
+  ADD COLUMN IF NOT EXISTS output_expired_at TIMESTAMPTZ;
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_prism_motion_exports_logical
   ON prism_motion_exports
     (tenant_id, prism_id, version, manifest_sha256, build_key, engine_fingerprint, profile, audio_config)
@@ -77,6 +81,9 @@ CREATE INDEX IF NOT EXISTS idx_prism_motion_exports_prism_created
 CREATE INDEX IF NOT EXISTS idx_prism_motion_exports_lease
   ON prism_motion_exports (tenant_id, lease_expires_at)
   WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_prism_motion_exports_output_cleanup
+  ON prism_motion_exports (tenant_id, created_at, id)
+  WHERE output_object_key IS NOT NULL AND output_expired_at IS NULL;
 
 ALTER TABLE prism_motion_exports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE prism_motion_exports FORCE ROW LEVEL SECURITY;
@@ -101,6 +108,39 @@ CREATE POLICY prism_motion_exports_definer ON prism_motion_exports
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE prism_motion_exports TO rantai_app;
 GRANT SELECT, UPDATE, DELETE ON TABLE prism_motion_exports TO rantai_maintenance;
+
+-- Expiring or deleting an export row queues its stored MP4 in the existing object-deletion queue,
+-- in the same transaction. The file sweep removes the bytes once; a row that lost its output key
+-- while another store was being registered is still handled by the trigger's store adoption.
+CREATE OR REPLACE FUNCTION enqueue_motion_export_object_deletion() RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF OLD.output_object_key IS NOT NULL THEN
+    INSERT INTO public.object_deletions (tenant_id, object_key)
+    VALUES (OLD.tenant_id, OLD.output_object_key);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION enqueue_motion_export_object_deletion() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS trg_prism_motion_exports_output_expired ON prism_motion_exports;
+CREATE TRIGGER trg_prism_motion_exports_output_expired
+  AFTER UPDATE OF output_expired_at ON prism_motion_exports
+  FOR EACH ROW
+  WHEN (OLD.output_expired_at IS NULL AND NEW.output_expired_at IS NOT NULL)
+  EXECUTE FUNCTION enqueue_motion_export_object_deletion();
+
+DROP TRIGGER IF EXISTS trg_prism_motion_exports_object_deleted ON prism_motion_exports;
+CREATE TRIGGER trg_prism_motion_exports_object_deleted
+  AFTER DELETE ON prism_motion_exports
+  FOR EACH ROW
+  WHEN (OLD.output_object_key IS NOT NULL)
+  EXECUTE FUNCTION enqueue_motion_export_object_deletion();
 
 CREATE TABLE IF NOT EXISTS prism_motion_export_requests (
   tenant_id UUID NOT NULL,
@@ -191,3 +231,11 @@ CREATE POLICY prism_motion_export_usage_definer ON prism_motion_export_usage
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE prism_motion_export_usage TO rantai_app;
 GRANT SELECT, INSERT, DELETE ON TABLE prism_motion_export_usage TO rantai_maintenance;
+
+-- A worker that uploaded an output but lost its claim cannot record the key on a row; it still
+-- queues the same durable deletion instead of only best-effort deleting.
+DROP POLICY IF EXISTS object_deletions_maintenance_insert ON object_deletions;
+CREATE POLICY object_deletions_maintenance_insert ON object_deletions
+  FOR INSERT TO rantai_maintenance
+  WITH CHECK (tenant_id = app_tenant_id());
+GRANT INSERT (tenant_id, object_key) ON TABLE object_deletions TO rantai_maintenance;

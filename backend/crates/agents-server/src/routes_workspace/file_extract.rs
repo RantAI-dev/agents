@@ -50,6 +50,7 @@ const MAX_CONCURRENT: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentKind {
+    Audio,
     Image,
     Pdf,
     Document,
@@ -59,6 +60,7 @@ pub enum AttachmentKind {
 impl AttachmentKind {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
+            Self::Audio => "audio",
             Self::Image => "image",
             Self::Pdf => "pdf",
             Self::Document => "document",
@@ -131,6 +133,9 @@ pub struct ExtractedFile {
 
 /// Detects canonical MIME type & attachment kind from magic bytes (never trusting client claims alone).
 pub(super) fn detect_file_type(filename: &str, bytes: &[u8]) -> Option<(String, AttachmentKind)> {
+    if let Some(audio) = super::audio::sniff(bytes) {
+        return Some((audio.mime_type.to_owned(), AttachmentKind::Audio));
+    }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some(("image/png".to_owned(), AttachmentKind::Image));
     }
@@ -342,7 +347,7 @@ impl FileExtractor {
         let mut page_count = 1;
         let mut visual_pages = Vec::new();
         let text = match kind {
-            AttachmentKind::Image => Err(Unreadable::NoText),
+            AttachmentKind::Audio | AttachmentKind::Image => Err(Unreadable::NoText),
             AttachmentKind::Text => {
                 self.found(std::str::from_utf8(bytes).unwrap_or_default().to_owned())
             }

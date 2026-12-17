@@ -4,11 +4,13 @@
 
 mod artifacts;
 mod export;
+mod export_cleanup;
 mod export_verify;
 mod mapping;
 mod model_call;
 mod proposal_assets;
 mod proposal_generate;
+mod proposal_reply;
 mod proposal_scope;
 mod proposal_sweep;
 mod proposal_validate;
@@ -31,6 +33,10 @@ pub use export::{
     ExportSweepReport, MotionExportClaim, claim_motion_export, complete_motion_export_success,
     process_claimed_motion_export, process_next_motion_export, sweep_motion_exports,
     sweep_motion_exports_tenant,
+};
+pub use export_cleanup::{
+    EXPORT_CLEANUP_BATCH_LIMIT, ExportCleanupReport, sweep_motion_export_cleanup,
+    sweep_motion_export_cleanup_tenant,
 };
 pub use export_verify::VerifiedReport;
 pub use mapping::map_motion_placements;

@@ -34,6 +34,59 @@ pub(crate) struct ModelCallError {
     pub diagnostic: &'static str,
 }
 
+/// One turn of a model conversation. Non-system turns are pseudonymized with the tenant policy
+/// before they leave the process.
+#[derive(Debug, Clone)]
+pub(crate) struct CallTurn {
+    role: CallRole,
+    content: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CallRole {
+    System,
+    User,
+    Assistant,
+}
+
+impl CallTurn {
+    pub(crate) fn system(content: &str) -> Self {
+        Self {
+            role: CallRole::System,
+            content: content.to_owned(),
+        }
+    }
+
+    pub(crate) fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: CallRole::User,
+            content: content.into(),
+        }
+    }
+
+    pub(crate) fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: CallRole::Assistant,
+            content: content.into(),
+        }
+    }
+
+    fn role_name(&self) -> &'static str {
+        match self.role {
+            CallRole::System => "system",
+            CallRole::User => "user",
+            CallRole::Assistant => "assistant",
+        }
+    }
+}
+
+/// Result of a completed model reply. `text` carries the restored reply for callers that may send
+/// it back as an assistant repair turn.
+pub(crate) enum JsonCallReply {
+    Parsed { value: Value, text: String },
+    Invalid { error: ModelCallError, text: String },
+}
+
 fn extract_json_object(reply: &str) -> Option<String> {
     let unwrapped = agents_sandbox::artifact_tags::unwrap_fence(reply.trim());
     let trimmed = unwrapped.trim();
@@ -118,6 +171,9 @@ async fn load_policy(
 /// Calls the workspace model with one system prompt and one raw user prompt. The user prompt is
 /// pseudonymized before it leaves the process; JSON strings in the reply restore those
 /// placeholders before the caller validates the typed object. Usage is recorded under `purpose`.
+///
+/// # Errors
+/// Returns a caller-safe failure when the policy, model configuration, stream or reply JSON fails.
 #[allow(
     clippy::too_many_arguments,
     reason = "shared call needs the tenant, masked prompt, system prompt, purpose and model identity"
@@ -132,9 +188,36 @@ pub(crate) async fn call_json_model(
     raw_user_prompt: &str,
     model: &str,
 ) -> Result<Value, ModelCallError> {
+    let turns = [
+        CallTurn::system(system_prompt),
+        CallTurn::user(raw_user_prompt),
+    ];
+    match call_json_conversation(pool, llm, tenant, user, purpose, &turns, model).await? {
+        JsonCallReply::Parsed { value, .. } => Ok(value),
+        JsonCallReply::Invalid { error, .. } => Err(error),
+    }
+}
+
+/// Calls the workspace model with a full conversation. Every non-system turn is pseudonymized
+/// with one placeholder table per call, the reply is restored before validation, and usage is
+/// recorded under `purpose` even when the reply is interrupted or unparseable.
+///
+/// # Errors
+/// Returns a caller-safe failure when the policy, model configuration or stream fails.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared conversation call needs tenant identity, purpose, turns and model settings"
+)]
+pub(crate) async fn call_json_conversation(
+    pool: &DbPool,
+    llm: &ProposalLlmConfig,
+    tenant: TenantId,
+    user: UserId,
+    purpose: UsagePurpose,
+    turns: &[CallTurn],
+    model: &str,
+) -> Result<JsonCallReply, ModelCallError> {
     let policy = load_policy(pool, tenant, user).await?;
-    let mut placeholders = Placeholders::default();
-    let masked_prompt = pseudonymize_with(&policy, &mut placeholders, raw_user_prompt);
     let Some(base_url) = llm.base_url.as_deref() else {
         return Err(ModelCallError {
             code: "unavailable",
@@ -153,12 +236,19 @@ pub(crate) async fn call_json_model(
         base_url,
         llm.api_key.as_deref().unwrap_or(""),
     );
-    request
-        .messages
-        .push(json!({"role": "system", "content": system_prompt}));
-    request
-        .messages
-        .push(json!({"role": "user", "content": masked_prompt}));
+    let mut placeholders = Placeholders::default();
+    for turn in turns {
+        let content = match turn.role {
+            CallRole::System => turn.content.clone(),
+            CallRole::User | CallRole::Assistant => {
+                pseudonymize_with(&policy, &mut placeholders, &turn.content)
+            }
+        };
+        request.messages.push(json!({
+            "role": turn.role_name(),
+            "content": content,
+        }));
+    }
     let mut stream = client.stream(request, Cancel::never());
     let mut text = String::new();
     let mut usage: Option<TokenUsage> = None;
@@ -191,16 +281,30 @@ pub(crate) async fn call_json_model(
             diagnostic: "The model reply was interrupted.",
         });
     }
+    let restored_text = placeholders.restore(&text);
     let Some(raw_json) = extract_json_object(&text) else {
-        return Err(ModelCallError {
-            code: "motion_invalid",
-            diagnostic: "The model did not return a JSON object.",
+        return Ok(JsonCallReply::Invalid {
+            error: ModelCallError {
+                code: "motion_invalid",
+                diagnostic: "The model did not return a JSON object.",
+            },
+            text: restored_text,
         });
     };
-    let mut reply_value: Value = serde_json::from_str(&raw_json).map_err(|_| ModelCallError {
-        code: "motion_invalid",
-        diagnostic: "The model did not return valid JSON.",
-    })?;
-    restore_value(&mut reply_value, &placeholders);
-    Ok(reply_value)
+    match serde_json::from_str::<Value>(&raw_json) {
+        Ok(mut reply_value) => {
+            restore_value(&mut reply_value, &placeholders);
+            Ok(JsonCallReply::Parsed {
+                value: reply_value,
+                text: restored_text,
+            })
+        }
+        Err(_) => Ok(JsonCallReply::Invalid {
+            error: ModelCallError {
+                code: "motion_invalid",
+                diagnostic: "The model did not return valid JSON.",
+            },
+            text: restored_text,
+        }),
+    }
 }

@@ -54,6 +54,7 @@ impl Default for ValidateOptions {
 pub struct MotionError {
     code: &'static str,
     path: String,
+    detail: Option<String>,
 }
 
 impl MotionError {
@@ -61,7 +62,13 @@ impl MotionError {
         Self {
             code,
             path: path.into(),
+            detail: None,
         }
+    }
+
+    pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     /// Stable lower_snake_case code from `docs/specs/prism-motion.md` §12.
@@ -75,11 +82,21 @@ impl MotionError {
     pub fn path(&self) -> &str {
         &self.path
     }
+
+    /// Optional caller-safe field or value name for actionable diagnostics.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
 }
 
 impl fmt::Display for MotionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at {}", self.code, self.path)
+        if let Some(detail) = &self.detail {
+            write!(f, "{} \"{}\" at {}", self.code, detail, self.path)
+        } else {
+            write!(f, "{} at {}", self.code, self.path)
+        }
     }
 }
 
