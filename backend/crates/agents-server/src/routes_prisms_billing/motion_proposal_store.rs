@@ -1,6 +1,6 @@
 //! Persistence projections and expiry for Motion edit proposals.
 
-use agents_kernel::{ApiError, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use agents_prism::derive_lineage_json;
 use agents_worker::motion::{RETRY_AFTER_MS, StoredSelectedThread};
 use chrono::{DateTime, Utc};
@@ -205,6 +205,29 @@ pub(super) async fn expire_if_needed(
     // winner so a stale read can never reverse it.
     if let Some(fresh) = load_proposal(conn, tenant_id, prism_id, proposal_id).await? {
         *row = fresh;
+    }
+    Ok(())
+}
+
+/// Locks the live proposal row before a cached acceptance replay is returned.
+pub(super) async fn require_live_proposal_for_replay(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+    proposal_id: Uuid,
+) -> Result<(), ApiError> {
+    let live: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM prism_motion_proposals \
+         WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 FOR SHARE",
+    )
+    .bind(tenant_id)
+    .bind(prism_id)
+    .bind(proposal_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(|_| crate::routes_workspace::common::internal())?;
+    if live.is_none() {
+        return Err(ApiError::new(ErrorCode::NotFound));
     }
     Ok(())
 }

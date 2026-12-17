@@ -794,6 +794,9 @@ async fn saving_an_answer_through_the_endpoint_repairs_once_and_replay_costs_not
 
 #[tokio::test]
 async fn invalid_motion_scene_in_a_turn_is_not_stored_and_repair_never_runs() -> TestResult {
+    if !crate::common::enter_motion_enabled_test().await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
@@ -826,6 +829,9 @@ async fn invalid_motion_scene_in_a_turn_is_not_stored_and_repair_never_runs() ->
 
 #[tokio::test]
 async fn valid_motion_scene_in_a_turn_is_checked_ok_and_published() -> TestResult {
+    if !crate::common::enter_motion_enabled_test().await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };

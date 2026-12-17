@@ -387,6 +387,14 @@ async fn create_motion_storyboard_draft(
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_owned_chat(tx.conn(), tenant, principal.user_id.as_uuid(), chat_id).await?;
+        // Fresh authorization of the live target must precede replay; switch and revision checks
+        // follow replay so a committed retry still returns its original response once.
+        if load_storyboard(tx.conn(), tenant, chat_id, storyboard_id, false)
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
         let payload = json!({ "expectedRevision": body.expected_revision });
         let scope_key = idempotency::Scope {
             actor: format!("user:{}", principal.user_id.as_uuid()),

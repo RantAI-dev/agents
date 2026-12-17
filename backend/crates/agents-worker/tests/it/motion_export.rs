@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{BoxError, seed_tenant, test_urls};
+use super::{BoxError, enter_motion_enabled_test, motion_pilots_on, seed_tenant, test_urls};
 
 const CHILD_FLAG: &str = "MOTION_EXPORT_TEST_CHILD";
 const STUB_DIR: &str = "MOTION_EXPORT_TEST_STUB_DIR";
@@ -155,6 +155,7 @@ async fn enter_stub_env(
         .env("MOTION_RENDER_TIMEOUT_MS", "30000")
         .env("TMPDIR", &tmp)
         .env("MOTION_ENCODER_FAKE", ENGINE_FINGERPRINT);
+    motion_pilots_on(&mut command);
     for (key, value) in extra_env {
         command.env(key, value);
     }
@@ -209,6 +210,9 @@ impl Drop for Fx {
 
 impl Fx {
     async fn new(suffix: &str, stub_dir: PathBuf) -> Result<Option<Self>, BoxError> {
+        if !enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url, maint_url)) = test_urls()? else {
             return Ok(None);
         };

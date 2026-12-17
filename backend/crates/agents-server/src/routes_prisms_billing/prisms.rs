@@ -175,14 +175,6 @@ async fn create_prism(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    if body.kind == PrismKind::Motion
-        && let Err(err) = super::motion_gate::require_motion_capability(
-            agents_worker::motion::MotionCapability::Authoring,
-            principal.tenant_id,
-        )
-    {
-        return err.into_response(&req_id);
-    }
     if body.title.trim().is_empty() || body.title.chars().count() > 200 {
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
     }
@@ -264,13 +256,33 @@ async fn create_prism(
                 Err(err) => return err.into_response(&req_id),
             };
             match idempotency::begin(tx.conn(), tenant_uuid, &scope).await {
-                Ok(Some(replay)) => return idempotency::replay_response(replay),
+                Ok(Some(replay)) => {
+                    if let Err(err) = super::prism_save_helpers::reauthorize_creation_replay(
+                        &mut tx,
+                        &principal,
+                        body.kind,
+                        &replay.body,
+                    )
+                    .await
+                    {
+                        return err.into_response(&req_id);
+                    }
+                    return idempotency::replay_response(replay);
+                }
                 Ok(None) => Some(scope),
                 Err(err) => return err.into_response(&req_id),
             }
         }
         None => None,
     };
+    if body.kind == PrismKind::Motion
+        && let Err(err) = super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Authoring,
+            principal.tenant_id,
+        )
+    {
+        return err.into_response(&req_id);
+    }
     let admitted_grants = if body.kind == PrismKind::Motion {
         match super::motion_admission::admit_new_motion_prism(
             tx.conn(),

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{BoxError, seed_tenant, test_urls};
+use super::{BoxError, enter_motion_enabled_test, motion_pilots_on, seed_tenant, test_urls};
 
 const CHILD_FLAG: &str = "MOTION_SWEEP_TEST_CHILD";
 
@@ -93,16 +93,17 @@ async fn enter_render_child(test_name: &str) -> Result<bool, BoxError> {
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
     }
     let exe = std::env::current_exe()?;
-    let output = tokio::process::Command::new(exe)
+    let mut command = tokio::process::Command::new(exe);
+    command
         .args([test_name, "--nocapture"])
         .env(CHILD_FLAG, test_name)
         .env("MOTION_RENDER_BIN", &wrapper)
         .env("MOTION_TEST_REAL_BIN", &real_bin)
         .env("MOTION_TEST_COUNT_FILE", &count_file)
         .env("MOTION_RENDER_SKIP_SELFTEST", "1")
-        .env("MOTION_RENDER_TIMEOUT_MS", "30000")
-        .output()
-        .await?;
+        .env("MOTION_RENDER_TIMEOUT_MS", "30000");
+    motion_pilots_on(&mut command);
+    let output = command.output().await?;
     let status = output.status;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -153,6 +154,9 @@ impl Drop for Fx {
 
 impl Fx {
     async fn new(suffix: &str) -> Result<Option<Self>, BoxError> {
+        if !enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url, maint_url)) = test_urls()? else {
             return Ok(None);
         };

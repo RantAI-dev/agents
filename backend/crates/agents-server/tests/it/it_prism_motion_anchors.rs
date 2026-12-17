@@ -111,6 +111,9 @@ fn comment_req(anchor: &Value) -> Value {
 
 impl Fx {
     async fn new() -> Result<Option<Self>, Box<dyn Error>> {
+        if !crate::common::enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),
@@ -251,15 +254,16 @@ async fn motion_anchor_targets_resolve_schema2_groups_and_selection() -> Result<
 {
     if std::env::var("MOTION_ANCHOR_SCHEMA2_CHILD").is_err() {
         let exe = std::env::current_exe()?;
-        let output = tokio::process::Command::new(exe)
+        let mut command = tokio::process::Command::new(exe);
+        command
             .args([
                 "motion_anchor_targets_resolve_schema2_groups_and_selection",
                 "--nocapture",
             ])
             .env("MOTION_ANCHOR_SCHEMA2_CHILD", "1")
-            .env("MOTION_MAX_SCHEMA", "2")
-            .output()
-            .await?;
+            .env("MOTION_MAX_SCHEMA", "2");
+        motion_pilots_on(&mut command);
+        let output = command.output().await?;
         assert!(
             output.status.success(),
             "anchor child failed:\nstdout:\n{}\nstderr:\n{}",

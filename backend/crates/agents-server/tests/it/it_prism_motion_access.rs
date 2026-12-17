@@ -84,6 +84,9 @@ fn comment_body(anchor: &Value, body: &str, version: i32) -> Value {
 
 impl Fx {
     async fn new() -> Result<Option<Self>, Box<dyn Error>> {
+        if !crate::common::enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),

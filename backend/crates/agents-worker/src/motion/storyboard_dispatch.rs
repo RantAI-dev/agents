@@ -13,6 +13,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::storyboard_generate::StoryboardClaim;
+use super::switches::MotionSwitches;
 
 #[derive(Debug)]
 pub(crate) struct AssetMeta {
@@ -29,6 +30,7 @@ pub(crate) enum SnapshotError {
         code: &'static str,
         diagnostic: &'static str,
     },
+    Paused,
     Internal,
 }
 
@@ -226,6 +228,10 @@ pub(crate) async fn load_storyboard_snapshot(
                 SnapshotError::Internal
             }
         })?;
+    if !MotionSwitches::from_env(tenant_uuid).authoring {
+        tx.rollback().await.map_err(|_| SnapshotError::Internal)?;
+        return Err(SnapshotError::Paused);
+    }
     let context = json!({
         "storyboard": {
             "title": title,
