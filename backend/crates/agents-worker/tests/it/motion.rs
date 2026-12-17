@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use agents_storage::ObjectStore;
-use agents_worker::motion::sweep_motion_tenant;
+use agents_worker::motion::{motion_tenants, sweep_motion_tenant};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -667,5 +667,152 @@ async fn motion_sweep_maps_missing_comment_placements() -> Result<(), BoxError> 
         fx.placement(prism_id, root_id, 2).await?,
         Some(("exact".to_owned(), 1))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_sweep_due_tenants_only_returns_tenants_with_due_work() -> Result<(), BoxError> {
+    let Some(due_artifact) = Fx::new("due-artifact").await? else {
+        return Ok(());
+    };
+    let Some(due_mapping) = Fx::new("due-mapping").await? else {
+        return Ok(());
+    };
+    let Some(live) = Fx::new("due-live").await? else {
+        return Ok(());
+    };
+    let Some(idle) = Fx::new("due-idle").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let old = Utc::now() - Duration::minutes(15);
+
+    // Stale rendering claim: due through the stale-lease branch.
+    let (stale_prism, stale_sha) = due_artifact.create_prism(&body).await?;
+    due_artifact
+        .seed_artifact(stale_prism, 1, &stale_sha, "rendering", 1, Some(old), old)
+        .await?;
+
+    // Open motion comment on v1 with no placement on v2: due through the mapping branch.
+    let (mapping_prism, sha1) = due_mapping.create_prism(&body).await?;
+    let sha2 = due_mapping.add_version(mapping_prism, 2, &body).await?;
+    let now = Utc::now();
+    due_mapping
+        .seed_artifact(mapping_prism, 1, &sha1, "ready", 1, None, now)
+        .await?;
+    due_mapping
+        .seed_artifact(mapping_prism, 2, &sha2, "ready", 1, None, now)
+        .await?;
+    due_mapping
+        .insert_comment(
+            mapping_prism,
+            1,
+            &json!({
+                "schema": 1,
+                "sceneId": "reveal",
+                "startFrame": 0,
+                "endFrameExclusive": 1,
+                "referenceFrame": 0,
+                "sceneOffsetFrames": 0,
+                "fps": 30,
+                "target": {"type": "frame"}
+            }),
+        )
+        .await?;
+
+    // A live rendering lease and a tenant with no work are not due.
+    let (live_prism, live_sha) = live.create_prism(&body).await?;
+    live.seed_artifact(live_prism, 1, &live_sha, "rendering", 1, Some(now), now)
+        .await?;
+
+    let tenants = motion_tenants(&due_artifact.maint).await?;
+    assert!(
+        tenants.contains(&due_artifact.tenant),
+        "stale artifact tenant missing: {tenants:?}"
+    );
+    assert!(
+        tenants.contains(&due_mapping.tenant),
+        "missing placement tenant missing: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&live.tenant),
+        "live lease tenant was returned: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&idle.tenant),
+        "idle tenant was returned: {tenants:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn maintenance_due_scan_cannot_read_other_tenant_content() -> Result<(), BoxError> {
+    let Some(owner) = Fx::new("rls-owner").await? else {
+        return Ok(());
+    };
+    let Some(other) = Fx::new("rls-other").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (prism_id, _sha) = owner.create_prism(&body).await?;
+    let root_id = owner
+        .insert_comment(
+            prism_id,
+            1,
+            &json!({
+                "schema": 1,
+                "sceneId": "reveal",
+                "startFrame": 0,
+                "endFrameExclusive": 1,
+                "referenceFrame": 0,
+                "sceneOffsetFrames": 0,
+                "fps": 30,
+                "target": {"type": "frame"}
+            }),
+        )
+        .await?;
+
+    let version_body: Option<String> = sqlx::query_scalar(
+        "SELECT body_content FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+    )
+    .bind(owner.tenant.as_uuid())
+    .bind(prism_id)
+    .fetch_optional(other.maint.raw_pool())
+    .await?;
+    assert_eq!(
+        version_body, None,
+        "maintenance read another tenant's scene body outside a tenant transaction"
+    );
+    let comment_body: Option<String> =
+        sqlx::query_scalar("SELECT body FROM prism_comments WHERE tenant_id = $1 AND id = $2")
+            .bind(owner.tenant.as_uuid())
+            .bind(root_id)
+            .fetch_optional(other.maint.raw_pool())
+            .await?;
+    assert_eq!(
+        comment_body, None,
+        "maintenance read another tenant's comment outside a tenant transaction"
+    );
+
+    // Positive control: the same reads work once the transaction is scoped to the owning tenant.
+    let mut tx = other.maint.begin_tenant(owner.tenant, None).await?;
+    let readable_version: Option<String> = sqlx::query_scalar(
+        "SELECT body_content FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+    )
+    .bind(owner.tenant.as_uuid())
+    .bind(prism_id)
+    .fetch_optional(tx.conn())
+    .await?;
+    let readable_comment: Option<String> =
+        sqlx::query_scalar("SELECT body FROM prism_comments WHERE tenant_id = $1 AND id = $2")
+            .bind(owner.tenant.as_uuid())
+            .bind(root_id)
+            .fetch_optional(tx.conn())
+            .await?;
+    tx.commit().await?;
+    assert_eq!(readable_version.as_deref(), Some(body.to_string().as_str()));
+    assert_eq!(readable_comment.as_deref(), Some("keep it upright"));
     Ok(())
 }

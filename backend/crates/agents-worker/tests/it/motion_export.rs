@@ -12,7 +12,8 @@ use agents_storage::ObjectStore;
 use agents_worker::files::delete_tenant_objects;
 use agents_worker::motion::{
     EXPORT_ATTEMPT_CAP, ExportOutcome, VerifiedReport, claim_motion_export,
-    complete_motion_export_success, process_next_motion_export, sweep_motion_export_cleanup_tenant,
+    complete_motion_export_success, export_cleanup_tenants, export_tenants,
+    process_next_motion_export, sweep_motion_export_cleanup_tenant,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
@@ -1049,5 +1050,170 @@ async fn motion_export_cleanup_removes_abandoned_and_deleted_prism_outputs() -> 
     }
     let live_row = fx.export(live).await?.ok_or("live row missing")?;
     assert!(live_row.output_expired_at.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_sweep_due_tenants_only_returns_tenants_with_due_work() -> Result<(), BoxError> {
+    let Some(due) = Fx::new("due-export", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let Some(exhausted) = Fx::new("due-export-exhausted", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let Some(live) = Fx::new("due-export-live", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let Some(future) = Fx::new("due-export-future", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let Some(idle) = Fx::new("due-export-idle", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let stale_at = Utc::now() - ChronoDuration::minutes(10);
+    let live_at = Utc::now() + ChronoDuration::minutes(10);
+
+    let (due_prism, manifest, build) = due.create_prism(90).await?;
+    due.seed_export(
+        due_prism,
+        &manifest,
+        &build,
+        "proof720",
+        90,
+        "running",
+        1,
+        Some(stale_at),
+    )
+    .await?;
+
+    // An exhausted stale running export still needs the sweep to settle it as failed.
+    let (exhausted_prism, exhausted_manifest, exhausted_build) = exhausted.create_prism(90).await?;
+    exhausted
+        .seed_export(
+            exhausted_prism,
+            &exhausted_manifest,
+            &exhausted_build,
+            "proof720",
+            90,
+            "running",
+            EXPORT_ATTEMPT_CAP,
+            Some(stale_at),
+        )
+        .await?;
+
+    // A live lease is not due.
+    let (live_prism, live_manifest, live_build) = live.create_prism(90).await?;
+    live.seed_export(
+        live_prism,
+        &live_manifest,
+        &live_build,
+        "proof720",
+        90,
+        "running",
+        1,
+        Some(live_at),
+    )
+    .await?;
+
+    // A queued export whose run_after is in the future is not due.
+    let (future_prism, future_manifest, future_build) = future.create_prism(90).await?;
+    let future_export = future
+        .seed_export(
+            future_prism,
+            &future_manifest,
+            &future_build,
+            "proof720",
+            90,
+            "queued",
+            0,
+            None,
+        )
+        .await?;
+    {
+        let mut tx = future.app.begin_tenant(future.tenant, None).await?;
+        sqlx::query(
+            "UPDATE prism_motion_exports SET run_after = now() + INTERVAL '10 minutes' \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(future.tenant.as_uuid())
+        .bind(future_export)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
+    let tenants = export_tenants(&due.maint).await?;
+    assert!(
+        tenants.contains(&due.tenant),
+        "due tenant missing: {tenants:?}"
+    );
+    assert!(
+        tenants.contains(&exhausted.tenant),
+        "exhausted stale tenant missing: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&live.tenant),
+        "live lease tenant was returned: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&future.tenant),
+        "future run_after tenant was returned: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&idle.tenant),
+        "idle tenant was returned: {tenants:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_cleanup_due_tenants_only_returns_tenants_with_due_work() -> Result<(), BoxError> {
+    let Some(due) = Fx::new("due-cleanup", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let Some(live) = Fx::new("due-cleanup-live", PathBuf::new()).await? else {
+        return Ok(());
+    };
+    let Some(idle) = Fx::new("due-cleanup-idle", PathBuf::new()).await? else {
+        return Ok(());
+    };
+
+    let (due_prism, due_manifest, due_build) = due.create_prism(90).await?;
+    due.seed_finished_export(
+        due_prism,
+        &due_manifest,
+        &due_build,
+        "proof720",
+        "succeeded",
+        Some(b"expired-mp4-bytes"),
+        Some(-60),
+    )
+    .await?;
+
+    let (live_prism, live_manifest, live_build) = live.create_prism(90).await?;
+    live.seed_finished_export(
+        live_prism,
+        &live_manifest,
+        &live_build,
+        "proof720",
+        "succeeded",
+        Some(b"live-mp4-bytes"),
+        Some(3_600),
+    )
+    .await?;
+
+    let tenants = export_cleanup_tenants(&due.maint).await?;
+    assert!(
+        tenants.contains(&due.tenant),
+        "due tenant missing: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&live.tenant),
+        "unexpired output tenant was returned: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&idle.tenant),
+        "idle tenant was returned: {tenants:?}"
+    );
     Ok(())
 }
