@@ -638,7 +638,8 @@ async fn motion_pilot_samples_scorecard_and_grants() -> TestResult {
             "created_at",
             "updated_at",
             "over_budget_count",
-            "slow_frame_count"
+            "slow_frame_count",
+            "bucket_namespace"
         ]
     );
     let app_select = sqlx::query("SELECT 1 FROM motion_pilot_histograms LIMIT 1")
