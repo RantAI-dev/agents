@@ -2,6 +2,7 @@
 //! Never depended on by `agents-server`.
 
 pub mod motion_render;
+mod motion_render_child;
 pub mod nightly;
 pub mod stats;
 pub mod stubs;

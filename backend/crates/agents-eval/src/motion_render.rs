@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use crate::motion_render_child::{ChildRunner, run_command};
+
 use agents_motion::{
     ENGINE_FINGERPRINT, Film, Fonts, RenderTarget, Stills, ValidateOptions, validate_scene,
 };
@@ -25,62 +27,6 @@ fn repo_root() -> PathBuf {
         .join("../../..")
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
-}
-
-fn find_child_binary() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("AGENTS_MOTION_RENDER_BIN").map(PathBuf::from) {
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(format!(
-            "AGENTS_MOTION_RENDER_BIN not found: {}",
-            path.display()
-        ));
-    }
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().take(6) {
-            candidates.push(ancestor.join("agents-motion-render"));
-            candidates.push(ancestor.join("deps").join("agents-motion-render"));
-        }
-    }
-    if let Some(target) = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from) {
-        candidates.push(target.join("debug").join("agents-motion-render"));
-        candidates.push(target.join("release").join("agents-motion-render"));
-    }
-    let fallback = repo_root().join("backend/target/debug/agents-motion-render");
-    candidates.push(fallback.clone());
-    if let Some(found) = candidates.iter().find(|candidate| candidate.is_file()) {
-        return Ok(found.clone());
-    }
-    let status = Command::new("cargo")
-        .current_dir(repo_root().join("backend"))
-        .args([
-            "build",
-            "-p",
-            "agents-motion",
-            "--bin",
-            "agents-motion-render",
-        ])
-        .status()
-        .map_err(|err| format!("failed to build render child: {err}"))?;
-    if !status.success() {
-        return Err("cargo build agents-motion-render failed".into());
-    }
-    if fallback.is_file() {
-        Ok(fallback)
-    } else {
-        Err("agents-motion-render binary not found".into())
-    }
-}
-
-fn run_command(command: &mut Command) -> Result<(bool, i32, Vec<u8>, Vec<u8>), String> {
-    let output = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("spawn failed: {err}"))?;
-    let code = output.status.code().unwrap_or(-1);
-    Ok((output.status.success(), code, output.stdout, output.stderr))
 }
 
 fn ffprobe_json(ffprobe: &str, file: &Path, select: &str, entries: &str) -> Result<Value, String> {
@@ -419,59 +365,6 @@ fn verify_audio_alignment(
     Ok((best_lag, samples))
 }
 
-fn run_render_child(
-    binary: &Path,
-    in_dir: &Path,
-    out_dir: &Path,
-    ffmpeg: &str,
-    ffprobe: &str,
-) -> Result<(i32, u64), String> {
-    let start = Instant::now();
-    let (ok, first_code, _stdout, first_stderr) = run_command(
-        Command::new(binary)
-            .env("MOTION_RENDER_IN", in_dir)
-            .env("MOTION_RENDER_OUT", out_dir)
-            .env("MOTION_RENDER_FFMPEG", ffmpeg)
-            .env("MOTION_RENDER_FFPROBE", ffprobe)
-            .env_remove("MOTION_RENDER_SKIP_SELFTEST"),
-    )?;
-    let video = out_dir.join("film.mp4");
-    if ok && video.is_file() {
-        return Ok((
-            0,
-            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-        ));
-    }
-    if first_code != 3 {
-        return Err(format!(
-            "render child failed with code {first_code}: {}",
-            String::from_utf8_lossy(&first_stderr).trim()
-        ));
-    }
-    let fallback_start = Instant::now();
-    let (ok, code, _stdout, stderr) = run_command(
-        Command::new(binary)
-            .env("MOTION_RENDER_IN", in_dir)
-            .env("MOTION_RENDER_OUT", out_dir)
-            .env("MOTION_RENDER_FFMPEG", ffmpeg)
-            .env("MOTION_RENDER_FFPROBE", ffprobe)
-            .env("MOTION_RENDER_SKIP_SELFTEST", "1"),
-    )?;
-    if !ok {
-        return Err(format!(
-            "render child failed ({code}): {}",
-            String::from_utf8_lossy(&stderr).trim()
-        ));
-    }
-    if !video.is_file() {
-        return Err("film.mp4 was not produced".into());
-    }
-    Ok((
-        3,
-        u64::try_from(fallback_start.elapsed().as_millis()).unwrap_or(u64::MAX),
-    ))
-}
-
 fn verify_video_streams(
     ffprobe: &str,
     video: &Path,
@@ -549,9 +442,7 @@ fn child_report(out_dir: &Path) -> Result<Value, String> {
     reason = "one parameter per negative fixture input and expected safe code"
 )]
 fn run_negative(
-    binary: &Path,
-    ffmpeg: &str,
-    ffprobe: &str,
+    runner: &ChildRunner,
     work: &Path,
     name: &str,
     job_json: &str,
@@ -572,14 +463,10 @@ fn run_negative(
         std::fs::write(in_dir.join("stills").join(format!("{asset_id}.png")), bytes)
             .map_err(|err| format!("write negative still: {err}"))?;
     }
-    let (ok, code, _stdout, stderr) = run_command(
-        Command::new(binary)
-            .env("MOTION_RENDER_IN", &in_dir)
-            .env("MOTION_RENDER_OUT", &out_dir)
-            .env("MOTION_RENDER_FFMPEG", ffmpeg)
-            .env("MOTION_RENDER_FFPROBE", ffprobe)
-            .env("MOTION_RENDER_SKIP_SELFTEST", "1"),
-    )?;
+    // The image passes its self-test; a host binary on a networked machine needs the skip.
+    let skip_selftest = matches!(runner, ChildRunner::Host { .. });
+    let (ok, code, _stdout, stderr) =
+        run_command(&mut runner.command(&in_dir, &out_dir, skip_selftest)?)?;
     let actual = String::from_utf8_lossy(&stderr)
         .lines()
         .next()
@@ -600,9 +487,7 @@ fn run_negative(
 }
 
 fn run_negative_checks(
-    binary: &Path,
-    ffmpeg: &str,
-    ffprobe: &str,
+    runner: &ChildRunner,
     work: &Path,
     scene_value: &Value,
 ) -> Result<Vec<Value>, String> {
@@ -638,9 +523,7 @@ fn run_negative_checks(
     let bad_job = r#"{"profile":"bogus","frames":[0,1],"audio":false,"outputs":["film.mp4"]}"#;
     let checks = vec![
         run_negative(
-            binary,
-            ffmpeg,
-            ffprobe,
+            runner,
             work,
             "bad-job-profile",
             bad_job,
@@ -649,9 +532,7 @@ fn run_negative_checks(
             "invalid_request",
         )?,
         run_negative(
-            binary,
-            ffmpeg,
-            ffprobe,
+            runner,
             work,
             "oversized-scene",
             &job_ok.to_string(),
@@ -660,9 +541,7 @@ fn run_negative_checks(
             "motion_invalid",
         )?,
         run_negative(
-            binary,
-            ffmpeg,
-            ffprobe,
+            runner,
             work,
             "corrupt-still",
             &job_ok.to_string(),
@@ -671,9 +550,7 @@ fn run_negative_checks(
             "asset_unavailable",
         )?,
         run_negative(
-            binary,
-            ffmpeg,
-            ffprobe,
+            runner,
             work,
             "missing-still",
             &job_ok.to_string(),
@@ -688,7 +565,7 @@ fn run_negative_checks(
 fn run_suite_inner() -> Result<(Value, PathBuf), String> {
     let ffmpeg = std::env::var("MOTION_RENDER_FFMPEG").unwrap_or_else(|_| "ffmpeg".to_owned());
     let ffprobe = std::env::var("MOTION_RENDER_FFPROBE").unwrap_or_else(|_| "ffprobe".to_owned());
-    let binary = find_child_binary()?;
+    let runner = ChildRunner::from_env(&ffmpeg, &ffprobe)?;
     let root = repo_root();
     let fixture_raw = std::fs::read_to_string(root.join("tests/fixtures/motion-sola.json"))
         .map_err(|err| format!("fixture missing: {err}"))?;
@@ -715,8 +592,7 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
         "outputs": ["film.mp4", "report.json"],
     });
     write_render_inputs(&in_dir, &out_dir, &scene_json, &job)?;
-    let (isolation_exit, child_wall_ms) =
-        run_render_child(&binary, &in_dir, &out_dir, &ffmpeg, &ffprobe)?;
+    let (isolation_exit, child_wall_ms) = runner.render(&in_dir, &out_dir)?;
     let video = out_dir.join("film.mp4");
     verify_video_streams(&ffprobe, &video, 1920, 1080, false)?;
     let verify_start = Instant::now();
@@ -750,8 +626,7 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
     let audio_wav = sine_wav(360 * 1_600, 48_000);
     std::fs::write(audio_in.join("audio.wav"), &audio_wav)
         .map_err(|err| format!("write audio.wav: {err}"))?;
-    let (audio_isolation_exit, audio_child_wall_ms) =
-        run_render_child(&binary, &audio_in, &audio_out, &ffmpeg, &ffprobe)?;
+    let (audio_isolation_exit, audio_child_wall_ms) = runner.render(&audio_in, &audio_out)?;
     let audio_video = audio_out.join("film.mp4");
     verify_video_streams(&ffprobe, &audio_video, 1280, 720, true)?;
     let (_, audio_last_psnr, audio_decoded_bytes) =
@@ -779,7 +654,9 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
     }
 
     // M11 negatives: malformed job, oversized scene, corrupt and missing stills.
-    let negatives = run_negative_checks(&binary, &ffmpeg, &ffprobe, &work, &scene_value)?;
+    let negatives = run_negative_checks(&runner, &work, &scene_value)?;
+    // E07: weakened boundaries must fail closed; the hardened control is the Sola render above.
+    let isolation = runner.isolation_checks(&work, &scene_json)?;
 
     let verify_ms = u64::try_from(verify_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let total_ms = u64::try_from(suite_start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -810,6 +687,8 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
                 "audioDecodedBytes": audio_decoded_bytes,
                 "audioVideoBytes": audio_video_bytes,
                 "negativeChecks": negatives,
+                "isolationChecks": isolation,
+                "child": runner.describe(),
                 "suitePeakRssKiB": peak_rss_kib(),
             }),
         );
@@ -817,6 +696,8 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
     let report_path = out_dir.join("report.json");
     let rendered = serde_json::to_string_pretty(&report)
         .map_err(|_| "report serialization failed".to_owned())?;
+    // In image mode the child (uid 65534) owns its report.json; replace it rather than truncate.
+    let _ = std::fs::remove_file(&report_path);
     std::fs::write(&report_path, format!("{rendered}\n"))
         .map_err(|err| format!("write report.json: {err}"))?;
     let details = json!({
@@ -825,7 +706,6 @@ fn run_suite_inner() -> Result<(Value, PathBuf), String> {
         "workDir": work.to_string_lossy(),
         "videoPath": video.to_string_lossy(),
         "audioVideoPath": audio_video.to_string_lossy(),
-        "binary": binary.to_string_lossy(),
     });
     Ok((details, report_path))
 }

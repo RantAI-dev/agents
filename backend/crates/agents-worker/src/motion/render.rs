@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use agents_sandbox::motion_boundary::{
+    MotionRenderBoundary, is_digest_pinned, motion_limits_from_env,
+};
 use serde_json::json;
 use tokio::process::Command;
 use uuid::Uuid;
@@ -61,12 +64,6 @@ pub(crate) fn timeout_duration() -> Duration {
         .filter(|value| *value > 0)
         .unwrap_or(600_000);
     Duration::from_millis(millis)
-}
-
-fn has_digest(image: &str) -> bool {
-    image.split_once("@sha256:").is_some_and(|(_, digest)| {
-        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
-    })
 }
 
 fn direct_child_binary() -> Option<PathBuf> {
@@ -156,55 +153,37 @@ pub(crate) fn render_command(in_dir: &Path, out_dir: &Path) -> Result<Command, R
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
     if let Some(image) = image {
-        if !has_digest(&image) {
+        if !is_digest_pinned(&image) {
             return Err(RenderFailure::new("sandbox_unavailable"));
         }
-        let cpus = env_string("MOTION_RENDER_CPUS", "4");
-        let memory_mib = env_string("MOTION_RENDER_MEMORY_MIB", "6144");
-        let mut command = Command::new(docker_bin());
-        command
-            .args([
-                "run",
-                "--rm",
-                "--network=none",
-                "--read-only",
-                "--cap-drop=ALL",
-                "--security-opt=no-new-privileges",
-                "--pids-limit=256",
-                "--user=65534:65534",
-                "--tmpfs=/work:rw,nosuid,size=2g",
-            ])
-            .arg(format!("--memory={memory_mib}m"))
-            .arg(format!("--cpus={cpus}"))
-            .arg("-v")
-            .arg(format!("{}:/in:ro", in_dir.display()))
-            .arg("-v")
-            .arg(format!("{}:/out:rw", out_dir.display()))
-            .arg("-e")
-            .arg("MOTION_RENDER_IN=/in")
-            .arg("-e")
-            .arg("MOTION_RENDER_OUT=/out")
-            .arg("-e")
-            .arg(format!(
-                "MOTION_RENDER_FFMPEG={}",
-                env_string("MOTION_RENDER_FFMPEG", "ffmpeg")
-            ))
-            .arg("-e")
-            .arg(format!(
-                "MOTION_RENDER_FFPROBE={}",
-                env_string("MOTION_RENDER_FFPROBE", "ffprobe")
-            ))
-            .arg("-e")
-            .arg(format!("MOTION_RENDER_CPUS={cpus}"))
-            .arg("-e")
-            .arg(format!(
-                "MOTION_ENCODER={}",
-                env_string("MOTION_ENCODER", "libx264")
-            ));
+        let (cpus, memory_mib) = motion_limits_from_env();
+        let mut env = vec![
+            (
+                "MOTION_RENDER_FFMPEG",
+                env_string("MOTION_RENDER_FFMPEG", "ffmpeg"),
+            ),
+            (
+                "MOTION_RENDER_FFPROBE",
+                env_string("MOTION_RENDER_FFPROBE", "ffprobe"),
+            ),
+            ("MOTION_RENDER_CPUS", cpus.clone()),
+            ("MOTION_ENCODER", env_string("MOTION_ENCODER", "libx264")),
+        ];
         if std::env::var("MOTION_RENDER_SKIP_SELFTEST").ok().as_deref() == Some("1") {
-            command.arg("-e").arg("MOTION_RENDER_SKIP_SELFTEST=1");
+            env.push(("MOTION_RENDER_SKIP_SELFTEST", "1".to_owned()));
         }
-        command.arg(image);
+        let mut command = Command::new(docker_bin());
+        command.args(
+            MotionRenderBoundary {
+                image: &image,
+                in_dir,
+                out_dir,
+                cpus: &cpus,
+                memory_mib: &memory_mib,
+                env: &env,
+            }
+            .docker_args(),
+        );
         return Ok(command);
     }
     // Production must use the hardened digest-pinned image. A direct child is only the explicit
