@@ -555,7 +555,9 @@ async fn load_export_inputs(
                 false,
             )));
         }
-        match render_audio_normalize(&scene_bytes, &raw).await {
+        match render_audio_normalize(&scene_bytes, &raw, &claim.id.to_string(), claim.attempts)
+            .await
+        {
             Ok(wav) => audio_wav = Some(wav),
             Err(failure) => return Ok(Err(failure_from_render(&failure))),
         }
@@ -585,7 +587,7 @@ async fn run_export_child(
     in_dir: &Path,
     out_dir: &Path,
 ) -> Result<ChildRun, WorkerError> {
-    let mut command = match render_command(in_dir, out_dir) {
+    let mut render = match render_command(in_dir, out_dir, &claim.id.to_string(), claim.attempts) {
         Ok(command) => command,
         Err(failure) => {
             return Ok(ChildRun::Exited {
@@ -595,12 +597,13 @@ async fn run_export_child(
             });
         }
     };
-    command
+    render
+        .command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = match command.spawn() {
+    let mut child = match render.command.spawn() {
         Ok(child) => child,
         Err(_) => {
             return Ok(ChildRun::Exited {
@@ -671,6 +674,7 @@ async fn run_export_child(
                     Ok(false) | Err(_) => {
                         let _ = child.start_kill();
                         let _ = child.wait().await;
+                        render.remove_container().await;
                         break ChildRun::CancelledOrLost;
                     }
                 }
@@ -678,6 +682,7 @@ async fn run_export_child(
             () = &mut sleep => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
+                render.remove_container().await;
                 break ChildRun::TimedOut;
             }
         }

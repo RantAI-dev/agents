@@ -11,11 +11,43 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use agents_sandbox::motion_boundary::{
-    MotionRenderBoundary, is_digest_pinned, motion_limits_from_env,
+    MotionRenderBoundary, container_name, docker_remove_args, is_digest_pinned,
+    motion_limits_from_env,
 };
 use serde_json::json;
 use tokio::process::Command;
 use uuid::Uuid;
+
+/// Bound on `docker rm -f` after a timeout or cancellation so a stuck daemon cannot hold a worker.
+pub(crate) const CONTAINER_REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) struct RenderCommand {
+    pub(crate) command: Command,
+    docker_bin: Option<String>,
+    container_name: Option<String>,
+}
+
+impl RenderCommand {
+    pub(crate) async fn remove_container(&self) {
+        let (Some(docker), Some(name)) =
+            (self.docker_bin.as_deref(), self.container_name.as_deref())
+        else {
+            return;
+        };
+        remove_container_with_timeout(docker, name, CONTAINER_REMOVE_TIMEOUT).await;
+    }
+}
+
+async fn remove_container_with_timeout(docker_bin: &str, name: &str, timeout: Duration) {
+    let mut command = Command::new(docker_bin);
+    command
+        .args(docker_remove_args(name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = tokio::time::timeout(timeout, command.status()).await;
+}
 
 pub(crate) struct PreparedArtifacts {
     pub poster: Vec<u8>,
@@ -120,16 +152,20 @@ fn prepare_input(
     Ok((in_dir, out_dir))
 }
 
-async fn run_child(mut command: Command, timeout: Duration) -> Result<(), RenderFailure> {
-    command
+async fn run_child(mut render: RenderCommand, timeout: Duration) -> Result<(), RenderFailure> {
+    render
+        .command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let output = match tokio::time::timeout(timeout, command.output()).await {
+    let output = match tokio::time::timeout(timeout, render.command.output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(_)) => return Err(RenderFailure::new("sandbox_unavailable")),
-        Err(_) => return Err(RenderFailure::new("timeout")),
+        Err(_) => {
+            render.remove_container().await;
+            return Err(RenderFailure::new("timeout"));
+        }
     };
     if output.status.success() {
         return Ok(());
@@ -147,7 +183,12 @@ fn docker_bin() -> String {
 
 /// Builds the isolated render child command, either inside the digest-pinned hardened image or
 /// through the explicit development/test binary override. Production refuses anything else.
-pub(crate) fn render_command(in_dir: &Path, out_dir: &Path) -> Result<Command, RenderFailure> {
+pub(crate) fn render_command(
+    in_dir: &Path,
+    out_dir: &Path,
+    job_id: &str,
+    attempt: i32,
+) -> Result<RenderCommand, RenderFailure> {
     let image = std::env::var("MOTION_RENDER_IMAGE")
         .ok()
         .map(|value| value.trim().to_owned())
@@ -172,9 +213,12 @@ pub(crate) fn render_command(in_dir: &Path, out_dir: &Path) -> Result<Command, R
         if std::env::var("MOTION_RENDER_SKIP_SELFTEST").ok().as_deref() == Some("1") {
             env.push(("MOTION_RENDER_SKIP_SELFTEST", "1".to_owned()));
         }
-        let mut command = Command::new(docker_bin());
+        let name = container_name(job_id, attempt);
+        let docker = docker_bin();
+        let mut command = Command::new(&docker);
         command.args(
             MotionRenderBoundary {
+                name: &name,
                 image: &image,
                 in_dir,
                 out_dir,
@@ -184,7 +228,11 @@ pub(crate) fn render_command(in_dir: &Path, out_dir: &Path) -> Result<Command, R
             }
             .docker_args(),
         );
-        return Ok(command);
+        return Ok(RenderCommand {
+            command,
+            docker_bin: Some(docker),
+            container_name: Some(name),
+        });
     }
     // Production must use the hardened digest-pinned image. A direct child is only the explicit
     // development/test path (`MOTION_RENDER_BIN` or `MOTION_RENDER_SKIP_SELFTEST=1`).
@@ -213,7 +261,11 @@ pub(crate) fn render_command(in_dir: &Path, out_dir: &Path) -> Result<Command, R
     if skip_selftest {
         command.env("MOTION_RENDER_SKIP_SELFTEST", "1");
     }
-    Ok(command)
+    Ok(RenderCommand {
+        command,
+        docker_bin: None,
+        container_name: None,
+    })
 }
 
 pub(crate) fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, RenderFailure> {
@@ -229,6 +281,8 @@ pub(crate) fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, Ren
 pub(crate) async fn render_prepare(
     scene_bytes: &[u8],
     assets: &[(String, Vec<u8>)],
+    job_id: &str,
+    attempt: i32,
 ) -> Result<PreparedArtifacts, RenderFailure> {
     const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
     let root = std::env::temp_dir().join(format!("rantai-motion-{}", Uuid::now_v7().simple()));
@@ -236,7 +290,7 @@ pub(crate) async fn render_prepare(
     let result = async {
         let (in_dir, out_dir) = prepare_input(&root, scene_bytes, assets)?;
         let timeout = timeout_duration();
-        let command = render_command(&in_dir, &out_dir)?;
+        let command = render_command(&in_dir, &out_dir, job_id, attempt)?;
         run_child(command, timeout).await?;
         let poster = read_bounded(&out_dir.join("poster.png"), MAX_OUTPUT_BYTES)?;
         let mut stills = Vec::with_capacity(assets.len());
@@ -262,6 +316,8 @@ pub(crate) async fn render_prepare(
 pub(crate) async fn render_audio_normalize(
     scene_bytes: &[u8],
     audio_bytes: &[u8],
+    job_id: &str,
+    attempt: i32,
 ) -> Result<Vec<u8>, RenderFailure> {
     const MAX_AUDIO_BYTES: usize = 256 * 1024 * 1024;
     let root =
@@ -287,11 +343,86 @@ pub(crate) async fn render_audio_normalize(
         set_permissions(&root, 0o755);
         set_permissions(&in_dir, 0o755);
         set_permissions(&out_dir, 0o777);
-        let command = render_command(&in_dir, &out_dir)?;
+        let command = render_command(&in_dir, &out_dir, job_id, attempt)?;
         run_child(command, timeout_duration()).await?;
         read_bounded(&out_dir.join("audio.wav"), MAX_AUDIO_BYTES)
     }
     .await;
     let _ = std::fs::remove_dir_all(&root);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn timeout_kill_path_runs_docker_rm_force_for_container_name() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "rantai-motion-kill-test-{}",
+            Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&root)?;
+        let fake = root.join("fake-docker");
+        let log_path = root.join("calls.log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  run) exec sleep 10 ;;\n  rm) exit 0 ;;\nesac\n",
+            log_path.display()
+        );
+        std::fs::write(&fake, script)?;
+        set_permissions(&fake, 0o755);
+        let name = container_name("Job_42/Test", 2);
+        let mut command = Command::new(&fake);
+        command.args(["run", "--name", &name]);
+        let render = RenderCommand {
+            command,
+            docker_bin: Some(fake.to_string_lossy().into_owned()),
+            container_name: Some(name.clone()),
+        };
+        let failure = run_child(render, Duration::from_millis(100))
+            .await
+            .err()
+            .map(|failure| failure.code);
+        assert_eq!(failure, Some("timeout"));
+        let log = std::fs::read_to_string(&log_path)?;
+        let mut lines = log.lines();
+        assert_eq!(
+            lines.next().map(str::to_owned),
+            Some(format!("run --name {name}")),
+            "run invocation"
+        );
+        assert_eq!(
+            lines.next().map(str::to_owned),
+            Some(format!("rm -f {name}")),
+            "timeout must force-remove the named container"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remove_container_is_bounded() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "rantai-motion-remove-test-{}",
+            Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&root)?;
+        let fake = root.join("slow-docker");
+        std::fs::write(&fake, "#!/bin/sh\nexec sleep 10\n")?;
+        set_permissions(&fake, 0o755);
+        let started = Instant::now();
+        remove_container_with_timeout(
+            &fake.to_string_lossy(),
+            "motion-render-job-1",
+            Duration::from_millis(100),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "container removal must be bounded"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
 }
