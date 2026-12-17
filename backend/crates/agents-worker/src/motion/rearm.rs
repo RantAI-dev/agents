@@ -9,11 +9,31 @@
 use agents_db::DbPool;
 use agents_kernel::TenantId;
 use agents_storage::ObjectStore;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::artifacts::{ARTIFACT_ATTEMPT_CAP, ArtifactFiles, load_asset_sources};
 use super::render::renderer_availability;
 use crate::WorkerError;
+
+/// The checked row must still be the same exhausted, unavailable candidate observed by SELECT.
+/// Parameter positions are shared by both conditional updates so a changed row is never clobbered.
+const RETAINED_CANDIDATE_GUARD: &str = "state = 'unavailable' AND attempts = $4 \
+    AND error_code IS NOT DISTINCT FROM $5 \
+    AND recovery_key = $6 AND recovery_generation = $7 \
+    AND engine_fingerprint = $8 AND updated_at = $9";
+
+#[derive(Debug, sqlx::FromRow)]
+struct RearmCandidate {
+    prism_id: Uuid,
+    version: i32,
+    attempts: i32,
+    error_code: Option<String>,
+    recovery_key: String,
+    recovery_generation: i32,
+    engine_fingerprint: String,
+    updated_at: DateTime<Utc>,
+}
 
 #[derive(Debug)]
 pub(crate) struct Availability {
@@ -128,12 +148,14 @@ pub(crate) async fn artifact_availability(
     })
 }
 
-/// Re-arms exhausted transient-unavailable rows whose availability key changed. Each successful
-/// update is atomic and conditioned on the row still being exhausted and its key still differing,
-/// so concurrent sweeps recover it once. Returns the rows that were re-armed for rendering.
+/// Re-arms exhausted transient-unavailable rows whose availability key changed. Every checked
+/// candidate advances to the back of the `updated_at` order, including unchanged, errored and
+/// unrenderable rows, so a bounded sweep cannot starve later restorations. Each successful re-arm
+/// is atomic and conditioned on the observed row generation and values, so concurrent sweeps
+/// recover it once and changed rows are never overwritten. Returns the rows re-armed for rendering.
 ///
 /// # Errors
-/// Returns a database error when candidate selection or the conditional update fails.
+/// Returns a database error when candidate selection or a conditional update fails.
 pub async fn rearm_unavailable_artifacts(
     pool: &DbPool,
     store: &ObjectStore,
@@ -143,10 +165,11 @@ pub async fn rearm_unavailable_artifacts(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let rows: Vec<(Uuid, i32, String, String)> = {
+    let rows: Vec<RearmCandidate> = {
         let mut tx = pool.begin_tenant(tenant, None).await?;
         let rows = sqlx::query_as(
-            "SELECT a.prism_id, a.version, a.engine_fingerprint, a.recovery_key \
+            "SELECT a.prism_id, a.version, a.attempts, a.error_code, a.recovery_key, \
+                    a.recovery_generation, a.engine_fingerprint, a.updated_at \
              FROM prism_motion_artifacts a \
              JOIN prism_versions v ON v.tenant_id = a.tenant_id \
                AND v.prism_id = a.prism_id AND v.version = a.version \
@@ -166,46 +189,93 @@ pub async fn rearm_unavailable_artifacts(
         rows
     };
     let mut rearmed = Vec::new();
-    for (prism_id, version, engine, stored_key) in rows {
-        let Ok(availability) =
-            artifact_availability(pool, store, tenant, prism_id, version, &engine).await
-        else {
+    for candidate in rows {
+        let availability = artifact_availability(
+            pool,
+            store,
+            tenant,
+            candidate.prism_id,
+            candidate.version,
+            &candidate.engine_fingerprint,
+        )
+        .await;
+        let Ok(availability) = availability else {
+            rotate_checked(pool, tenant, &candidate).await?;
             continue;
         };
-        if !availability.renderable || stored_key == availability.key {
+        if !availability.renderable {
+            rotate_checked(pool, tenant, &candidate).await?;
             continue;
         }
         // Legacy rows have no recorded baseline; only verified availability may re-arm them.
-        if stored_key.is_empty() && !availability.peer_ready {
+        if candidate.recovery_key.is_empty() && !availability.peer_ready {
+            rotate_checked(pool, tenant, &candidate).await?;
             continue;
         }
         let updated = {
             let mut tx = pool.begin_tenant(tenant, None).await?;
-            let result = sqlx::query(
+            let sql = format!(
                 "UPDATE prism_motion_artifacts \
                  SET state = 'pending', attempts = 0, error_code = NULL, claimed_at = NULL, \
-                     updated_at = now(), recovery_key = $4, \
+                     updated_at = now(), recovery_key = $10, \
                      recovery_generation = recovery_generation + 1 \
                  WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
-                   AND state = 'unavailable' AND attempts >= $5 \
-                   AND error_code IN ('sandbox_unavailable', 'asset_unavailable', 'timeout') \
-                   AND COALESCE(error_code, '') <> 'identity_unavailable' \
-                   AND recovery_key IS DISTINCT FROM $4",
-            )
-            .bind(tenant.as_uuid())
-            .bind(prism_id)
-            .bind(version)
-            .bind(&availability.key)
-            .bind(ARTIFACT_ATTEMPT_CAP)
-            .execute(tx.conn())
-            .await?
-            .rows_affected();
+                   AND {RETAINED_CANDIDATE_GUARD} \
+                   AND recovery_key IS DISTINCT FROM $10"
+            );
+            let result = sqlx::query(&sql)
+                .bind(tenant.as_uuid())
+                .bind(candidate.prism_id)
+                .bind(candidate.version)
+                .bind(candidate.attempts)
+                .bind(candidate.error_code.as_deref())
+                .bind(&candidate.recovery_key)
+                .bind(candidate.recovery_generation)
+                .bind(&candidate.engine_fingerprint)
+                .bind(candidate.updated_at)
+                .bind(&availability.key)
+                .execute(tx.conn())
+                .await?
+                .rows_affected();
             tx.commit().await?;
             result
         };
         if updated == 1 {
-            rearmed.push((prism_id, version));
+            rearmed.push((candidate.prism_id, candidate.version));
+        } else {
+            // Key unchanged or the row changed concurrently: still advance an unchanged row.
+            rotate_checked(pool, tenant, &candidate).await?;
         }
     }
     Ok(rearmed)
+}
+
+/// Moves one checked candidate behind all older rows under an optimistic guard on the observed
+/// values, so concurrent writers and rotations are never overwritten.
+async fn rotate_checked(
+    pool: &DbPool,
+    tenant: TenantId,
+    candidate: &RearmCandidate,
+) -> Result<(), WorkerError> {
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let sql = format!(
+        "UPDATE prism_motion_artifacts \
+         SET updated_at = GREATEST(now(), updated_at + interval '1 microsecond') \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND {RETAINED_CANDIDATE_GUARD}"
+    );
+    sqlx::query(&sql)
+        .bind(tenant.as_uuid())
+        .bind(candidate.prism_id)
+        .bind(candidate.version)
+        .bind(candidate.attempts)
+        .bind(candidate.error_code.as_deref())
+        .bind(&candidate.recovery_key)
+        .bind(candidate.recovery_generation)
+        .bind(&candidate.engine_fingerprint)
+        .bind(candidate.updated_at)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
