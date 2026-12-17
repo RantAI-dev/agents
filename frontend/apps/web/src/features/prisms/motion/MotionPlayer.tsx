@@ -85,6 +85,33 @@ const FAILURE_COPY: Record<FailureCode, string> = {
 };
 
 /**
+ * The player stopped: why, and a retry. Nothing else draws in its place, and no comment can be
+ * pinned until the engine presents a frame again, so the copy promises neither.
+ */
+export function PlayerFailure({
+  reason,
+  reviewing,
+  onRetry,
+}: {
+  reason: FailureCode;
+  reviewing: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="mp-fail" role="alert">
+      <span className="mp-fail__title">This film can't play right now</span>
+      <span className="mp-fail__body">
+        {FAILURE_COPY[reason]}
+        {reviewing ? " New comments need the player; threads stay readable." : ""}
+      </span>
+      <Button size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+/**
  * A frame-clocked film player. It starts paused on frame 0, draws only with the motion engine, and
  * every control works by keyboard or a single tap.
  */
@@ -169,7 +196,8 @@ export function MotionPlayer({
     return action !== null;
   };
 
-  // Object pins only on a frame the engine drew: a live fast-path picture is repainted first.
+  // Object pins only on the settled frame: the newest request's own exact paint, never a picture
+  // that a pending paint is about to replace.
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     const geometry = r?.geometry;
     if (!r || !geometry?.objects || e.button !== 0) return;
@@ -184,12 +212,14 @@ export function MotionPlayer({
       if (!r.editor.open) r.capture(c);
       else if (c.kind === "captured" && c.hits[0]) r.editor.select(c.hits[0].layerId);
     };
-    if (!shown || shown.exact) {
+    if (shown || !ready) {
       route(capturePin(geometry, shown && at(shown.frame), box, clientX, clientY));
       return;
     }
-    void stage.whenExact(shown.frame).then((exact) => {
-      route(capturePin(geometry, exact && at(exact.frame), box, clientX, clientY));
+    // A paint is pending (the pause's own repaint or a seek): the click waits for exactly that
+    // picture and is dropped, visibly, if anything newer overtakes it.
+    void stage.whenSettled().then((settled) => {
+      route(capturePin(geometry, settled && at(settled.frame), box, clientX, clientY));
     });
   };
 
@@ -266,16 +296,11 @@ export function MotionPlayer({
             Loading film…
           </output>
         ) : status === "failed" ? (
-          <div className="mp-fail" role="alert">
-            <span className="mp-fail__title">This film can't play right now</span>
-            <span className="mp-fail__body">
-              {FAILURE_COPY[stage.state.reason ?? "paint_failed"]}
-              {r ? " Comments on a whole frame still work." : ""}
-            </span>
-            <Button size="sm" onClick={retry}>
-              Retry
-            </Button>
-          </div>
+          <PlayerFailure
+            reason={stage.state.reason ?? "paint_failed"}
+            reviewing={r !== null}
+            onRetry={retry}
+          />
         ) : null}
       </div>
       <div className="mp-controls">

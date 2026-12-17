@@ -8,6 +8,8 @@ import {
   type CompareSync,
   changeRange,
   changedOutlines,
+  counterpartFrame,
+  counterpartSpans,
   createCompareSync,
   firstChanged,
   inFrames,
@@ -58,15 +60,34 @@ function useSideGeometry(scene: MotionScene | null): MotionGeometry | null {
  */
 export function MotionCompare({ compare, title, prismId, version, media }: MotionCompareProps) {
   const after = compare.after.ok ? compare.after.scene : null;
+  const before = compare.before;
   // A candidate the engine refused never takes the screen; Before is all there is to show.
   const opening: CompareSide = after ? "after" : "before";
-  const sync = useMemo(() => createCompareSync(opening), [opening]);
+  const sync = useMemo(() => {
+    const retimed = new Set(compare.retimed);
+    return createCompareSync(opening, (frame, from) => {
+      if (!after) return null;
+      return from === "before"
+        ? counterpartFrame(before, after, frame, retimed)
+        : counterpartFrame(after, before, frame, retimed);
+    });
+  }, [opening, before, after, compare.retimed]);
+  // Changed frames come on the candidate's timeline; Before marks the same moments on its own.
+  const bands = useMemo(() => {
+    if (!after) return { before: [], after: [] };
+    const retimed = new Set(compare.retimed);
+    return {
+      before: counterpartSpans(after, before, compare.frames, retimed),
+      after: compare.frames,
+    };
+  }, [after, before, compare.frames, compare.retimed]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [side, setSide] = useState<CompareSide>(opening);
-  const before = compare.before;
   const shownScene = side === "after" && after ? after : before;
-  const total = Math.max(before.durationFrames, after?.durationFrames ?? 0);
+  const frames = bands[side];
+  const total = shownScene.durationFrames;
   const last = total - 1;
+  const fps = shownScene.fps;
   const state = sync.state(side);
   const frame = state.ready ? state.frame : sync.frame;
   const playing = state.playing;
@@ -78,19 +99,20 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
-    sync.seek(firstChanged(compare.frames));
+    sync.seek(firstChanged(bands[opening]));
     redraw();
-  }, [sync, compare.frames]);
+  }, [sync, bands, opening]);
 
   const seek = (to: number) => {
     sync.seek(clampFrame(to, total));
     redraw();
   };
   const swap = (to: CompareSide) => {
-    if (to !== side) toggled.current = nowMs();
-    sync.swap(to);
+    if (to === side || !sync.swap(to)) return;
+    toggled.current = nowMs();
     setSide(to);
   };
+  const linked = after !== null && sync.linked;
   // `compare_toggle`: from the switch to the first paint of the other cut at the same frame.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `side` re-checks after each switch
   useEffect(() => {
@@ -100,12 +122,12 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
     requestAnimationFrame(() => motionTelemetry().record("compare_toggle", nowMs() - at));
   }, [side, state.ready, state.frame, sync]);
   const toggle = () => (playing ? sync.pause() : sync.play(null));
-  const change = changeRange(compare.frames, total);
-  const time = formatTime(frame, before.fps);
+  const change = changeRange(frames, total);
+  const time = formatTime(frame, fps);
   const shot = shotAt(shownScene, frame);
   const outlines = playing
     ? []
-    : changedOutlines(geometry[side], frame, inFrames(compare.frames, frame) ? compare.layers : []);
+    : changedOutlines(geometry[side], frame, inFrames(frames, frame) ? compare.layers : []);
   const names = outlines
     .map((o) => shownScene.scenes.flatMap((s) => s.layers).find((l) => l.id === o.layerId)?.name)
     .filter(Boolean);
@@ -118,7 +140,7 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
     e.preventDefault();
     if (action.kind === "toggle") toggle();
     else if (action.kind === "edge") seek(action.end ? last : 0);
-    else seek(stepFrame(frame, action.delta * (action.seconds ? before.fps : 1), total));
+    else seek(stepFrame(frame, action.delta * (action.seconds ? fps : 1), total));
   };
 
   return (
@@ -137,16 +159,26 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
           value={side}
           onChange={swap}
           options={[
-            { value: "before", label: `Before · v${version}` },
+            {
+              value: "before",
+              label: `Before · v${version}`,
+              disabled: side === "after" && !linked,
+            },
             {
               value: "after",
               label: `After · v${compare.nextVersion}`,
-              disabled: !after,
+              disabled: !after || (side === "before" && !linked),
             },
           ]}
         />
-        {after ? (
-          <span className="mc-head__hint">Both cuts stay on the same frame.</span>
+        {after && linked ? (
+          <span className="mc-head__hint">Both cuts stay at the same moment.</span>
+        ) : after ? (
+          <output className="mc-head__hint">
+            {side === "after"
+              ? `This moment isn't in v${version}.`
+              : `This moment isn't in the preview.`}
+          </output>
         ) : (
           <span className="mc-head__hint" role="alert">
             {`The preview can't play (${compare.after.ok ? "" : compare.after.code}). Discard it and ask again.`}
@@ -219,7 +251,7 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
           />
           <span className="mp-time rai-mono">
             {time}
-            <span className="mp-time__total"> / {formatTime(total, before.fps)}</span>
+            <span className="mp-time__total"> / {formatTime(total, fps)}</span>
             <span className="mp-time__frame"> · f{frame}</span>
           </span>
           <span className="mp-grow" />
@@ -249,13 +281,13 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
             disabled={!state.ready}
             aria-label="Frame"
             aria-valuetext={`${shot?.name ?? ""}, ${time}, frame ${frame} of ${last}${
-              inFrames(compare.frames, frame) ? ", changed" : ""
+              inFrames(frames, frame) ? ", changed" : ""
             }`}
             onPointerDown={() => sync.pause()}
             onChange={(e) => seek(Number(e.target.value))}
           />
           <div className="mc-bands" aria-hidden="true">
-            {compare.frames.map(([a, b]) => (
+            {frames.map(([a, b]) => (
               <span
                 key={`${a}-${b}`}
                 className="mc-band"
@@ -275,7 +307,7 @@ export function MotionCompare({ compare, title, prismId, version, media }: Motio
                 onClick={() => seek(s.startFrame)}
               >
                 <span className="mp-shot__name">{s.name}</span>
-                <span className="mp-shot__at rai-mono">{formatTime(s.startFrame, before.fps)}</span>
+                <span className="mp-shot__at rai-mono">{formatTime(s.startFrame, fps)}</span>
               </button>
             </li>
           ))}

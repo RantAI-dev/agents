@@ -401,7 +401,7 @@ describe("M13 pilot coverage", () => {
 
     // The comparison opens, seeks and swaps without starting either cut.
     const plays: CompareSide[] = [];
-    const sync = createCompareSync("after");
+    const sync = createCompareSync("after", (f) => f);
     for (const side of ["before", "after"] as const) {
       sync.register(side, {
         seek: () => undefined,
@@ -521,7 +521,7 @@ describe("M13 pilot coverage", () => {
 
     // Compare: the cut switch is a native radio group; both cuts hold the same frame.
     const seeks: Record<CompareSide, number[]> = { before: [], after: [] };
-    const sync = createCompareSync("after");
+    const sync = createCompareSync("after", (f) => f);
     for (const side of ["before", "after"] as const) {
       sync.register(side, {
         seek: (f) => seeks[side].push(f),

@@ -100,12 +100,15 @@ export function motionThreadViews(
   return views;
 }
 
+/** Whether a thread shows under a filter on root status. */
+export const shownBy = (filter: ThreadFilter, view: MotionThreadView) =>
+  filter === "all" || (filter === "open") === (view.root.status === "open");
+
 export function filterThreads(
   views: readonly MotionThreadView[],
   filter: ThreadFilter,
 ): MotionThreadView[] {
-  if (filter === "all") return [...views];
-  return views.filter((v) => (filter === "open") === (v.root.status === "open"));
+  return views.filter((v) => shownBy(filter, v));
 }
 
 /** What a pin needs: placed, open roots on this version (the active one even when resolved). */

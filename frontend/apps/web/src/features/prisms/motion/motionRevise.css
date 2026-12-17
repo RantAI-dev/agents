@@ -141,6 +141,20 @@
   color: var(--rai-text-primary);
   overflow-wrap: anywhere;
 }
+.mr-revise__replies {
+  margin: 4px 0 0;
+  padding: 0 0 0 10px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-left: 2px solid var(--rai-hair);
+}
+.mr-revise__replies > li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
 .mr-choice {
   display: flex;
   align-items: flex-start;

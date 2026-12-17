@@ -7,7 +7,7 @@ import type {
   MotionProposalThreadRef,
 } from "@rantai/api-client";
 import { rangeLabel } from "./anchor";
-import type { MotionThreadView } from "./reviewModel";
+import { type MotionThreadView, type ThreadFilter, shownBy } from "./reviewModel";
 import type { MotionScene } from "./scene";
 
 export const MAX_THREADS = 8;
@@ -23,22 +23,54 @@ export interface Approvals {
 
 export const NO_APPROVALS: Approvals = { duration: false, assets: false, parent: false };
 
+export interface SelectionContext {
+  onLatest: boolean;
+  chosen: ReadonlySet<string>;
+  /** Shown under the drawer's current filter. */
+  visible: boolean;
+  /** A reply or re-pin on it is posting, failed, or typed and not posted. */
+  unsettled: boolean;
+}
+
 /** Why a thread can't be checked right now, or null when it can. */
-export function selectionBlock(
-  view: MotionThreadView,
-  ctx: { onLatest: boolean; chosen: ReadonlySet<string> },
-): string | null {
+export function selectionBlock(view: MotionThreadView, ctx: SelectionContext): string | null {
   if (view.root.status !== "open") return "Resolved notes can't be sent";
+  if (!ctx.visible) return "Hidden by the filter";
   if (!ctx.onLatest) return "Edits start from the latest version";
   const { placement } = view;
   if (!placement.anchor || placement.state === "needs_review")
     return "Re-pin it on this version first";
   if (placement.revision <= 0 || (view.root.revision ?? 0) <= 0)
     return "Refresh to include this note";
+  if (ctx.unsettled) return "Post or discard its reply or re-pin first";
   if (!ctx.chosen.has(view.root.id) && ctx.chosen.size >= MAX_THREADS) {
     return `Up to ${MAX_THREADS} notes per request`;
   }
   return null;
+}
+
+/**
+ * The roots a request may carry, in list order: live open roots on the latest version that the
+ * current filter shows, placed, synced and with nothing of theirs pending, failed or unsaved. The
+ * selection, its count, the confirmation and the outgoing body are all cut down to this set.
+ */
+export function eligibleRoots(
+  views: readonly MotionThreadView[],
+  ctx: { filter: ThreadFilter; onLatest: boolean; unsettled: ReadonlySet<string> },
+): string[] {
+  return views
+    .filter((v) => {
+      const id = v.root.id;
+      return (
+        selectionBlock(v, {
+          onLatest: ctx.onLatest,
+          chosen: new Set([id]),
+          visible: shownBy(ctx.filter, v),
+          unsettled: ctx.unsettled.has(id),
+        }) === null
+      );
+    })
+    .map((v) => v.root.id);
 }
 
 /** The revisions the person saw; the server refuses the request if either has moved since. */
@@ -218,6 +250,19 @@ export function affectedFrames(proposal: MotionProposalDto): [number, number][] 
 export function affectedLayers(proposal: MotionProposalDto): string[] {
   const scope = proposal.affectedScope as { layers?: unknown } | null;
   return Array.isArray(scope?.layers) ? scope.layers.filter((l) => typeof l === "string") : [];
+}
+
+/**
+ * Shots the proposal gives a new length. `setShotDuration` keeps every key at its shot-local frame
+ * (it adds or trims an end hold), so local time stays linked across it; no other length change is.
+ */
+export function declaredRetimes(proposal: Pick<MotionProposalDto, "operations">): string[] {
+  const ids = new Set<string>();
+  for (const raw of proposal.operations) {
+    const op = (raw ?? {}) as Record<string, unknown>;
+    if (op.op === "setShotDuration" && typeof op.sceneId === "string") ids.add(op.sceneId);
+  }
+  return [...ids];
 }
 
 /** "+1.0 s" or "−0.5 s"; empty when the film keeps its length. */

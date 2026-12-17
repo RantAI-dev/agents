@@ -4,12 +4,7 @@
 
 import { EngineError } from "@rantai/motion-engine";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import {
-  type AdapterEvent,
-  type MotionAdapter,
-  type Presented,
-  createMotionAdapter,
-} from "./adapter";
+import { type MotionAdapter, type Presented, createMotionAdapter } from "./adapter";
 import { MAX_READ_SCHEMA, engineAssets } from "./engine";
 import { type WorkerLike, createEngineClient } from "./engineClient";
 import type { MotionScene } from "./scene";
@@ -34,10 +29,16 @@ export interface MotionStage {
   seek: (frame: number) => void;
   /** The last presented picture, for pins: version, frame and geometry together. */
   presented: () => Presented | null;
-  /** Pauses and confirms the picture on screen; a click pins this frame, never a later one. */
+  /**
+   * Pauses and returns the settled picture of this build: the newest request's own exact paint.
+   * Null while a paint is pending, before the first picture and after a failure.
+   */
   freeze: () => Presented | null;
-  /** The frozen frame once the engine drew it: at once if it did, after the repaint if not. */
-  whenExact: (frame: number) => Promise<Presented | null>;
+  /**
+   * The settled picture once the pending paint lands: the one answering the newest request at the
+   * time of the call. Null if a newer request, a new build or a failure overtakes it.
+   */
+  whenSettled: () => Promise<Presented | null>;
   retry: () => void;
 }
 
@@ -186,13 +187,15 @@ export function useMotionStage(
   const seq = useRef(0);
   const generation = useRef(0);
   const last = useRef<Presented | null>(null);
-  const waiters = useRef(new Set<(e: AdapterEvent) => void>());
   const media = useRef(options.media);
   media.current = options.media;
   const opening = useRef(options.opening);
   opening.current = options.opening;
   const shown = useRef(false);
   const seekAt = useRef<{ seq: number; at: number } | null>(null);
+  // A picture from the previous build is not the version being reviewed.
+  const ofThisBuild = (p: Presented | null) =>
+    p && p.geometryRevision === generation.current ? p : null;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt is a new canvas and worker
   useEffect(() => {
@@ -216,10 +219,10 @@ export function useMotionStage(
       }
     };
     const off = next.subscribe((e) => {
-      for (const w of [...waiters.current]) w(e);
       if (e.type === "presented") {
         if (e.exact) timed(e.seq);
         last.current = {
+          token: e.token,
           seq: e.seq,
           frame: e.frame,
           geometryRevision: e.geometryRevision,
@@ -285,25 +288,9 @@ export function useMotionStage(
     presented: () => last.current,
     freeze: () => {
       seq.current += 1;
-      const shown = adapter?.freeze(seq.current) ?? null;
-      // A picture from the previous build is not the version being reviewed.
-      return shown && shown.geometryRevision === generation.current ? shown : null;
+      return ofThisBuild(adapter?.freeze(seq.current) ?? null);
     },
-    whenExact: (frame) => {
-      const shown = last.current;
-      if (shown?.exact && shown.frame === frame) return Promise.resolve(shown);
-      return new Promise((resolve) => {
-        const done = (value: Presented | null) => {
-          waiters.current.delete(wait);
-          resolve(value);
-        };
-        const wait = (e: AdapterEvent) => {
-          if (e.type === "failed") done(null);
-          else if (e.type === "presented" && e.exact) done(e.frame === frame ? e : null);
-        };
-        waiters.current.add(wait);
-      });
-    },
+    whenSettled: () => (adapter ? adapter.whenSettled().then(ofThisBuild) : Promise.resolve(null)),
     retry: () => {
       last.current = null;
       setState({ status: "loading", reason: null, frame: state.frame, playing: false });

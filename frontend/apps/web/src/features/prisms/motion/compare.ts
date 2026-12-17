@@ -1,9 +1,11 @@
-// Before / After (spec §6.5): two engine players, one per cut, held on the same frame. Only the
-// visible side plays; whenever it stops or the person seeks or swaps, the other side is sent to
-// the same frame, so a toggle always shows the two cuts at one moment, both drawn exactly.
+// Before / After (spec §6.5): two engine players, one per cut, held at the same moment. A moment is
+// a shot and a frame offset inside it, never an absolute frame: an inserted, removed or reordered
+// shot moves every later frame. Only the visible side plays; whenever it stops or the person seeks
+// or swaps, the other side is sent to its counterpart. A moment without one is shown as unmatched.
 
 import type { MotionGeometry } from "./geometry";
 import type { PlayRange } from "./playback";
+import { type MotionScene, shotAt } from "./scene";
 
 export type CompareSide = "before" | "after";
 
@@ -45,7 +47,64 @@ export function firstChanged(frames: readonly (readonly [number, number])[]): nu
 export const inFrames = (frames: readonly (readonly [number, number])[], frame: number) =>
   frames.some(([a, b]) => frame >= a && frame < b);
 
-export function createCompareSync(initialSide: CompareSide = "after") {
+const onlyShot = (scene: MotionScene, id: string) => {
+  const found = scene.scenes.filter((s) => s.id === id);
+  return found.length === 1 ? found[0] : undefined;
+};
+
+/**
+ * The frame of `to` at the same moment as `frame` of `from`: the same shot id at the same offset
+ * inside the shot. Null when the lineage is uncertain: the shot is missing or duplicated on either
+ * side, its length changed without a declared `setShotDuration` (`retimed`), the offset falls past
+ * the other shot's end, or the frame rates differ. Nothing is guessed from a duration ratio.
+ */
+export function counterpartFrame(
+  from: MotionScene,
+  to: MotionScene,
+  frame: number,
+  retimed: ReadonlySet<string>,
+): number | null {
+  if (from.fps !== to.fps) return null;
+  const shot = shotAt(from, frame);
+  if (!shot || onlyShot(from, shot.id) !== shot) return null;
+  const twin = onlyShot(to, shot.id);
+  if (!twin) return null;
+  if (twin.durationFrames !== shot.durationFrames && !retimed.has(shot.id)) return null;
+  const offset = frame - shot.startFrame;
+  return offset < twin.durationFrames ? twin.startFrame + offset : null;
+}
+
+/** Spans of `from` carried to `to` shot by shot; a part without a counterpart is left out. */
+export function counterpartSpans(
+  from: MotionScene,
+  to: MotionScene,
+  spans: readonly (readonly [number, number])[],
+  retimed: ReadonlySet<string>,
+): [number, number][] {
+  const out: [number, number][] = [];
+  for (const [a, b] of spans) {
+    for (const shot of from.scenes) {
+      const start = Math.max(a, shot.startFrame);
+      const end = Math.min(b, shot.startFrame + shot.durationFrames);
+      if (start >= end) continue;
+      let first: number | null = null;
+      let last: number | null = null;
+      for (let f = start; f < end; f++) {
+        const c = counterpartFrame(from, to, f, retimed);
+        if (c === null) continue;
+        first ??= c;
+        last = c;
+      }
+      if (first !== null && last !== null) out.push([first, last + 1]);
+    }
+  }
+  return out.sort((x, y) => x[0] - y[0]);
+}
+
+/** Where the other side is at a moment of this side, or null when it has no such moment. */
+export type Counterpart = (frame: number, from: CompareSide) => number | null;
+
+export function createCompareSync(initialSide: CompareSide, counterpart: Counterpart) {
   const handles: Partial<Record<CompareSide, SideHandle>> = {};
   const states: Record<CompareSide, SideState> = {
     before: { frame: 0, playing: false, ready: false },
@@ -55,33 +114,54 @@ export function createCompareSync(initialSide: CompareSide = "after") {
   let target = 0;
   const other = (s: CompareSide): CompareSide => (s === "before" ? "after" : "before");
 
+  /** The hidden side follows only to a real counterpart; otherwise it stays where it was. */
+  const follow = (from: CompareSide, frame: number) => {
+    const there = counterpart(frame, from);
+    if (there !== null) handles[other(from)]?.seek(there);
+  };
+
   return {
     get side() {
       return side;
     },
+    /** The visible side's frame. */
     get frame() {
       return target;
     },
-    register(s: CompareSide, handle: SideHandle | null) {
-      if (handle) {
-        handles[s] = handle;
-        handle.seek(target);
-      } else delete handles[s];
+    /** Whether the other cut has this moment; when not, swapping to it is refused. */
+    get linked() {
+      return counterpart(target, side) !== null;
     },
-    /** Both sides go to `frame`; the latest seek wins on each. */
+    register(s: CompareSide, handle: SideHandle | null) {
+      if (!handle) {
+        delete handles[s];
+        return;
+      }
+      handles[s] = handle;
+      const at = s === side ? target : counterpart(target, side);
+      if (at !== null) handle.seek(at);
+    },
+    /** The visible side goes to `frame`, the hidden one to its counterpart; the latest seek wins. */
     seek(frame: number) {
       target = frame;
       handles.before?.pause();
       handles.after?.pause();
-      handles.before?.seek(frame);
-      handles.after?.seek(frame);
+      handles[side]?.seek(frame);
+      follow(side, frame);
     },
-    swap(to: CompareSide) {
-      if (to === side) return;
+    /** Shows the other cut at the same moment; false, and nothing moves, when it has none. */
+    swap(to: CompareSide): boolean {
+      if (to === side) return true;
+      const there = counterpart(target, side);
+      if (there === null) return false;
       handles[side]?.pause();
+      const from = side;
+      const was = target;
       side = to;
-      handles.before?.seek(target);
-      handles.after?.seek(target);
+      target = there;
+      handles[to]?.seek(there);
+      handles[from]?.seek(was);
+      return true;
     },
     play(range: PlayRange | null) {
       handles[other(side)]?.pause();
@@ -96,7 +176,7 @@ export function createCompareSync(initialSide: CompareSide = "after") {
       states[s] = next;
       if (s !== side) return;
       target = next.frame;
-      if (was.playing && !next.playing) handles[other(s)]?.seek(next.frame);
+      if (was.playing && !next.playing) follow(s, next.frame);
     },
     state(s: CompareSide): SideState {
       return states[s];

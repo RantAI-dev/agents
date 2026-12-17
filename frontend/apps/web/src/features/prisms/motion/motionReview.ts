@@ -50,6 +50,17 @@ export interface MotionReviewStore {
   edit: EditStore;
 }
 
+/** Roots whose reply or re-pin is posting, failed, or typed and not yet posted. */
+export function unsettledRoots(c: ReviewCore): Set<string> {
+  const out = new Set<string>();
+  if (c.replyTo && c.replyStatus.kind !== "editing") out.add(c.replyTo);
+  if (c.draft?.repin) out.add(c.draft.repin.rootId);
+  for (const v of c.views) {
+    if (v.root.status === "open" && c.replyDraft(v.root.id).text.trim()) out.add(v.root.id);
+  }
+  return out;
+}
+
 export function createMotionReviewStore(
   depsOf: () => MotionReviewDeps,
   initial: ReviewInputs,
@@ -60,6 +71,7 @@ export function createMotionReviewStore(
   const derived = () => {
     const c = core.getSnapshot();
     return {
+      unsettled: unsettledRoots(c),
       enabled: inputs.enabled,
       canEdit: inputs.canEdit,
       version: c.version,

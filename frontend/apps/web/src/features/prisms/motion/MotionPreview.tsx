@@ -82,12 +82,19 @@ function MotionWaiting({ title, media }: { title: string; media: MotionMedia | u
   );
 }
 
+/**
+ * The engine didn't start. Only the server's poster of this version is shown, as a poster: no other
+ * renderer stands in, and no frame is offered for comments because none is confirmed on screen.
+ */
 function MotionUnavailable({ media }: { media: MotionMedia | undefined }) {
   return (
     <div className="mp-state" role="alert">
       <PosterFrame media={media} />
       <span className="mp-state__title">This film can't play in this browser</span>
-      <span className="mp-state__body">The player didn't start. The poster is the saved cut.</span>
+      <span className="mp-state__body">
+        The player didn't start, so it can't play or take new comments.
+        {media?.posterUrl ? " The image is this version's saved poster." : ""}
+      </span>
       <Button size="sm" onClick={() => startEngine(true)}>
         Retry
       </Button>

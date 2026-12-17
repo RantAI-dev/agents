@@ -1,5 +1,5 @@
 import { Button, SelectMenu } from "@rantai/ui";
-import { useId } from "react";
+import { useId, useLayoutEffect } from "react";
 import { downloadText } from "../canvasFiles";
 import { CanvasGlyph } from "../canvasGlyphs";
 import { MotionComposer } from "./MotionComposer";
@@ -30,7 +30,10 @@ export function MotionReviewPanel({
   guest?: boolean;
 }) {
   const { draft, version, latest, revise, editor } = review;
+  const { setFilter } = revise;
   const pausedId = useId();
+  // Before paint: a selection the new filter hides is dropped before its count can be shown.
+  useLayoutEffect(() => setFilter(filter), [setFilter, filter]);
   const behind = version !== latest;
   // A request or unsaved edits belong to one version; switching away waits until they're done.
   const locked = revise.stage !== "select" || editor.ops.length > 0;
@@ -102,8 +105,12 @@ export function MotionReviewPanel({
           variant="primary"
           title="Comment on the current frame (C)"
           icon={<CanvasGlyph name="comment" size={13} />}
+          // Without the engine no frame is confirmed on screen, so there is nothing to pin to.
           disabled={
-            !review.switches.review || !review.geometry || (draft !== null && !review.dismissed)
+            !review.switches.review ||
+            !review.geometry ||
+            review.engine !== "ready" ||
+            (draft !== null && !review.dismissed)
           }
           aria-describedby={review.switches.review ? undefined : pausedId}
           onClick={() => review.compose()}
@@ -179,8 +186,8 @@ function GeometryNote({ review }: { review: MotionReview }) {
       : !geometry
         ? "This version can't play, so it can't take new pins."
         : engine === "failed"
-          ? "The player didn't load, so pins on objects are off. Whole-frame comments still work."
-          : "This version can't play, so only whole-frame comments work.";
+          ? "The player didn't start, so new comments are off. Threads stay readable."
+          : "Pins on objects are off for this version. Whole-frame comments still work.";
   return (
     <p className="mr-panel__note" role={engine === "loading" ? "status" : undefined}>
       {text}

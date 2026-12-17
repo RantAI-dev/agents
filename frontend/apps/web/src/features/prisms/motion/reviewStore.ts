@@ -304,10 +304,15 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   };
 
   const compose = (at?: FrozenFrame | null) => {
+    // Only an engine-presented frame can carry a comment; timing parsed from the body is not one.
+    if (inputs.engine.status === "failed") {
+      announce("The player didn't start, so new comments are off.");
+      return;
+    }
     const frozen = at ?? freezer?.() ?? null;
     const geometry = geometryFor(inputs.version);
     if (!geometry || !frozen) {
-      announce("Wait for the film to load, then try again.");
+      announce("The frame isn't on screen yet. Try again.");
       return;
     }
     const choices = layerChoices(geometry, frozen.frame);
@@ -319,7 +324,7 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
   const capture = (c: Capture) => {
     if (c.kind === "letterbox") return;
     if (c.kind === "unconfirmed") {
-      announce("Wait for the film to load, then try again.");
+      announce("The frame isn't on screen yet. Try again.");
       return;
     }
     const choices = captureChoices(c);

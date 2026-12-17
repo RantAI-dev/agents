@@ -22,6 +22,8 @@ export interface MotionLoad {
 
 /** What `presented` confirms: this frame of this geometry is the picture on screen. */
 export interface Presented {
+  /** The paint request it answers. Tokens only grow; the newest one's picture is the settled one. */
+  token: number;
   seq: number;
   frame: number;
   geometryRevision: number;
@@ -47,10 +49,21 @@ export interface MotionAdapter {
   /** Only the most recent seek can commit; an older `seq` is dropped. */
   seek(frame: number, seq: number): void;
   /**
-   * Pauses and confirms the last committed picture, or null before the first. A fast-path picture
-   * comes back with `exact: false` and is repainted by the engine; `presented` follows.
+   * Pauses on the visible frame, or on the newest explicit seek while one is pending, and returns
+   * the settled picture. Null while that frame is still being painted (a live or fast-path picture
+   * is repainted exactly first), before the first picture and after a failure.
    */
   freeze(seq: number): Presented | null;
+  /**
+   * The picture a pin may use: the newest request's own exact paint, committed, with nothing newer
+   * queued, no playback and no failure. Null otherwise.
+   */
+  settled(): Presented | null;
+  /**
+   * The settled picture once the pending paint lands: the one answering the newest request at the
+   * time of the call. Null if a newer request, a new build, a failure or disposal overtakes it.
+   */
+  whenSettled(): Promise<Presented | null>;
   play(rate: number, bounds?: PlayRange | null, loop?: boolean): void;
   pause(): void;
   subscribe(listener: (event: AdapterEvent) => void): () => void;
@@ -83,6 +96,9 @@ interface Request {
   frame: number;
   seq: number;
   mode: PaintMode;
+  token: number;
+  /** A seek the person asked for, as opposed to a playback tick or a repaint. */
+  explicit: boolean;
 }
 
 const codeOf = (error: unknown) =>
@@ -102,55 +118,71 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
   /** Live frames are smaller than paused ones (spec §4), so a paused picture is repainted. */
   let lastMode: PaintMode = "exact";
   let playing: Playing | null = null;
+  let broken = false;
+  let issued = 0;
+  /** The token of the newest request that will reach the canvas: the one a pin waits for. */
+  let wanted = 0;
   // One paint in flight; a newer request replaces the waiting one, so a slow frame never queues up.
   let inFlight: Request | null = null;
   let waiting: Request | null = null;
+  const request = (frame: number, seq: number, mode: PaintMode, explicit = false): Request => {
+    issued += 1;
+    return { frame, seq, mode, explicit, token: issued };
+  };
 
   const emit = (event: AdapterEvent) => {
     for (const l of [...listeners]) l(event);
   };
 
   const failed = (error: unknown) => {
+    broken = true;
     stop(false);
     emit({ type: "failed", reason: failureReason(codeOf(error)) });
   };
 
-  const commit = (request: Request, exact: boolean, revision: number) => {
+  const commit = (r: Request, exact: boolean, revision: number) => {
     if (disposed || revision !== generation) return;
     // A superseded request that was already on its way still reached the screen: report the truth.
-    last = { seq: request.seq, frame: request.frame, geometryRevision: revision, exact };
-    lastMode = request.mode;
+    // It is not settled, though: the newer request is sent right after and pins wait for that one.
+    last = { token: r.token, seq: r.seq, frame: r.frame, geometryRevision: revision, exact };
+    lastMode = r.mode;
     emit({ type: "presented", ...last });
   };
 
-  const send = (request: Request) => {
-    if (!scene || !ready || disposed) return;
+  const send = (r: Request) => {
+    // After a failure nothing paints until a new build loads: the picture can't be trusted.
+    if (!scene || !ready || disposed || broken) return;
+    wanted = r.token;
     if (inFlight) {
-      waiting = request;
+      waiting = r;
       return;
     }
     const revision = generation;
     let result: ReturnType<AdapterHost["paint"]>;
     try {
-      result = host.paint(scene, request.frame, request.mode);
+      result = host.paint(scene, r.frame, r.mode);
     } catch (error) {
       failed(error);
       return;
     }
     if (!result || typeof result.then !== "function") {
-      commit(request, true, revision);
+      commit(r, true, revision);
       return;
     }
-    inFlight = request;
+    inFlight = r;
+    // A paint from a replaced build can still settle; it must not release the current one's slot.
+    const mine = () => inFlight === r;
     result.then(
       ({ exact }) => {
-        inFlight = null;
-        commit(request, exact, revision);
+        if (mine()) inFlight = null;
+        commit(r, exact, revision);
+        if (inFlight || revision !== generation) return;
         const next = waiting;
         waiting = null;
-        if (next && revision === generation) send(next);
+        if (next) send(next);
       },
       (error: unknown) => {
+        if (!mine()) return;
         inFlight = null;
         waiting = null;
         if (revision === generation && !disposed) failed(error);
@@ -158,22 +190,32 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
     );
   };
 
-  /** A paused picture is always the engine's at full size: repaint a live frame once playback stops. */
-  const settle = () => {
-    const queued = waiting ?? inFlight;
-    if (queued) {
-      // The paint in flight finishes first, then sends this one.
-      if (queued.mode === "live") waiting = { frame: queued.frame, seq: latestSeq, mode: "exact" };
+  /**
+   * A paused picture is the engine's at full size. It holds the visible frame, unless an explicit
+   * seek is pending (that one completes) or playback ended (its final frame). Queued live ticks are
+   * dropped; a paint already in flight lands first and this exact one follows it.
+   */
+  const settle = (end: number | null) => {
+    const seek = waiting?.explicit ? waiting : inFlight?.explicit ? inFlight : null;
+    const target = end ?? seek?.frame ?? last?.frame;
+    if (target === undefined) return;
+    if (inFlight) {
+      if (inFlight.frame === target && inFlight.mode === "exact") {
+        waiting = null;
+        wanted = inFlight.token;
+      } else send(request(target, latestSeq, "exact", seek !== null));
       return;
     }
-    if (last && lastMode === "live") send({ frame: last.frame, seq: latestSeq, mode: "exact" });
+    if (!last || last.frame !== target || lastMode === "live" || !last.exact) {
+      send(request(target, latestSeq, "exact", seek !== null));
+    }
   };
 
-  function stop(repaint = true) {
+  function stop(repaint = true, end: number | null = null) {
     if (!playing) return;
     host.cancelFrame(playing.handle);
     playing = null;
-    if (repaint) settle();
+    if (repaint) settle(end);
     emit({ type: "playback", playing: false });
   }
 
@@ -181,27 +223,38 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
     if (!playing || !scene) return;
     const t = tick(playing.clock, host.now(), scene.fps, playing.range, playing.loop);
     const shown = waiting?.frame ?? inFlight?.frame ?? last?.frame;
-    if (t.frame !== shown) send({ frame: t.frame, seq: latestSeq, mode: "live" });
+    if (t.frame !== shown) send(request(t.frame, latestSeq, "live"));
     if (t.ended) {
-      stop();
+      stop(true, t.frame);
       return;
     }
     if (playing) playing.handle = host.requestFrame(loopFrame);
   };
 
+  // Clicks waiting on a paint; a new build's `ready` or a failure answers them, disposal too.
+  const barriers = new Set<(p: Presented | null) => void>();
+
+  // The newest request's own paint: nothing newer is in flight or queued, and a load (which only
+  // becomes ready by issuing its first request) can never leave an older build's picture here.
+  const settled = (): Presented | null => {
+    if (!ready || broken || disposed || playing || !last || last.token !== wanted) return null;
+    return last.exact && lastMode === "exact" ? last : null;
+  };
+
   return {
-    load(request) {
-      if (disposed || request.generation <= generation) return;
+    load(next) {
+      if (disposed || next.generation <= generation) return;
       stop(false);
-      scene = request.scene;
-      generation = request.generation;
+      scene = next.scene;
+      generation = next.generation;
       ready = false;
+      broken = false;
       inFlight = null;
       waiting = null;
       pendingFrame = clampFrame(last?.frame ?? 0, scene.durationFrames);
       const mine = generation;
       // The previous picture stays on screen until this build is ready.
-      host.prepare(request.scene).then(
+      host.prepare(next.scene).then(
         () => {
           if (disposed || mine !== generation || !scene) return;
           ready = true;
@@ -211,7 +264,7 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
             durationFrames: scene.durationFrames,
             dimensions: { width: scene.width, height: scene.height },
           });
-          send({ frame: pendingFrame, seq: latestSeq, mode: "exact" });
+          send(request(pendingFrame, latestSeq, "exact", true));
         },
         (error: unknown) => {
           if (!disposed && mine === generation) failed(error);
@@ -225,23 +278,44 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
       pendingFrame = target;
       if (playing) {
         playing.clock = startClock(target, host.now(), playing.clock.rate);
-        send({ frame: target, seq, mode: "live" });
-      } else send({ frame: target, seq, mode: "exact" });
+        send(request(target, seq, "live", true));
+      } else send(request(target, seq, "exact", true));
     },
     freeze(seq) {
-      stop();
       if (seq > latestSeq) latestSeq = seq;
-      if (!last) return null;
-      last = { ...last, seq: latestSeq };
-      emit({ type: "presented", ...last });
-      return last;
+      if (playing) stop();
+      else if (ready && !broken) settle(null);
+      return settled();
+    },
+    settled,
+    whenSettled() {
+      const now = settled();
+      if (now || disposed || broken) return Promise.resolve(now);
+      const target = wanted;
+      return new Promise((resolve) => {
+        const done = (value: Presented | null) => {
+          barriers.delete(done);
+          listeners.delete(watch);
+          resolve(value);
+        };
+        const watch = (e: AdapterEvent) => {
+          if (e.type === "failed" || e.type === "ready") done(null);
+          else if (e.type === "presented" && e.token >= target) {
+            // Only the paint that answers this request, and only while nothing newer is queued.
+            const shown = settled();
+            done(e.token === target && shown?.token === target ? shown : null);
+          }
+        };
+        barriers.add(done);
+        listeners.add(watch);
+      });
     },
     play(rate, bounds = null, loop = false) {
       if (!scene || !ready) return;
       const range = clampRange(bounds, scene.durationFrames);
       const from = playStart(last?.frame ?? range.start, range);
       if (playing) host.cancelFrame(playing.handle);
-      if (from !== last?.frame) send({ frame: from, seq: latestSeq, mode: "live" });
+      if (from !== last?.frame) send(request(from, latestSeq, "live"));
       const wasPlaying = playing !== null;
       playing = { clock: startClock(from, host.now(), rate), range, loop, handle: 0 };
       playing.handle = host.requestFrame(loopFrame);
@@ -255,6 +329,7 @@ export function createMotionAdapter(host: AdapterHost): MotionAdapter {
     dispose() {
       stop(false);
       disposed = true;
+      for (const b of [...barriers]) b(null);
       listeners.clear();
     },
   };

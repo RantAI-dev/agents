@@ -5,18 +5,21 @@
 import {
   ApiRequestError,
   type MotionProposalDto,
+  type MotionProposalThreadRef,
   type PrismVersionDto,
   type RantaiApi,
 } from "@rantai/api-client";
 import { newKey } from "./composer";
 import type { SceneCheck } from "./engine";
-import type { MotionThreadView } from "./reviewModel";
+import { type MotionThreadView, type ThreadFilter, shownBy } from "./reviewModel";
 import {
   type Approvals,
   NO_APPROVALS,
   type ReviseScope,
   affectedFrames,
   affectedLayers,
+  declaredRetimes,
+  eligibleRoots,
   endedOutcomes,
   isWorking,
   selectionBlock,
@@ -55,6 +58,8 @@ export interface CompareView {
   after: SceneCheck;
   frames: [number, number][];
   layers: string[];
+  /** Shots the proposal declares a new length for (`setShotDuration`): their local time links. */
+  retimed: readonly string[];
 }
 
 export interface MotionRevise {
@@ -72,6 +77,8 @@ export interface MotionRevise {
   compare: CompareView | null;
   toggle: (rootId: string) => void;
   clear: () => void;
+  /** The drawer's filter: the selection is cut to what it shows; an open confirmation closes. */
+  setFilter: (filter: ThreadFilter) => void;
   review: () => void;
   back: () => void;
   setScope: (scope: ReviseScope) => void;
@@ -94,6 +101,8 @@ export interface ReviseInputs {
   version: number;
   latest: number;
   views: readonly MotionThreadView[];
+  /** Roots with a reply or re-pin posting, failed, or typed and not posted. */
+  unsettled: ReadonlySet<string>;
   sceneFor: (version: number) => MotionScene | null;
   /** The engine's verdict on a candidate body; null while the engine is not ready. */
   check: ((body: string) => SceneCheck) | null;
@@ -125,11 +134,16 @@ interface State {
   proposal: MotionProposalDto | null;
   resolve: Set<string>;
   problem: ReviseProblem | null;
+  filter: ThreadFilter;
+  /** What the confirmation showed; a request carries exactly these or nothing. */
+  confirmed: MotionProposalThreadRef[] | null;
 }
 
 const INITIAL: State = {
   stage: "select",
   chosen: [],
+  filter: "open",
+  confirmed: null,
   scope: "target_in_scene",
   approvals: NO_APPROVALS,
   instruction: "",
@@ -171,21 +185,45 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     for (const l of [...listeners]) l();
   };
   const viewOf = (id: string) => inputs.views.find((v) => v.root.id === id);
-  const chosenSet = () => new Set(s.chosen);
+  const onLatest = () => inputs.version === inputs.latest;
+  const eligible = () =>
+    new Set(
+      eligibleRoots(inputs.views, {
+        filter: s.filter,
+        onLatest: onLatest(),
+        unsettled: inputs.unsettled,
+      }),
+    );
   const blockOf = (id: string) => {
     const view = viewOf(id);
     if (!view) return "This note is gone";
     return selectionBlock(view, {
-      onLatest: inputs.version === inputs.latest,
-      chosen: chosenSet(),
+      onLatest: onLatest(),
+      chosen: new Set(s.chosen),
+      visible: shownBy(s.filter, view),
+      unsettled: inputs.unsettled.has(id),
     });
   };
-  /** Only notes that are still visible and selectable travel; nothing hidden is ever sent. */
-  const effective = () =>
-    s.chosen.filter((id) => {
-      const view = viewOf(id);
-      const onLatest = inputs.version === inputs.latest;
-      return view && selectionBlock(view, { onLatest, chosen: chosenSet() }) === null;
+  /** The selection cut to the eligible set: nothing hidden, pending or unsaved ever travels. */
+  const effective = () => {
+    const ok = eligible();
+    return s.chosen.filter((id) => ok.has(id));
+  };
+  const refsNow = () => effective().map((id) => threadRef(viewOf(id) as MotionThreadView));
+  const sameRefs = (
+    a: readonly MotionProposalThreadRef[],
+    b: readonly MotionProposalThreadRef[] | null,
+  ) =>
+    b !== null &&
+    a.length === b.length &&
+    a.every((r, i) => {
+      const o = b[i];
+      return (
+        o !== undefined &&
+        r.rootId === o.rootId &&
+        r.threadRevision === o.threadRevision &&
+        r.placementRevision === o.placementRevision
+      );
     });
 
   const stopPolling = () => {
@@ -205,7 +243,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       set({ proposal, stage: "ready", resolve: new Set(addressed), problem: null });
       deps().announce("Preview ready. Compare Before and After.");
     } else if (proposal.state === "accepted" && proposal.acceptedVersion) {
-      set({ ...INITIAL, problem: null });
+      set({ ...INITIAL, filter: s.filter });
       deps().showLatest();
     } else {
       // An ended run keeps only what can still be true of it; nothing it planned was applied.
@@ -241,11 +279,21 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
   };
 
   const submit = async () => {
-    const chosen = effective();
-    if (chosen.length === 0 || s.stage === "sending") return;
+    if (s.stage !== "confirm") return;
+    const threads = refsNow();
+    if (threads.length === 0) {
+      set({ stage: "select", chosen: [], confirmed: null, problem: null });
+      return;
+    }
+    // Anything that moved since the confirmation was drawn is shown again before it can travel.
+    if (!sameRefs(threads, s.confirmed)) {
+      set({ chosen: effective(), confirmed: threads, problem: { kind: "changed" } });
+      deps().announce("A selected note changed. Check the list, then ask again.");
+      return;
+    }
     const body = {
       expectedBaseVersion: inputs.version,
-      threads: chosen.map((id) => threadRef(viewOf(id) as MotionThreadView)),
+      threads,
       scope: s.scope,
       allowDurationChange: s.approvals.duration,
       allowAssetReplacement: s.approvals.assets,
@@ -309,7 +357,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
         acceptSlot.key,
       );
       acceptSlot = null;
-      set({ ...INITIAL });
+      set({ ...INITIAL, filter: s.filter });
       deps().saved(version);
       await deps().reloadComments();
       deps().announce(`Saved v${version.version}.`);
@@ -331,13 +379,25 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
         deps().announce(`${block}.`);
         return;
       }
-      set({ chosen: [...s.chosen, id] });
+      set({ chosen: [...effective(), id] });
     },
     clear: () => set({ chosen: [] }),
-    review: () => {
-      if (effective().length > 0) set({ stage: "confirm", problem: null });
+    setFilter: (filter: ThreadFilter) => {
+      if (filter === s.filter) return;
+      s = { ...s, filter };
+      const chosen = effective();
+      if (s.stage === "confirm") {
+        set({ chosen, stage: "select", confirmed: null, problem: null });
+        deps().announce("The filter changed. Check the selection, then preview again.");
+      } else set({ chosen });
     },
-    back: () => set({ stage: "select", problem: null }),
+    review: () => {
+      const confirmed = refsNow();
+      if (confirmed.length > 0) {
+        set({ stage: "confirm", chosen: effective(), confirmed, problem: null });
+      }
+    },
+    back: () => set({ stage: "select", confirmed: null, problem: null }),
     setScope: (scope: ReviseScope) => set({ scope }),
     setApproval: (key: keyof Approvals, on: boolean) =>
       set({ approvals: { ...s.approvals, [key]: on } }),
@@ -381,6 +441,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       after: inputs.check(p.candidateBody),
       frames: affectedFrames(p),
       layers: affectedLayers(p),
+      retimed: declaredRetimes(p),
     };
   }
 
@@ -418,6 +479,11 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       if (next.stamp === inputs.stamp && next.enabled === inputs.enabled) return;
       inputs = next;
       snapshot = null;
+      // A note that left the eligible set leaves the selection; it is not restored later.
+      if (s.stage === "select") s = { ...s, chosen: effective() };
+      else if (s.stage === "confirm" && !s.problem && !sameRefs(refsNow(), s.confirmed)) {
+        s = { ...s, problem: { kind: "changed" } };
+      }
     },
     /** Polls only while a view is mounted; StrictMode remounts resume where it stopped. */
     attach: () => {

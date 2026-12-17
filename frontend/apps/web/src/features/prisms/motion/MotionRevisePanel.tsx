@@ -130,11 +130,18 @@ function Confirm({ review }: { review: MotionReview }) {
                 <div className="mr-revise__item">
                   <p className="mr-revise__meta">
                     {[v.root.authorLabel, v.time, v.target].filter(Boolean).join(" · ")}
-                    {v.thread.replies.length > 0
-                      ? ` · ${v.thread.replies.length} ${v.thread.replies.length === 1 ? "reply" : "replies"}`
-                      : ""}
                   </p>
                   <p className="mr-revise__text">{v.root.body}</p>
+                  {v.thread.replies.length > 0 ? (
+                    <ul className="mr-revise__replies" aria-label="Replies sent with it">
+                      {v.thread.replies.map((r) => (
+                        <li key={r.id}>
+                          <span className="mr-revise__meta">{r.authorLabel}</span>
+                          <p className="mr-revise__text">{r.body}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
               </li>
             ))}
