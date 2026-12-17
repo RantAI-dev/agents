@@ -14,6 +14,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::prism_invite_comments::{invite_scope, resolve_invite_tenant, valid_invite_token_shape};
+use super::prism_motion_proof::{ProofCaller, deliver_confirmed_frame, load_frame_proof};
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
@@ -86,8 +87,8 @@ async fn load_poster_sha(
     prism_id: Uuid,
     version: i32,
 ) -> Result<Option<String>, ApiError> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT p.kind, v.body_content FROM prisms p \
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT p.kind, v.body_content, v.content_sha256 FROM prisms p \
          JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
            AND v.version = $3 \
          WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
@@ -98,7 +99,7 @@ async fn load_poster_sha(
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| internal())?;
-    let Some((kind, body)) = row else {
+    let Some((kind, body, content_sha)) = row else {
         return Ok(None);
     };
     if kind != "motion" {
@@ -112,84 +113,20 @@ async fn load_poster_sha(
             agents_worker::motion::MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
             agents_worker::motion::MotionFileError::Internal => internal(),
         })?;
+    // The last verified proof remains viewable if the saved build later becomes unavailable.
     let sha: Option<String> = sqlx::query_scalar(
         "SELECT poster_sha256 FROM prism_motion_artifacts \
-         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 AND state = 'ready'",
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND source_sha256 = $4 AND poster_sha256 IS NOT NULL",
     )
     .bind(tenant)
     .bind(prism_id)
     .bind(version)
+    .bind(&content_sha)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| internal())?;
     Ok(sha)
-}
-
-async fn load_frame_still(
-    conn: &mut PgConnection,
-    tenant: Uuid,
-    prism_id: Uuid,
-    version: i32,
-) -> Result<Option<(String, String)>, ApiError> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT v.body_content, a.poster_sha256, a.engine_fingerprint \
-         FROM prisms p \
-         JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
-           AND v.version = $3 \
-         JOIN prism_motion_artifacts a ON a.tenant_id = v.tenant_id \
-           AND a.prism_id = v.prism_id AND a.version = v.version \
-         WHERE p.tenant_id = $1 AND p.id = $2 AND p.kind = 'motion' \
-           AND p.deleted_at IS NULL AND a.state = 'ready' \
-           AND a.poster_sha256 IS NOT NULL AND a.poster_width IS NOT NULL",
-    )
-    .bind(tenant)
-    .bind(prism_id)
-    .bind(version)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|_| internal())?;
-    let Some((body, sha, fingerprint)) = row else {
-        return Ok(None);
-    };
-    let scene = validate_scene(body.as_bytes(), ValidateOptions { max_schema: 2 })
-        .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
-    agents_worker::motion::revalidate_version_files(conn, tenant, prism_id, version, &scene)
-        .await
-        .map_err(|err| match err {
-            agents_worker::motion::MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
-            agents_worker::motion::MotionFileError::Internal => internal(),
-        })?;
-    Ok(Some((sha, fingerprint)))
-}
-
-fn confirmed_frame_response(
-    bytes: Vec<u8>,
-    version: i32,
-    frame: i64,
-    engine_fingerprint: &str,
-) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=604800"),
-    );
-    headers.insert(
-        axum::http::HeaderName::from_static("x-motion-version"),
-        HeaderValue::from_str(&version.to_string())
-            .unwrap_or_else(|_| HeaderValue::from_static("")),
-    );
-    headers.insert(
-        axum::http::HeaderName::from_static("x-motion-frame"),
-        HeaderValue::from_str(&frame.to_string()).unwrap_or_else(|_| HeaderValue::from_static("")),
-    );
-    if let Ok(value) = HeaderValue::from_str(engine_fingerprint) {
-        headers.insert(
-            axum::http::HeaderName::from_static("x-motion-engine-fingerprint"),
-            value,
-        );
-    }
-    (StatusCode::OK, headers, bytes).into_response()
 }
 
 async fn fetch_object(state: &AppState, key: String) -> Result<Vec<u8>, ApiError> {
@@ -303,10 +240,10 @@ async fn get_motion_poster(
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(
         ("id" = Uuid, Path), ("version" = i32, Path),
-        ("frame" = i64, Path, description = "Confirmed film frame number; only frame 0 has a stored proof still")
+        ("frame" = i64, Path, description = "Film frame number; in-range frames are served as confirmed proof stills")
     ),
     responses(
-        (status = 200, description = "Confirmed version-bound PNG still of frame 0, with X-Motion-Version and X-Motion-Frame headers", body = Vec<u8>),
+        (status = 200, description = "Confirmed version-bound PNG still of the requested frame, with X-Motion-Version, X-Motion-Frame and X-Motion-Engine-Fingerprint headers", body = Vec<u8>),
         (status = 401), (status = 404)
     )
 )]
@@ -321,6 +258,7 @@ async fn get_motion_frame(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let tenant = principal.tenant_id.as_uuid();
+        let user_id = principal.user_id;
         let mut tx = tenant_tx(&state, &principal).await?;
         authorize(
             &mut tx,
@@ -336,28 +274,24 @@ async fn get_motion_frame(
             ErrorCode::NotFound,
         )
         .await?;
-        if frame != 0 {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-        let still = load_frame_still(tx.conn(), tenant, id, version).await?;
+        let meta = load_frame_proof(tx.conn(), tenant, id, version, frame).await?;
         tx.commit().await.map_err(|_| internal())?;
-        let Some((sha, fingerprint)) = still else {
+        let Some(meta) = meta else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        let key = motion_poster_object_key(&tenant.to_string(), &sha);
-        let bytes = fetch_object(&state, key).await?;
-        Ok(confirmed_frame_response(
-            bytes,
-            version,
-            frame,
-            &fingerprint,
-        ))
+        let caller = ProofCaller::Member {
+            user_id,
+            method,
+            uri,
+            headers,
+        };
+        deliver_confirmed_frame(state, tenant, id, version, frame, meta, caller).await
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
 }
 
-async fn invite_media_base(
+pub(super) async fn invite_media_base(
     state: &AppState,
     token: &str,
 ) -> Result<Option<(Uuid, Uuid, i32)>, ApiError> {
@@ -537,9 +471,6 @@ pub(crate) async fn invite_motion_frame(
         let Some((tenant, prism_id, version)) = invite_media_base(&state, &token).await? else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        if frame != 0 {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
         let Some(pool) = &state.db else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
@@ -547,19 +478,13 @@ pub(crate) async fn invite_motion_frame(
             .begin_tenant(TenantId::from_uuid(tenant), None)
             .await
             .map_err(|_| internal())?;
-        let still = load_frame_still(tx.conn(), tenant, prism_id, version).await?;
+        let meta = load_frame_proof(tx.conn(), tenant, prism_id, version, frame).await?;
         tx.commit().await.map_err(|_| internal())?;
-        let Some((sha, fingerprint)) = still else {
+        let Some(meta) = meta else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        let key = motion_poster_object_key(&tenant.to_string(), &sha);
-        let bytes = fetch_object(&state, key).await?;
-        Ok(confirmed_frame_response(
-            bytes,
-            version,
-            frame,
-            &fingerprint,
-        ))
+        let caller = ProofCaller::Invite { token };
+        deliver_confirmed_frame(state, tenant, prism_id, version, frame, meta, caller).await
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))

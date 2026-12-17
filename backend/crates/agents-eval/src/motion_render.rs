@@ -387,6 +387,27 @@ fn timestamps_agree(encoded: Option<f64>, reference: Option<f64>) -> bool {
     }
 }
 
+fn observed_timestamps_agree(encoded: Option<f64>, reference: Option<f64>) -> bool {
+    match (encoded, reference) {
+        (Some(a), Some(b)) if a.is_finite() && b.is_finite() => timestamps_agree(Some(a), Some(b)),
+        _ => false,
+    }
+}
+
+fn parse_audio_start(text: &str) -> Result<Option<f64>, String> {
+    let value = text.trim();
+    if value.is_empty() || value == "N/A" {
+        return Ok(None);
+    }
+    let parsed = value
+        .parse::<f64>()
+        .map_err(|_| "invalid audio start_time".to_owned())?;
+    if !parsed.is_finite() {
+        return Err("nonfinite audio start_time".into());
+    }
+    Ok(Some(parsed))
+}
+
 fn probe_audio_start_time(ffprobe: &str, path: &Path) -> Result<Option<f64>, String> {
     let (ok, _code, stdout, _stderr) = run_command(Command::new(ffprobe).args([
         "-v",
@@ -404,13 +425,51 @@ fn probe_audio_start_time(ffprobe: &str, path: &Path) -> Result<Option<f64>, Str
     }
     let text = String::from_utf8_lossy(&stdout);
     let value = text.lines().next().map(str::trim).unwrap_or("");
-    if value.is_empty() || value == "N/A" {
-        return Ok(None);
+    parse_audio_start(value)
+}
+
+fn probe_audio_packet_time(ffprobe: &str, path: &Path) -> Result<Option<f64>, String> {
+    let (ok, _code, stdout, _stderr) = run_command(Command::new(ffprobe).args([
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "packet=pts_time",
+        "-of",
+        "default=nw=1:nk=1",
+        "-read_intervals",
+        "%+#1",
+        &path.to_string_lossy(),
+    ]))?;
+    if !ok {
+        return Err("ffprobe audio packet timestamp failed".into());
     }
-    value
-        .parse::<f64>()
-        .map(Some)
-        .map_err(|_| "invalid audio start_time".into())
+    let text = String::from_utf8_lossy(&stdout);
+    let Some(value) = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && *line != "N/A")
+    else {
+        return Ok(None);
+    };
+    parse_audio_start(value)
+}
+
+fn probe_observed_audio_start(
+    ffprobe: &str,
+    path: &Path,
+    known_origin: Option<f64>,
+) -> Result<Option<f64>, String> {
+    let stream = probe_audio_start_time(ffprobe, path)?;
+    if stream.is_some() {
+        return Ok(stream);
+    }
+    let packet = probe_audio_packet_time(ffprobe, path)?;
+    Ok(stream
+        .or(packet)
+        .or(known_origin)
+        .filter(|value| value.is_finite()))
 }
 
 fn verify_audio_alignment(
@@ -438,10 +497,10 @@ fn verify_audio_alignment(
     let best_lag = match lag {
         AudioLag::Clear(value) => value,
         AudioLag::Ambiguous => {
-            let encoded_start = probe_audio_start_time(ffprobe, video)?;
-            let reference_start = probe_audio_start_time(ffprobe, reference_wav)?;
-            if !timestamps_agree(encoded_start, reference_start) {
-                return Err("ambiguous silent audio alignment with mismatched timestamps".into());
+            let encoded_start = probe_observed_audio_start(ffprobe, video, None)?;
+            let reference_start = probe_observed_audio_start(ffprobe, reference_wav, Some(0.0))?;
+            if !observed_timestamps_agree(encoded_start, reference_start) {
+                return Err("ambiguous audio alignment has no observed agreeing timestamps".into());
             }
             0
         }
@@ -952,5 +1011,113 @@ mod tests {
         assert!(timestamps_agree(None, None));
         assert!(!timestamps_agree(Some(0.0), Some(0.01)));
         assert!(!timestamps_agree(Some(0.0), None));
+    }
+    #[test]
+    fn ambiguous_audio_requires_observed_alignment() {
+        let silent = vec![0_i32; 1_600];
+        assert_eq!(best_audio_lag(&silent, &silent), Ok(AudioLag::Ambiguous));
+        let periodic = sine(0, 96_000, 96_000);
+        assert_eq!(
+            best_audio_lag(&periodic, &periodic),
+            Ok(AudioLag::Ambiguous)
+        );
+        let reference = tone(4_800, 24_000, 96_000);
+        let mut decoded = vec![0_i32; 96_000];
+        for (index, sample) in reference.iter().copied().enumerate() {
+            if let Some(slot) = decoded.get_mut(index + 2_000) {
+                *slot = sample;
+            }
+        }
+        assert!(matches!(
+            best_audio_lag(&reference, &decoded),
+            Ok(AudioLag::Clear(lag)) if lag.abs() > 1_600
+        ));
+        assert!(observed_timestamps_agree(Some(0.0), Some(0.0)));
+        assert!(!observed_timestamps_agree(None, None));
+        assert!(!observed_timestamps_agree(Some(0.0), None));
+        assert!(!observed_timestamps_agree(Some(f64::NAN), Some(0.0)));
+        assert!(!observed_timestamps_agree(Some(0.0), Some(f64::INFINITY)));
+        assert!(!observed_timestamps_agree(Some(0.0), Some(0.01)));
+        assert_eq!(parse_audio_start("N/A"), Ok(None));
+        assert_eq!(parse_audio_start(""), Ok(None));
+        assert!(parse_audio_start("NaN").is_err());
+        assert!(parse_audio_start("inf").is_err());
+        assert_eq!(parse_audio_start("0.02"), Ok(Some(0.02)));
+        // Keep the legacy comparator test's equality behavior; call sites require evidence first.
+        assert!(timestamps_agree(None, None));
+        assert!(!observed_timestamps_agree(None, None));
+    }
+
+    fn fake_audio_tools(
+        root: &Path,
+        stream_line: &str,
+        video_packet: &str,
+        bed_packet: &str,
+    ) -> Result<(String, String), String> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ffmpeg = root.join("fake-ffmpeg.sh");
+        std::fs::write(
+            &ffmpeg,
+            "#!/bin/sh\ndd if=/dev/zero bs=6400 count=1 2>/dev/null\n",
+        )
+        .map_err(|err| format!("ffmpeg script: {err}"))?;
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755))
+            .map_err(|err| format!("ffmpeg chmod: {err}"))?;
+        let ffprobe = root.join("fake-ffprobe.sh");
+        let script = format!(
+            "#!/bin/sh\nentry=\"\"; path=\"\"; prev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"-show_entries\" ]; then entry=\"$a\"; fi\n  prev=\"$a\"; path=\"$a\"\ndone\ncase \"$path\" in\n  *video*) if [ \"$entry\" = \"stream=start_time\" ]; then printf '%s\\n' \"{stream_line}\"; else printf '%s\\n' \"{video_packet}\"; fi ;;\n  *) if [ \"$entry\" = \"stream=start_time\" ]; then printf 'N/A\\n'; else printf '%s\\n' \"{bed_packet}\"; fi ;;\nesac\n"
+        );
+        std::fs::write(&ffprobe, script).map_err(|err| format!("ffprobe script: {err}"))?;
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755))
+            .map_err(|err| format!("ffprobe chmod: {err}"))?;
+        Ok((
+            ffmpeg.to_string_lossy().into_owned(),
+            ffprobe.to_string_lossy().into_owned(),
+        ))
+    }
+
+    #[test]
+    fn ambiguous_audio_call_site_requires_observed_agreement() -> Result<(), String> {
+        let cases = [
+            ("N/A", "N/A", "N/A", Err("no observed agreeing timestamps")),
+            ("N/A", "0.000000", "0.000000", Ok((0, 1600))),
+            (
+                "N/A",
+                "0.000000",
+                "0.010000",
+                Err("no observed agreeing timestamps"),
+            ),
+            (
+                "NaN",
+                "0.000000",
+                "0.000000",
+                Err("nonfinite audio start_time"),
+            ),
+        ];
+        for (index, (stream, video_packet, bed_packet, expected)) in cases.into_iter().enumerate() {
+            let root = std::env::temp_dir().join(format!(
+                "motion-audio-eval-case-{}-{index}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).map_err(|err| format!("case dir: {err}"))?;
+            let (ffmpeg, ffprobe) = fake_audio_tools(&root, stream, video_packet, bed_packet)?;
+            let video = root.join("video.mp4");
+            let bed = root.join("bed.wav");
+            std::fs::write(&video, b"video").map_err(|err| format!("video: {err}"))?;
+            std::fs::write(&bed, b"bed").map_err(|err| format!("bed: {err}"))?;
+            let actual = verify_audio_alignment(&ffmpeg, &ffprobe, &video, &bed, 1);
+            match expected {
+                Ok((lag, samples)) => {
+                    assert_eq!(actual, Ok((lag, samples)), "case {index}");
+                }
+                Err(fragment) => {
+                    let message = actual.err().unwrap_or_default();
+                    assert!(message.contains(fragment), "case {index}: {message}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        Ok(())
     }
 }

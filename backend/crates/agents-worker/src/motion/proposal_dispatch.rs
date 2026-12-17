@@ -12,14 +12,18 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::files::{DispatchFileError, revalidate_dispatch_version_files};
 use super::proposal_scope::{
     ScopePlan, StoredSelectedThread, build_context, build_scope_plan, load_selected_threads,
 };
 use super::proposal_validate::ProposalFlags;
+use super::switches::MotionSwitches;
 
 #[derive(Debug)]
 pub(crate) enum RebuildError {
     Stale(&'static str),
+    Failed(&'static str, &'static str),
+    Paused,
     Internal,
 }
 
@@ -83,17 +87,37 @@ pub(crate) async fn rebuild_dispatch_context(
         .await
         .map_err(|_| RebuildError::Internal)?;
 
-    let live: Option<String> = sqlx::query_scalar(
-        "SELECT kind FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+    type LivePrism = (String, i32, Option<i32>, Option<String>);
+    let live: Option<LivePrism> = sqlx::query_as(
+        "SELECT p.kind, p.latest_version, prism_current_version(p.tenant_id, p.id), \
+                v.validation_status \
+         FROM prisms p \
+         LEFT JOIN prism_versions v \
+           ON v.tenant_id = p.tenant_id AND v.prism_id = p.id AND v.version = $3 \
+         WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
     )
     .bind(tenant_uuid)
     .bind(prism_id)
+    .bind(base_version)
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| RebuildError::Internal)?;
-    if live.as_deref() != Some("motion") {
+    let Some((kind, latest_version, current_version, validation_status)) = live else {
         return Err(RebuildError::Stale(
             "The film is no longer available. Request a new proposal.",
+        ));
+    };
+    if kind != "motion" {
+        return Err(RebuildError::Stale(
+            "The film is no longer available. Request a new proposal.",
+        ));
+    }
+    if latest_version != base_version
+        || current_version != Some(base_version)
+        || validation_status.as_deref() != Some("ok")
+    {
+        return Err(RebuildError::Stale(
+            "The base version is no longer the validated head. Request a new proposal.",
         ));
     }
     for (action, level) in [("view", AccessLevel::View), ("edit", AccessLevel::Edit)] {
@@ -190,6 +214,31 @@ pub(crate) async fn rebuild_dispatch_context(
         },
     )
     .map_err(|_| RebuildError::Stale("The base version is no longer available."))?;
+    match revalidate_dispatch_version_files(
+        tx.conn(),
+        tenant_uuid,
+        prism_id,
+        base_version,
+        &base_scene,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(
+            DispatchFileError::Expired | DispatchFileError::Denied | DispatchFileError::Mismatch,
+        ) => {
+            return Err(RebuildError::Stale(
+                "An approved asset is no longer authorized. Request a new proposal.",
+            ));
+        }
+        Err(DispatchFileError::NotFound) => {
+            return Err(RebuildError::Failed(
+                "asset_unavailable",
+                "An approved asset is no longer available.",
+            ));
+        }
+        Err(DispatchFileError::Internal) => return Err(RebuildError::Internal),
+    }
     let selected = load_selected_threads(
         tx.conn(),
         tenant_uuid,
@@ -231,6 +280,10 @@ pub(crate) async fn rebuild_dispatch_context(
         RebuildError::Stale("The proposal context could not be rebuilt. Request a new proposal.")
     })?;
     let context_text = serde_json::to_string(&context).map_err(|_| RebuildError::Internal)?;
+    if !MotionSwitches::from_env(tenant_uuid).proposals {
+        tx.rollback().await.map_err(|_| RebuildError::Internal)?;
+        return Err(RebuildError::Paused);
+    }
     tx.commit().await.map_err(|_| RebuildError::Internal)?;
     Ok(DispatchContext {
         context_text,

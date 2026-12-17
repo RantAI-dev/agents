@@ -1,29 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { errorEnvelope } from "../../../lib/testing";
+import { errorEnvelope, json } from "../../../lib/testing";
 import { MotionReviewPanel } from "./MotionReviewPanel";
-import { MotionRevisePanel } from "./MotionRevisePanel";
+import { acknowledge, panel, ready, revising, sent } from "./reviseTestKit";
 import { ALL_ON, resetMotionSwitches } from "./switches";
-import { type ProposalScript, proposalOf, proposalRoute } from "./testProposals";
-import { placedRoot, reviewHarness, settle, versionOf } from "./testScenes";
-
-function revising(script: Partial<ProposalScript> = {}, opts: { version?: number } = {}) {
-  const h = reviewHarness({
-    versions: [versionOf(1), versionOf(2)],
-    version: opts.version ?? 2,
-    route: proposalRoute({ polls: [proposalOf("ready")], ...script }),
-  });
-  h.state.comments = [
-    placedRoot("r1", "Say it warmer", { version: 2, layerId: "reveal_headline" }),
-    placedRoot("r2", "Bluer can", { version: 2, layerId: "reveal_can" }),
-  ];
-  return h;
-}
-
-const panel = (h: ReturnType<typeof revising>) =>
-  renderToStaticMarkup(<MotionRevisePanel review={h.snap()} />);
-const sent = (h: ReturnType<typeof revising>, method: string, part: string) =>
-  h.seen.filter((r) => r.method === method && r.path.includes(part));
+import { proposalOf, proposalRoute } from "./testProposals";
+import { placedRoot, reviewHarness, versionOf } from "./testScenes";
 
 describe("choosing notes for the agent", () => {
   test("up to eight open, placed notes on the latest version; every refusal says why", () => {
@@ -230,21 +212,10 @@ describe("the request and its preview", () => {
   });
 });
 
-async function ready(script: Partial<ProposalScript> = {}) {
-  const h = revising(script);
-  h.snap().revise.toggle("r1");
-  h.snap().revise.review();
-  await h.snap().revise.submit();
-  const off = h.store.attach();
-  await h.tick();
-  off();
-  expect(h.snap().revise.stage).toBe("ready");
-  return h;
-}
-
 describe("accepting or discarding a preview", () => {
   test("accept sends the base, the digest and only the notes chosen to resolve", async () => {
     const h = await ready();
+    acknowledge(h);
     h.snap().revise.toggleResolve("r1");
     expect(panel(h)).toContain("No notes will be resolved.");
     h.snap().revise.toggleResolve("r1");
@@ -263,6 +234,7 @@ describe("accepting or discarding a preview", () => {
 
   test("a refused accept keeps the comparison, explains, and restarts only when asked", async () => {
     const h = await ready({ acceptError: errorEnvelope(409, "prism_conflict", "x") });
+    acknowledge(h);
     await h.snap().revise.accept();
     expect(h.state.saved).toEqual([]);
     expect(h.snap().revise.stage).toBe("ready");
@@ -272,6 +244,41 @@ describe("accepting or discarding a preview", () => {
     await h.snap().revise.restart();
     expect(sent(h, "DELETE", "/motion/proposals/pr1")).toHaveLength(1);
     expect(h.state.showLatest).toBe(1);
+  });
+
+  test("leaving the comparison keeps the candidate, draft and discussion; reopening and discard work", async () => {
+    const h = await ready();
+    const proposal = h.snap().revise.proposal;
+    h.snap().bindFreeze(() => ({ version: 2, buildKey: "p:2", frame: 72 }));
+    h.snap().compose();
+    h.snap().edit({ text: "Keep this note open." });
+    const key = h.snap().draft?.key ?? "";
+    const comments = h.state.comments.length;
+    const p = proposal;
+    if (!p) throw new Error("proposal missing");
+
+    h.snap().revise.leaveCompare();
+    expect(h.snap().revise.comparing).toBe(false);
+    expect(h.snap().revise.stage).toBe("ready");
+    expect(h.snap().revise.proposal).toBe(p);
+    expect(h.snap().draft?.text).toBe("Keep this note open.");
+    expect(h.snap().draft?.key).toBe(key);
+    expect(h.state.comments).toHaveLength(comments);
+    expect(h.state.saved).toEqual([]);
+    expect(sent(h, "POST", "/accept")).toHaveLength(0);
+    expect(sent(h, "DELETE", "/proposals")).toHaveLength(0);
+    const left = panel(h);
+    expect(left).toContain("Compare again");
+    expect(left).toContain("Discard");
+    expect(left).toMatch(/<button[^>]*disabled=""[^>]*>Accept as v3/);
+
+    h.snap().revise.showCompare();
+    expect(h.snap().revise.comparing).toBe(true);
+    expect(panel(h)).not.toContain("Compare again");
+    await h.snap().revise.discard();
+    expect(sent(h, "DELETE", "/proposals/pr1")).toHaveLength(1);
+    expect(h.snap().revise.stage).toBe("select");
+    expect(h.snap().draft?.text).toBe("Keep this note open.");
   });
 
   test("discard drops the candidate on the server and leaves the film as it was", async () => {

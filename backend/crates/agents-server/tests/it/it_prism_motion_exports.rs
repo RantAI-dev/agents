@@ -82,6 +82,9 @@ impl Drop for Fx {
 
 impl Fx {
     pub(crate) async fn new(suffix: &str) -> Result<Option<Self>, Box<dyn Error>> {
+        if !enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),

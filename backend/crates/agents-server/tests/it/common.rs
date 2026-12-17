@@ -336,6 +336,50 @@ pub async fn grant_admin(pool: &DbPool, tenant: TenantId, user: UserId) -> TestR
     Ok(())
 }
 
+/// Explicit opt-in for Motion pilot capabilities inside integration test processes only.
+/// Production binaries keep the switches off unless their own environment opts in.
+pub(crate) fn motion_pilots_on(command: &mut tokio::process::Command) {
+    command.env("MOTION_TEST_PILOTS", "1");
+    for var in [
+        "MOTION_AUTHORING",
+        "MOTION_REVIEW",
+        "MOTION_PROPOSALS",
+        "MOTION_EXPORT",
+    ] {
+        command.env(var, "on");
+    }
+}
+
+/// Re-executes the current test with explicit Motion pilot opt-in unless already in that child.
+pub(crate) async fn enter_motion_enabled_test() -> TestResult<bool> {
+    if std::env::var("MOTION_TEST_PILOTS").ok().as_deref() == Some("1") {
+        return Ok(true);
+    }
+    if pg_urls().is_none() {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(false);
+    }
+    let test_name = std::thread::current()
+        .name()
+        .ok_or("test thread is unnamed")?
+        .to_owned();
+    let exe = std::env::current_exe()?;
+    let mut command = tokio::process::Command::new(exe);
+    command.args([test_name.as_str(), "--exact", "--nocapture"]);
+    motion_pilots_on(&mut command);
+    let output = command.output().await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "motion-enabled test child {test_name} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    Ok(false)
+}
+
 /// Re-executes the current integration test in a child process with the supplied environment.
 /// Returns `true` inside the child, `false` after a parent child run succeeded, or `false` when
 /// the database is unconfigured outside CI.
@@ -359,6 +403,7 @@ pub(crate) async fn enter_child_with_env(
     command
         .args([test_name, "--nocapture"])
         .env(flag, test_name);
+    motion_pilots_on(&mut command);
     for (key, value) in envs {
         command.env(key, value);
     }

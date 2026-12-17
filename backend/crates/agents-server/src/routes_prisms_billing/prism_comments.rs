@@ -170,12 +170,6 @@ async fn create_prism_comment(
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         let is_motion_prism = prism_kind == "motion";
-        if is_motion_prism {
-            super::motion_gate::require_motion_capability(
-                agents_worker::motion::MotionCapability::Review,
-                principal.tenant_id,
-            )?;
-        }
         if !is_motion_prism && parsed_kind == "motion" {
             return Err(invalid());
         }
@@ -251,6 +245,12 @@ async fn create_prism_comment(
                 && let Some(replay) = idempotency::begin(tx.conn(), tenant, scope).await?
             {
                 return Ok(idempotency::replay_response(replay));
+            }
+            if is_motion_prism {
+                super::motion_gate::require_motion_capability(
+                    agents_worker::motion::MotionCapability::Review,
+                    principal.tenant_id,
+                )?;
             }
             let (author_label, author_email) =
                 member_author(tx.conn(), principal.user_id.as_uuid()).await?;
@@ -365,6 +365,12 @@ async fn create_prism_comment(
             && let Some(replay) = idempotency::begin(tx.conn(), tenant, scope).await?
         {
             return Ok(idempotency::replay_response(replay));
+        }
+        if motion {
+            super::motion_gate::require_motion_capability(
+                agents_worker::motion::MotionCapability::Review,
+                principal.tenant_id,
+            )?;
         }
         let (author_label, author_email) =
             member_author(tx.conn(), principal.user_id.as_uuid()).await?;

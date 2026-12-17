@@ -7,6 +7,7 @@ import {
   type SideHandle,
   changeRange,
   changedOutlines,
+  compareEscapeDecision,
   createCompareSync,
   firstChanged,
   inFrames,
@@ -39,6 +40,7 @@ describe("M07 Before and After stay on one frame", () => {
     sync.seek(42);
     expect(before.calls.at(-1)).toBe("seek 42");
     expect(after.calls.at(-1)).toBe("seek 42");
+    sync.report("after", { frame: 42, playing: false, ready: true, exact: true, pending: false });
 
     sync.play(null);
     expect(after.calls.at(-1)).toBe("play");
@@ -61,6 +63,67 @@ describe("M07 Before and After stay on one frame", () => {
     sync.seek(10);
     sync.report("before", { frame: 99, playing: false, ready: true });
     expect(sync.frame).toBe(10);
+  });
+
+  test("N06 stale reports never overwrite a pending seek and live playback still advances", () => {
+    const sync = createCompareSync("after", (f) => f);
+    const after = fakeSide();
+    sync.seek(159);
+    sync.report("after", { frame: 0, playing: false, ready: false });
+    sync.register("after", after.handle);
+    expect(after.calls).toEqual(["seek 159"]);
+    // A stale ready frame and a non-exact pending frame cannot settle the requested 159.
+    sync.report("after", {
+      frame: 20,
+      playing: false,
+      ready: true,
+      exact: true,
+      pending: false,
+    });
+    expect(sync.frame).toBe(159);
+    sync.seek(159);
+    sync.report("after", {
+      frame: 159,
+      playing: false,
+      ready: true,
+      exact: false,
+      pending: false,
+    });
+    expect(sync.frame).toBe(159);
+    sync.report("after", {
+      frame: 159,
+      playing: false,
+      ready: true,
+      exact: true,
+      pending: true,
+    });
+    expect(sync.frame).toBe(159);
+    // Positive control: the first exact visible paint settles it at the requested changed frame.
+    sync.report("after", {
+      frame: 159,
+      playing: false,
+      ready: true,
+      exact: true,
+      pending: false,
+    });
+    expect(sync.frame).toBe(159);
+    // Live playback keeps updating once the pending seek has landed.
+    sync.play(null);
+    sync.report("after", {
+      frame: 160,
+      playing: true,
+      ready: true,
+      exact: false,
+      pending: true,
+    });
+    sync.report("after", {
+      frame: 161,
+      playing: true,
+      ready: true,
+      exact: false,
+      pending: true,
+    });
+    expect(sync.frame).toBe(161);
   });
 
   test("Play change spans every affected frame with a short lead on each side", () => {
@@ -134,6 +197,77 @@ describe("M07 the comparison on screen", () => {
     expect(html).toContain("invalid_color");
   });
 
+  test("escape_leaves_compare_without_destroying_work", async () => {
+    // Nested picker consumes Escape; only a second, unhandled Escape leaves the comparison.
+    expect(compareEscapeDecision({ defaultPrevented: false, nestedPicker: true })).toBe("ignore");
+    expect(compareEscapeDecision({ defaultPrevented: true, nestedPicker: false })).toBe("ignore");
+    expect(compareEscapeDecision({ defaultPrevented: false, nestedPicker: false })).toBe("leave");
+
+    const h = reviewHarness({
+      versions: [versionOf(1), versionOf(2)],
+      version: 2,
+      route: proposalRoute({ polls: [proposalOf("ready")] }),
+    });
+    h.state.comments = [placedRoot("r1", "Say it warmer", { version: 2 })];
+    const off = h.store.attach();
+    h.snap().revise.toggle("r1");
+    h.snap().revise.review();
+    await h.snap().revise.submit();
+    await h.tick();
+    off();
+    const body = JSON.stringify(reviewFilm());
+    const saved = versionOf(2);
+    const before = renderToStaticMarkup(
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={saved.motionIdentity}
+        contentSha256={saved.contentSha256}
+      />,
+    );
+    expect(before).toContain("compare v2 with the preview");
+
+    const proposal = h.snap().revise.proposal;
+    h.snap().revise.leaveCompare();
+    expect(h.snap().revise.comparing).toBe(false);
+    expect(h.snap().revise.stage).toBe("ready");
+    expect(h.snap().revise.proposal).toBe(proposal);
+    expect(h.snap().revise.compare).not.toBeNull();
+    expect(h.state.comments).toHaveLength(1);
+    expect(h.seen.filter((r) => r.method === "POST" || r.method === "DELETE")).toHaveLength(1);
+    const left = renderToStaticMarkup(
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={saved.motionIdentity}
+        contentSha256={saved.contentSha256}
+      />,
+    );
+    expect(left).not.toContain("compare v2 with the preview");
+    expect(left).toContain("Sola player");
+
+    h.snap().revise.showCompare();
+    expect(h.snap().revise.comparing).toBe(true);
+    const reopened = renderToStaticMarkup(
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={saved.motionIdentity}
+        contentSha256={saved.contentSha256}
+      />,
+    );
+    expect(reopened).toContain("compare v2 with the preview");
+  });
+
   test("a ready proposal replaces the player with the comparison on its base version", async () => {
     const h = reviewHarness({
       versions: [versionOf(1), versionOf(2)],
@@ -149,7 +283,15 @@ describe("M07 the comparison on screen", () => {
     off();
     const body = JSON.stringify(reviewFilm());
     const html = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={versionOf(2).motionIdentity}
+        contentSha256={versionOf(2).contentSha256}
+      />,
     );
     expect(html).toContain("After · v3");
     expect(html).toContain("compare v2 with the preview");
@@ -157,7 +299,15 @@ describe("M07 the comparison on screen", () => {
     // Another version on screen never shows this preview.
     h.state.version = 1;
     const other = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={1} review={h.snap()} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={1}
+        review={h.snap()}
+        motionIdentity={versionOf(1).motionIdentity}
+        contentSha256={versionOf(1).contentSha256}
+      />,
     );
     expect(other).not.toContain("After · v3");
   });

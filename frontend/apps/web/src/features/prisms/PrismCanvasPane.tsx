@@ -7,6 +7,14 @@ import { PrismCanvas } from "./PrismCanvas";
 import { CodeView } from "./SourceViews";
 import { CanvasGlyph, KIND_GLYPHS } from "./canvasGlyphs";
 import { MotionBuilding } from "./motion/MotionPreview";
+import { useMotionEngine } from "./motion/engine";
+import {
+  engineIdentityKey,
+  identityContextKey,
+  identityScopeKey,
+  useIdentityRefresh,
+} from "./motion/identityRefresh";
+import { latestVersion } from "./prismModel";
 import type { FixRequest } from "./prismRuntime";
 
 /** What the chat's split pane shows: a saved Prism version, or an artifact still streaming. */
@@ -61,6 +69,40 @@ function LiveCanvas({
   const [selected, setSelected] = useState<number | null>(version);
   const [refetch, setRefetch] = useState(0);
   const shown = useRef<string | null>(initialDetail?.prism.id ?? null);
+  const engine = useMotionEngine();
+  const readyDetail = detail.kind === "ready" ? detail.data : null;
+  const shownVersion = readyDetail ? (selected ?? latestVersion(readyDetail)?.version ?? 0) : 0;
+  const shownRecord = readyDetail?.versions.find((v) => v.version === shownVersion);
+  const identityRefresh = useIdentityRefresh({
+    identity: shownRecord?.motionIdentity,
+    key: identityContextKey([
+      identityScopeKey(api),
+      prismId,
+      shownVersion,
+      shownRecord?.contentSha256,
+      engineIdentityKey(engine),
+    ]),
+    load: async () => {
+      const next = await api.getPrism(prismId);
+      return (
+        next.versions.find(
+          (v) => v.version === shownVersion && v.contentSha256 === shownRecord?.contentSha256,
+        )?.motionIdentity ?? null
+      );
+    },
+    accept: (identity) =>
+      identity.version === shownVersion && identity.sourceSha256 === shownRecord?.contentSha256,
+    onLoaded: (identity) =>
+      setDetail((prev) => {
+        if (prev.kind !== "ready" || prev.data.prism.id !== prismId) return prev;
+        const versions = prev.data.versions.map((v) =>
+          v.version === shownVersion && v.contentSha256 === identity.sourceSha256
+            ? { ...v, motionIdentity: identity }
+            : v,
+        );
+        return { ...prev, data: { ...prev.data, versions } };
+      }),
+  });
 
   useEffect(() => setSelected(version), [version]);
   useEffect(() => {
@@ -122,6 +164,7 @@ function LiveCanvas({
       onExpand={onExpand ? () => onExpand(prismId) : undefined}
       onFix={onFix}
       fileUrl={fileUrl}
+      identityRefresh={identityRefresh}
       onVersionsChanged={(v) => {
         setRefetch((n) => n + 1);
         setSelected(v);

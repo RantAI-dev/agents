@@ -1,7 +1,8 @@
 //! Pilot capability switches read from the server environment.
 //!
-//! Each variable is `on` (the default), `off`, or a comma-separated list of tenant UUIDs. A
-//! malformed value fails closed. Reads are always outside these switches; only new work is gated.
+//! Each variable must explicitly opt in with `on` or a comma-separated list of tenant UUIDs;
+//! `off`, unset, blank, malformed and unlisted values fail closed. Reads are always outside these
+//! switches; only new work is gated.
 
 use uuid::Uuid;
 
@@ -59,7 +60,7 @@ impl MotionSwitches {
 pub fn capability_enabled(capability: MotionCapability, tenant_id: Uuid) -> bool {
     match std::env::var(capability.env_var()) {
         Ok(raw) => parse_switch(&raw, tenant_id),
-        Err(_) => true,
+        Err(_) => false,
     }
 }
 
@@ -96,12 +97,15 @@ pub fn parse_staff_list(raw: &str, user_id: Uuid) -> bool {
     matched
 }
 
-/// Parses one switch value for a tenant. Unset/blank defaults on; malformed values fail closed.
+/// Parses one switch value for a tenant. Unset/blank/malformed values fail closed.
 #[must_use]
 pub fn parse_switch(raw: &str, tenant_id: Uuid) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("on") {
+    if trimmed.eq_ignore_ascii_case("on") {
         return true;
+    }
+    if trimmed.is_empty() {
+        return false;
     }
     if trimmed.eq_ignore_ascii_case("off") {
         return false;
@@ -128,12 +132,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parsing_supports_default_on_off_and_tenant_lists() {
+    fn parsing_requires_explicit_on_or_tenant_list() {
         let tenant = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
         let other = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
 
-        assert!(parse_switch("", tenant));
-        assert!(parse_switch("  ", tenant));
+        assert!(!parse_switch("", tenant));
+        assert!(!parse_switch("  ", tenant));
         assert!(parse_switch("on", tenant));
         assert!(parse_switch("ON", tenant));
         assert!(!parse_switch("off", tenant));

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
-use agents_kernel::{ApiError, ErrorCode, PrismId, UserId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, PrismId, UserId};
 use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -19,9 +19,10 @@ use super::dto::PrismVersionDto;
 use super::idempotency;
 use super::motion_proposal_dto::{
     AcceptMotionProposalRequest, CreateMotionProposalRequest, MotionProposalCreatedDto,
-    MotionProposalDto, MotionProposalOutcomeDto, MotionProposalThreadRef,
+    MotionProposalDto, MotionProposalOutcomeDto,
 };
 use super::motion_proposal_generate::{RETRY_AFTER_MS, spawn_generation};
+use super::motion_proposal_input::{invalid, validate_instruction, validate_thread_refs};
 use super::motion_proposal_store::{
     EXPIRABLE_STATES, expire_if_needed, expire_proposal_if_due, load_proposal, proposal_dto,
 };
@@ -32,14 +33,10 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
 use agents_worker::motion::{
-    MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, MotionSwitches, PROPOSAL_TTL_HOURS, ProposalFlags,
-    StoredSelectedThread, build_context, build_scope_plan, load_selected_threads, normalize_scope,
-    prepare_candidate, promote_verified_proposal, proposal_visual_proof_in_conn,
+    MotionSwitches, PROPOSAL_TTL_HOURS, ProposalFlags, StoredSelectedThread, build_context,
+    build_scope_plan, load_selected_threads, normalize_scope, prepare_candidate,
+    promote_verified_proposal, proposal_visual_proof_in_conn,
 };
-
-fn invalid() -> ApiError {
-    ApiError::new(ErrorCode::InvalidRequest)
-}
 
 pub(super) async fn require_proposal_editor(
     tx: &mut agents_db::TenantTx<'_>,
@@ -47,32 +44,6 @@ pub(super) async fn require_proposal_editor(
     prism_id: Uuid,
 ) -> Result<(), ApiError> {
     super::shared::require_prism_edit(tx, user_id, prism_id).await
-}
-
-fn validate_thread_refs(refs: &[MotionProposalThreadRef]) -> Result<(), ApiError> {
-    if refs.is_empty() || refs.len() > MAX_PROPOSAL_THREADS {
-        return Err(invalid());
-    }
-    let mut seen = BTreeSet::new();
-    for reference in refs {
-        if reference.thread_revision <= 0
-            || reference.placement_revision <= 0
-            || !seen.insert(reference.root_id)
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(())
-}
-
-fn validate_instruction(raw: Option<&str>) -> Result<Option<String>, ApiError> {
-    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
-        return Ok(None);
-    };
-    if text.chars().count() > MAX_INSTRUCTION_CHARS {
-        return Err(invalid());
-    }
-    Ok(Some(text.to_owned()))
 }
 
 pub(super) fn version_model_or_default(
@@ -113,10 +84,6 @@ async fn create_motion_proposal(
     };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        super::motion_gate::require_motion_capability(
-            agents_worker::motion::MotionCapability::Proposals,
-            principal.tenant_id,
-        )?;
         if req.expected_base_version <= 0 {
             return Err(invalid());
         }
@@ -128,17 +95,6 @@ async fn create_motion_proposal(
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_proposal_editor(&mut tx, principal.user_id, id).await?;
-        let payload = serde_json::to_value(&req).map_err(|_| internal())?;
-        let scope_key = idempotency::Scope {
-            actor: format!("user:{}", principal.user_id.as_uuid()),
-            action: "prism.motion.proposal.create",
-            resource: format!("prism:{id}"),
-            key,
-            request_sha256: idempotency::request_hash(&payload)?,
-        };
-        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
-            return Ok(idempotency::replay_response(replay));
-        }
         let prism_row: Option<(String, i32)> = sqlx::query_as(
             "SELECT kind, latest_version FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
@@ -154,6 +110,21 @@ async fn create_motion_proposal(
         if kind != "motion" {
             return Err(invalid());
         }
+        let payload = serde_json::to_value(&req).map_err(|_| internal())?;
+        let scope_key = idempotency::Scope {
+            actor: format!("user:{}", principal.user_id.as_uuid()),
+            action: "prism.motion.proposal.create",
+            resource: format!("prism:{id}"),
+            key,
+            request_sha256: idempotency::request_hash(&payload)?,
+        };
+        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
+            return Ok(idempotency::replay_response(replay));
+        }
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Proposals,
+            principal.tenant_id,
+        )?;
         if latest_version != req.expected_base_version {
             return Err(ApiError::new(ErrorCode::PrismConflict)
                 .details(json!({ "latestVersion": latest_version })));
@@ -514,10 +485,6 @@ async fn accept_motion_proposal(
     };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        super::motion_gate::require_motion_capability(
-            agents_worker::motion::MotionCapability::Proposals,
-            principal.tenant_id,
-        )?;
         if req.expected_base_version <= 0 || !is_digest(&req.candidate_digest) {
             return Err(invalid());
         }
@@ -534,22 +501,6 @@ async fn accept_motion_proposal(
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_proposal_editor(&mut tx, principal.user_id, id).await?;
-        let payload = json!({
-            "proposalId": proposal_id,
-            "expectedBaseVersion": req.expected_base_version,
-            "candidateDigest": req.candidate_digest,
-            "resolveRootIds": req.resolve_root_ids,
-        });
-        let scope_key = idempotency::Scope {
-            actor: format!("user:{}", principal.user_id.as_uuid()),
-            action: "prism.motion.proposal.accept",
-            resource: format!("prism:{id}:proposal:{proposal_id}"),
-            key,
-            request_sha256: idempotency::request_hash(&payload)?,
-        };
-        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
-            return Ok(idempotency::replay_response(replay));
-        }
         let prism_row: Option<(String, i32, Option<Uuid>)> = sqlx::query_as(
             "SELECT kind, latest_version, design_system_id FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -565,6 +516,33 @@ async fn accept_motion_proposal(
         if kind != "motion" {
             return Err(invalid());
         }
+        let payload = json!({
+            "proposalId": proposal_id,
+            "expectedBaseVersion": req.expected_base_version,
+            "candidateDigest": req.candidate_digest,
+            "resolveRootIds": req.resolve_root_ids,
+        });
+        let scope_key = idempotency::Scope {
+            actor: format!("user:{}", principal.user_id.as_uuid()),
+            action: "prism.motion.proposal.accept",
+            resource: format!("prism:{id}:proposal:{proposal_id}"),
+            key,
+            request_sha256: idempotency::request_hash(&payload)?,
+        };
+        if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope_key).await? {
+            super::motion_proposal_store::require_live_proposal_for_replay(
+                tx.conn(),
+                tenant,
+                id,
+                proposal_id,
+            )
+            .await?;
+            return Ok(idempotency::replay_response(replay));
+        }
+        super::motion_gate::require_motion_capability(
+            agents_worker::motion::MotionCapability::Proposals,
+            principal.tenant_id,
+        )?;
         if latest_version != req.expected_base_version {
             return Err(ApiError::new(ErrorCode::PrismConflict)
                 .details(json!({ "latestVersion": latest_version })));
@@ -866,6 +844,16 @@ async fn accept_motion_proposal(
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Conflict))?;
+        super::motion_version_identity::persist_version_identity(
+            tx.conn(),
+            true,
+            tenant,
+            id,
+            new_version,
+            &manifest.content_sha256,
+            design_snapshot.as_ref(),
+        )
+        .await?;
         agents_worker::motion::store_version_file_grants(
             tx.conn(),
             tenant,
@@ -953,22 +941,22 @@ async fn accept_motion_proposal(
         let resolved_theme =
             agents_sandbox::ResolvedDesignPalette::from_snapshot(design_snapshot.as_ref())
                 .to_var_map();
-        let response = PrismVersionDto {
-            id: version_id,
-            version: new_version,
-            manifest_object_key: manifest.s3_object_key(),
-            content_sha256: manifest.content_sha256,
-            body_content: stored_body,
-            created_at: format_iso_utc(created),
-            entry_file: Some(entry_file),
-            language: None,
-            validation_status: "ok".to_owned(),
-            validation_diagnostics: Vec::new(),
-            repair_status: None,
+        let response = super::motion_version_identity::accepted_version_dto(
+            tx.conn(),
+            tenant,
+            id,
+            version_id,
+            new_version,
+            manifest.s3_object_key(),
+            manifest.content_sha256,
+            stored_body,
+            created,
+            entry_file,
             resolved_theme,
-            model: stored_model.map(ToOwned::to_owned),
-            lineage: lineage_json,
-        };
+            stored_model.map(ToOwned::to_owned),
+            lineage_json,
+        )
+        .await?;
         let body_value = serde_json::to_value(&response).map_err(|_| internal())?;
         idempotency::store(tx.conn(), tenant, &scope_key, 201, &body_value).await?;
         tx.commit().await.map_err(|_| internal())?;

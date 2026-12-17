@@ -64,6 +64,44 @@ pub struct PrismDto {
     pub repair_status: Option<String>,
 }
 
+/// Trustworthy saved-build identity of one Motion version, resolved server-side. A non-ready or
+/// unverifiable saved build stays explicit unavailable and never names the running engine.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotionVersionIdentityDto {
+    pub version: i32,
+    pub state: String,
+    pub engine_fingerprint: Option<String>,
+    pub font_manifest_hash: Option<String>,
+    pub source_sha256: String,
+    pub media_manifest_sha256: Option<String>,
+    pub design_revision: String,
+    pub build_key: Option<String>,
+    pub poster_sha256: Option<String>,
+    pub proof_available: bool,
+    pub legacy_recovered: bool,
+    pub error_code: Option<String>,
+}
+
+impl From<agents_worker::motion::MotionVersionIdentity> for MotionVersionIdentityDto {
+    fn from(value: agents_worker::motion::MotionVersionIdentity) -> Self {
+        Self {
+            version: value.version,
+            state: value.state,
+            engine_fingerprint: value.engine_fingerprint,
+            font_manifest_hash: value.font_manifest_hash,
+            source_sha256: value.source_sha256,
+            media_manifest_sha256: value.media_manifest_sha256,
+            design_revision: value.design_revision,
+            build_key: value.build_key,
+            poster_sha256: value.poster_sha256,
+            proof_available: value.proof_available,
+            legacy_recovered: value.legacy_recovered,
+            error_code: value.error_code,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrismVersionDto {
@@ -102,6 +140,9 @@ pub struct PrismVersionDto {
     /// version, historical rows and versions whose transition could not be recorded.
     #[serde(default)]
     pub lineage: Option<serde_json::Value>,
+    /// Saved-build identity for Motion versions; absent for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_identity: Option<MotionVersionIdentityDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -668,8 +668,12 @@ async fn publish_regeneration(
 
 async fn run_child(test_name: &str, env: &[(&str, String)]) -> Result<(), BoxError> {
     let exe = std::env::current_exe()?;
+    let full_name = std::thread::current()
+        .name()
+        .ok_or("export replay test thread is unnamed")?
+        .to_owned();
     let mut command = tokio::process::Command::new(exe);
-    command.args([test_name, "--nocapture"]);
+    command.args([full_name.as_str(), "--exact", "--nocapture"]);
     for (key, value) in env {
         command.env(key, value);
     }

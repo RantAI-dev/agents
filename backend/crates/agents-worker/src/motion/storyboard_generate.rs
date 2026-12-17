@@ -141,11 +141,18 @@ pub(crate) async fn recover_motion_storyboard_with_store(
     user: UserId,
     storyboard_id: Uuid,
 ) -> GenResult<StoryboardRunOutcome> {
+    if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).authoring {
+        return Ok(StoryboardRunOutcome::Skipped);
+    }
     let claim: Option<(i32, DateTime<Utc>)> = {
         let mut tx = pool
             .begin_tenant(tenant, Some(user))
             .await
             .map_err(|_| "internal")?;
+        if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).authoring {
+            tx.rollback().await.map_err(|_| "internal")?;
+            return Ok(StoryboardRunOutcome::Skipped);
+        }
         let claim: Option<(i32, DateTime<Utc>)> = sqlx::query_as(
             "UPDATE prism_motion_storyboards \
              SET state = 'building', attempts = attempts + 1, claimed_at = now(), \
@@ -227,6 +234,7 @@ async fn generate_claimed(
             mark_failed(pool, tenant, user, storyboard_id, claim, code, diagnostic).await;
             return Ok(StoryboardRunOutcome::Failed);
         }
+        Err(SnapshotError::Paused) => return Ok(StoryboardRunOutcome::Skipped),
         Err(SnapshotError::Internal) => return Err("internal"),
     };
     let user_prompt = format!(
@@ -477,12 +485,22 @@ async fn finish_ready(
     )
     .await
     .map_err(|_| "internal")?;
+    let mut still_hashes = BTreeMap::new();
+    for (asset_id, _source_sha, sha, _, _, _) in &media.still_rows {
+        still_hashes.insert(asset_id.clone(), sha.clone());
+    }
+    let font_manifest = agents_motion::font_manifest_hash();
+    let media_manifest = agents_prism::motion_media_manifest_sha256(&still_hashes);
+    let design_revision =
+        agents_prism::motion_design_revision(snapshot.design_snapshot_json.as_ref());
     sqlx::query(
         "INSERT INTO prism_motion_artifacts \
            (tenant_id, prism_id, version, state, source_sha256, build_key, poster_sha256, \
             poster_width, poster_height, engine_fingerprint, attempts, claimed_at, \
-            created_at, updated_at) \
-         VALUES ($1, $2, 1, 'ready', $3, $4, $5, $6, $7, $8, 1, now(), now(), now())",
+            created_at, updated_at, font_manifest_hash, normalized_media_sha256, \
+            design_revision, approved_at) \
+         VALUES ($1, $2, 1, 'ready', $3, $4, $5, $6, $7, $8, 1, now(), now(), now(), \
+                 $9, $10, $11, now())",
     )
     .bind(tenant_uuid)
     .bind(prism_id)
@@ -492,6 +510,9 @@ async fn finish_ready(
     .bind(i64::from(media.poster_width))
     .bind(i64::from(media.poster_height))
     .bind(agents_motion::ENGINE_FINGERPRINT)
+    .bind(&font_manifest)
+    .bind(&media_manifest)
+    .bind(&design_revision)
     .execute(tx.conn())
     .await
     .map_err(|_| "internal")?;

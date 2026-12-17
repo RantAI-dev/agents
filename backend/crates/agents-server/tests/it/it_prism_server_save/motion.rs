@@ -206,6 +206,7 @@ async fn motion_max_schema_gates_schema2_saves() -> TestResult {
             command
                 .args(["motion_max_schema_gates_schema2_saves", "--nocapture"])
                 .env("MOTION_SCHEMA_SAVE_CHILD", mode);
+            motion_pilots_on(&mut command);
             if mode == "schema2" {
                 command.env("MOTION_MAX_SCHEMA", "2");
             } else {
@@ -339,11 +340,8 @@ async fn motion_explicit_save_is_switch_gated_and_schema_checked_before_insert()
                 ])
                 .env("MOTION_SAVE_CHILD", mode)
                 .env_remove("MOTION_MAX_SCHEMA");
-            if mode == "off" {
-                command.env("MOTION_AUTHORING", "off");
-            } else {
-                command.env_remove("MOTION_AUTHORING");
-            }
+            motion_pilots_on(&mut command);
+            command.env("MOTION_AUTHORING", if mode == "off" { "off" } else { "on" });
             let output = command.output().await?;
             assert!(
                 output.status.success(),

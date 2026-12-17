@@ -114,12 +114,23 @@ export function createMotionReviewStore(
     merged: MotionReview;
   } | null = null;
   const getSnapshot = (): MotionReview => {
-    const c = core.getSnapshot();
-    const d = derived();
+    let c = core.getSnapshot();
+    let d = derived();
     revise.sync({ ...d, views: c.views });
     edit.sync(d);
+    let e = edit.getSnapshot();
+    // Unsaved inspector edits change the shown cut; a saved-cut proof cannot stand in for them.
+    const unsaved = e.ops.length > 0;
+    if ((inputs.unsavedEdits ?? false) !== unsaved) {
+      core.sync({ ...inputs, unsavedEdits: unsaved });
+      inputs = { ...inputs, unsavedEdits: unsaved };
+      c = core.getSnapshot();
+      d = derived();
+      revise.sync({ ...d, views: c.views });
+      edit.sync(d);
+      e = edit.getSnapshot();
+    }
     const r = revise.getSnapshot();
-    const e = edit.getSnapshot();
     const s = motionSwitches();
     if (last && last.c === c && last.r === r && last.e === e && last.s === s) return last.merged;
     const pins = {

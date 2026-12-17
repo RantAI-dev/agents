@@ -1,3 +1,4 @@
+import type { MotionVersionIdentityDto } from "@rantai/api-client";
 import { Button } from "@rantai/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CanvasGlyph } from "../canvasGlyphs";
@@ -5,12 +6,16 @@ import { useFocusReturn } from "../focusReturn";
 import "./motionPlayer.css";
 import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
+import { MotionProofFallback } from "./MotionProofFallback";
+import { VersionIdentityNotice } from "./VersionIdentityNotice";
 import { type SceneCheck, checkNow, savedScene, startEngine, useMotionEngine } from "./engine";
+import type { IdentityRefreshControl } from "./identityRefresh";
 import { renderPoster } from "./posters";
 import type { MotionScene } from "./scene";
 import { nowMs } from "./telemetry";
 import type { MotionReview } from "./useMotionReview";
 import { type MotionMedia, screenStyle } from "./useMotionStage";
+import { type IdentityCheck, checkMotionIdentity, playbackBuildKeyFor } from "./versionIdentity";
 
 export interface MotionPreviewProps {
   body: string;
@@ -19,6 +24,16 @@ export interface MotionPreviewProps {
   version?: number | undefined;
   media?: MotionMedia | undefined;
   review?: MotionReview | undefined;
+  /** The saved-build identity of this exact version; required for a saved version to play. */
+  motionIdentity?: MotionVersionIdentityDto | null | undefined;
+  /** The immutable source digest of this saved version; bound to the identity before playback. */
+  contentSha256?: string | undefined;
+  /** Bounded refresh state for a pending/rendering saved build. */
+  identityRefresh?: IdentityRefreshControl | undefined;
+  /** False while the canvas sits in a hidden tab: no comparison or proof may arm. */
+  active?: boolean | undefined;
+  /** Saved-build fingerprint for confirmed proof stills when the running engine differs. */
+  savedEngineFingerprint?: string | null | undefined;
 }
 
 /**
@@ -32,22 +47,71 @@ export function MotionPreview({
   version = 0,
   media,
   review,
+  motionIdentity,
+  contentSha256,
+  identityRefresh,
+  active = true,
+  savedEngineFingerprint,
 }: MotionPreviewProps) {
   const engine = useMotionEngine();
   // Opening the film starts the first-preview clock: engine, fonts and first exact frame.
   const [opening] = useState<{ at: number | null }>(() => ({ at: nowMs() }));
   const r = review && review.version === version ? review : undefined;
   const player = useRef<HTMLElement>(null);
+  const comparing = Boolean(r?.revise.compare && r.revise.comparing);
   // Leaving the comparison puts focus back on the film, not on the page.
-  useFocusReturn(Boolean(r?.revise.compare), () => player.current);
+  useFocusReturn(comparing && active, () => player.current);
   // Unsaved inspector edits play here first; the engine checks them like any other body.
   const shown = r?.editor.draftBody ?? body;
+  const fallbackBuildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
   if (engine.status === "loading") return <MotionWaiting title={title} media={media} />;
-  if (engine.status === "failed") return <MotionUnavailable media={media} />;
+  if (engine.status === "failed") {
+    return (
+      <MotionUnavailable
+        title={title}
+        body={shown}
+        version={version}
+        buildKey={fallbackBuildKey}
+        media={media}
+        review={r}
+        savedEngineFingerprint={savedEngineFingerprint}
+        active={active}
+      />
+    );
+  }
+  const savedVersion = prismId !== undefined && version > 0;
+  let identityCheck: IdentityCheck | null = null;
+  if (savedVersion) {
+    const check = checkMotionIdentity(
+      motionIdentity,
+      {
+        engineFingerprint: engine.engineFingerprint,
+        fontManifestHash: engine.fontManifestHash,
+      },
+      { version, contentSha256: contentSha256 ?? "" },
+    );
+    if (!check.ok) {
+      return (
+        <VersionIdentityNotice
+          check={check}
+          identity={motionIdentity ?? null}
+          media={media}
+          refresh={identityRefresh}
+        />
+      );
+    }
+    identityCheck = check;
+  }
   const checked = engine.check(shown);
   if (!checked.ok) return <MotionInvalid result={checked} />;
-  const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
-  if (r?.revise.compare) {
+  const buildKey = playbackBuildKeyFor({
+    savedVersion,
+    check: identityCheck,
+    prismId,
+    version,
+    edited: shown !== body,
+  });
+  if (r?.revise.compare && r.revise.comparing) {
     return (
       <MotionCompare
         compare={r.revise.compare}
@@ -55,6 +119,11 @@ export function MotionPreview({
         prismId={prismId ?? "draft"}
         version={version}
         media={media}
+        onAfterVerified={r.revise.acknowledgeAfter}
+        onAfterInvalidated={r.revise.invalidateAfter}
+        onLeave={r.revise.leaveCompare}
+        active={active}
+        onCompareVisible={r.revise.setCompareVisible}
       />
     );
   }
@@ -68,6 +137,8 @@ export function MotionPreview({
       review={review}
       opening={opening}
       sectionRef={player}
+      savedEngineFingerprint={savedEngineFingerprint}
+      active={active}
     />
   );
 }
@@ -86,7 +157,43 @@ function MotionWaiting({ title, media }: { title: string; media: MotionMedia | u
  * The engine didn't start. Only the server's poster of this version is shown, as a poster: no other
  * renderer stands in, and no frame is offered for comments because none is confirmed on screen.
  */
-function MotionUnavailable({ media }: { media: MotionMedia | undefined }) {
+function MotionUnavailable({
+  title,
+  body,
+  version,
+  buildKey,
+  media,
+  savedEngineFingerprint,
+  active,
+  review,
+}: {
+  title: string;
+  body: string;
+  version: number;
+  buildKey: string;
+  media: MotionMedia | undefined;
+  savedEngineFingerprint: string | null | undefined;
+  active: boolean;
+  review: MotionReview | undefined;
+}) {
+  const scene = review?.sceneFor(version) ?? savedScene(body);
+  if (media?.frameProof && scene) {
+    return (
+      <MotionProofFallback
+        key={`${version}:${buildKey}`}
+        scene={scene}
+        version={version}
+        buildKey={buildKey}
+        media={media}
+        savedEngineFingerprint={savedEngineFingerprint}
+        active={active}
+        review={review}
+        failureTitle="This film can't play in this browser"
+        failureBody="The player didn't start, so it can't play or take new comments."
+        onRetry={() => startEngine(true)}
+      />
+    );
+  }
   return (
     <div className="mp-state" role="alert">
       <PosterFrame media={media} />

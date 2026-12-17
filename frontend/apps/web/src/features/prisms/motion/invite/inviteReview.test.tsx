@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope, json, mockApi } from "../../../../lib/testing";
 import { reviewKeyAction } from "../playback";
 import { resetMotionSwitches } from "../switches";
-import { placedRoot, reviewFilm, reviewHarness } from "../testScenes";
+import { placedRoot, readyIdentity, reviewFilm, reviewHarness } from "../testScenes";
 import { InviteMotionReview, InviteReviewLayout, InviteStateView } from "./InviteMotionReview";
 import {
   inviteDraftScope,
@@ -21,6 +21,7 @@ const invite: InviteMotionDto = {
   version: 1,
   body: JSON.stringify(film),
   invitedEmail: "reviewer@example.com",
+  motionIdentity: readyIdentity(1),
 };
 
 /** A guest's review store: comment-only, writes routed through the invite token. */

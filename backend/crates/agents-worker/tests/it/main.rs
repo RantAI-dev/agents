@@ -7,6 +7,8 @@ mod file_deletion;
 mod knowledge;
 mod motion;
 mod motion_export;
+mod motion_identity;
+mod motion_identity_support;
 mod motion_proposals;
 
 use std::collections::HashSet;
@@ -50,6 +52,46 @@ fn no_db<T>() -> Result<Option<T>, BoxError> {
         return Err("DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI".into());
     }
     Ok(None)
+}
+
+/// Explicit Motion pilot opt-in for integration test processes only.
+fn motion_pilots_on(command: &mut tokio::process::Command) {
+    command.env("MOTION_TEST_PILOTS", "1");
+    for var in [
+        "MOTION_AUTHORING",
+        "MOTION_REVIEW",
+        "MOTION_PROPOSALS",
+        "MOTION_EXPORT",
+    ] {
+        command.env(var, "on");
+    }
+}
+
+async fn enter_motion_enabled_test() -> Result<bool, BoxError> {
+    if std::env::var("MOTION_TEST_PILOTS").ok().as_deref() == Some("1") {
+        return Ok(true);
+    }
+    if test_urls()?.is_none() {
+        return Ok(false);
+    }
+    let test_name = std::thread::current()
+        .name()
+        .ok_or("test thread is unnamed")?
+        .to_owned();
+    let exe = std::env::current_exe()?;
+    let mut command = tokio::process::Command::new(exe);
+    command.args([test_name.as_str(), "--exact", "--nocapture"]);
+    motion_pilots_on(&mut command);
+    let output = command.output().await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        return Err(format!(
+            "motion-enabled test child {test_name} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        )
+        .into());
+    }
+    Ok(false)
 }
 
 async fn seed_tenant(

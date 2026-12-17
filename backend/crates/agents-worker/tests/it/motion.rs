@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{BoxError, seed_tenant, test_urls};
+use super::{BoxError, enter_motion_enabled_test, motion_pilots_on, seed_tenant, test_urls};
 
 const CHILD_FLAG: &str = "MOTION_SWEEP_TEST_CHILD";
 
@@ -93,16 +93,17 @@ async fn enter_render_child(test_name: &str) -> Result<bool, BoxError> {
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
     }
     let exe = std::env::current_exe()?;
-    let output = tokio::process::Command::new(exe)
+    let mut command = tokio::process::Command::new(exe);
+    command
         .args([test_name, "--nocapture"])
         .env(CHILD_FLAG, test_name)
         .env("MOTION_RENDER_BIN", &wrapper)
         .env("MOTION_TEST_REAL_BIN", &real_bin)
         .env("MOTION_TEST_COUNT_FILE", &count_file)
         .env("MOTION_RENDER_SKIP_SELFTEST", "1")
-        .env("MOTION_RENDER_TIMEOUT_MS", "30000")
-        .output()
-        .await?;
+        .env("MOTION_RENDER_TIMEOUT_MS", "30000");
+    motion_pilots_on(&mut command);
+    let output = command.output().await?;
     let status = output.status;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -153,6 +154,9 @@ impl Drop for Fx {
 
 impl Fx {
     async fn new(suffix: &str) -> Result<Option<Self>, BoxError> {
+        if !enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url, maint_url)) = test_urls()? else {
             return Ok(None);
         };
@@ -192,7 +196,15 @@ impl Fx {
         .bind(self.user.as_uuid())
         .execute(tx.conn())
         .await?;
-        Self::insert_version(&mut tx, self.tenant, prism_id, 1, &body_text, &content_sha).await?;
+        super::motion_identity_support::insert_version(
+            &mut tx,
+            self.tenant,
+            prism_id,
+            1,
+            &body_text,
+            &content_sha,
+        )
+        .await?;
         tx.commit().await?;
         Ok((prism_id, content_sha))
     }
@@ -206,7 +218,7 @@ impl Fx {
         let body_text = body.to_string();
         let content_sha = sha256_hex(body_text.as_bytes());
         let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
-        Self::insert_version(
+        super::motion_identity_support::insert_version(
             &mut tx,
             self.tenant,
             prism_id,
@@ -226,58 +238,6 @@ impl Fx {
         .await?;
         tx.commit().await?;
         Ok(content_sha)
-    }
-
-    async fn insert_version(
-        tx: &mut agents_db::TenantTx<'_>,
-        tenant: TenantId,
-        prism_id: Uuid,
-        version: i32,
-        body_text: &str,
-        content_sha: &str,
-    ) -> Result<(), BoxError> {
-        let manifest_key =
-            format!("tenants/{tenant}/prisms/{prism_id}/versions/{version}/manifest.json");
-        let lineage_json = if version > 1 {
-            let previous: Option<String> = sqlx::query_scalar(
-                "SELECT body_content FROM prism_versions \
-                 WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
-            )
-            .bind(tenant.as_uuid())
-            .bind(prism_id)
-            .bind(version - 1)
-            .fetch_optional(tx.conn())
-            .await?;
-            previous.and_then(|previous_body| {
-                agents_prism::derive_lineage_json(
-                    version - 1,
-                    version,
-                    &previous_body,
-                    body_text,
-                    &[],
-                )
-            })
-        } else {
-            None
-        };
-        sqlx::query(
-            "INSERT INTO prism_versions \
-               (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-                design_snapshot_json, entry_file, language, saved_by_person, validation_status, origin, \
-                lineage_json) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'motion.json', 'json', true, 'pending', 'person', $8)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant.as_uuid())
-        .bind(prism_id)
-        .bind(version)
-        .bind(manifest_key)
-        .bind(content_sha)
-        .bind(body_text)
-        .bind(&lineage_json)
-        .execute(tx.conn())
-        .await?;
-        Ok(())
     }
 
     #[allow(
@@ -308,8 +268,16 @@ impl Fx {
             "INSERT INTO prism_motion_artifacts \
                (tenant_id, prism_id, version, state, source_sha256, build_key, poster_sha256, \
                 poster_width, poster_height, engine_fingerprint, error_code, attempts, claimed_at, \
-                created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), $14)",
+                created_at, updated_at, font_manifest_hash, design_revision) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), $14, '', '') \
+             ON CONFLICT (tenant_id, prism_id, version) DO UPDATE SET \
+               state = EXCLUDED.state, source_sha256 = EXCLUDED.source_sha256, \
+               build_key = EXCLUDED.build_key, poster_sha256 = EXCLUDED.poster_sha256, \
+               poster_width = EXCLUDED.poster_width, poster_height = EXCLUDED.poster_height, \
+               engine_fingerprint = EXCLUDED.engine_fingerprint, error_code = EXCLUDED.error_code, \
+               attempts = EXCLUDED.attempts, claimed_at = EXCLUDED.claimed_at, \
+               updated_at = EXCLUDED.updated_at, font_manifest_hash = '', design_revision = '', \
+               normalized_media_sha256 = NULL, approved_at = NULL",
         )
         .bind(self.tenant.as_uuid())
         .bind(prism_id)
@@ -359,19 +327,14 @@ impl Fx {
         version: i32,
         fingerprint: &str,
     ) -> Result<(), BoxError> {
-        let mut tx = self.app.begin_tenant(self.tenant, None).await?;
-        sqlx::query(
-            "UPDATE prism_motion_artifacts SET engine_fingerprint = $4 \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+        super::motion_identity_support::set_engine(
+            &self.app,
+            self.tenant,
+            prism_id,
+            version,
+            fingerprint,
         )
-        .bind(self.tenant.as_uuid())
-        .bind(prism_id)
-        .bind(version)
-        .bind(fingerprint)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-        Ok(())
+        .await
     }
 
     async fn insert_comment(
@@ -434,35 +397,56 @@ async fn motion_sweep_renders_pending_and_missing_artifacts() -> Result<(), BoxE
     let body = scene();
     let (prism_id, _sha1) = fx.create_prism(&body).await?;
     let sha2 = fx.add_version(prism_id, 2, &body).await?;
-    // v1 has no artifact row; v2 was left `pending` after a crash between commit and render.
+    {
+        let mut tx = fx.app.begin_tenant(fx.tenant, None).await?;
+        sqlx::query(
+            "DELETE FROM prism_motion_artifacts \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    // v1 is a legacy version with no artifact row; v2 was left `pending` after a crash between
+    // commit and render.
     fx.seed_artifact(prism_id, 2, &sha2, "pending", 0, None, Utc::now())
         .await?;
     // Renderer recovery requeues `unavailable` for the same digest and engine.
     let (unavailable_prism, unavailable_sha) = fx.create_prism(&body).await?;
+    let retry_after_backoff = Utc::now() - Duration::minutes(10);
     fx.seed_artifact(
         unavailable_prism,
         1,
         &unavailable_sha,
         "unavailable",
         1,
-        Some(Utc::now()),
-        Utc::now(),
+        Some(retry_after_backoff),
+        retry_after_backoff,
     )
     .await?;
 
     let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
-    assert_eq!(report.rendered, 3, "{report:?}");
+    assert_eq!(report.rendered, 2, "{report:?}");
+    assert_eq!(report.skipped, 1, "{report:?}");
     assert_eq!(report.failed, 0, "{report:?}");
-    for version in [1_i32, 2_i32] {
-        let row = fx
-            .artifact(prism_id, version)
-            .await?
-            .ok_or("artifact row missing after sweep")?;
-        assert_eq!(row.state, "ready");
-        assert_eq!(row.attempts, 1);
-        assert_eq!(row.error_code, None);
-        assert!(row.poster_sha256.is_some());
-    }
+    let missing = fx
+        .artifact(prism_id, 1)
+        .await?
+        .ok_or("explicit unavailable row missing")?;
+    assert_eq!(missing.state, "unavailable");
+    assert_eq!(missing.error_code.as_deref(), Some("identity_unavailable"));
+    assert_eq!(missing.attempts, 0);
+    assert_eq!(missing.poster_sha256, None);
+    let pending = fx
+        .artifact(prism_id, 2)
+        .await?
+        .ok_or("pending artifact row missing")?;
+    assert_eq!(pending.state, "ready");
+    assert_eq!(pending.attempts, 1);
+    assert_eq!(pending.error_code, None);
+    assert!(pending.poster_sha256.is_some());
     let recovered = fx
         .artifact(unavailable_prism, 1)
         .await?
@@ -470,12 +454,20 @@ async fn motion_sweep_renders_pending_and_missing_artifacts() -> Result<(), BoxE
     assert_eq!(recovered.state, "ready");
     assert_eq!(recovered.attempts, 2);
     assert!(recovered.poster_sha256.is_some());
-    assert_eq!(render_count()?, 3, "one renderer run per recovered version");
+    assert_eq!(
+        render_count()?,
+        2,
+        "one renderer run per recoverable version"
+    );
 
     // The next tick has nothing left to recover.
     let again = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
-    assert_eq!(again.rendered, 0, "{again:?}");
-    assert_eq!(render_count()?, 3);
+    assert_eq!(
+        again.rendered + again.skipped + again.failed,
+        0,
+        "{again:?}"
+    );
+    assert_eq!(render_count()?, 2);
     Ok(())
 }
 
@@ -679,6 +671,10 @@ async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Res
         .ok_or("requeued old artifact missing")?;
     assert_eq!(requeued_old.engine_fingerprint, "motion-engine/old");
     assert_eq!(requeued_old.attempts, 2);
+    assert_eq!(
+        requeued_old.error_code.as_deref(),
+        Some("sandbox_unavailable")
+    );
     assert_eq!(render_count()?, 2);
     Ok(())
 }

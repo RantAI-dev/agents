@@ -15,7 +15,7 @@ const scope = self as unknown as {
 const host = createEngineHost({
   post: (message, transfer = []) => scope.postMessage(message, transfer),
   initEngine: (module) => initEngine(module),
-  now: () => performance.now(),
+  now: () => performance.timeOrigin + performance.now(),
   decodeImage: (png) => createImageBitmap(new Blob([png], { type: "image/png" })),
   fastPathSupported: canvasFiltersWork,
 });

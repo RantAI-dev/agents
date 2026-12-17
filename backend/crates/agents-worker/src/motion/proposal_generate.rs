@@ -144,6 +144,10 @@ async fn claim_proposal(
         .begin_tenant(tenant, Some(user))
         .await
         .map_err(|_| "internal")?;
+    if !super::switches::MotionSwitches::from_env(tenant_uuid).proposals {
+        tx.rollback().await.map_err(|_| "internal")?;
+        return Ok(None);
+    }
     let claimed: Option<(i32, DateTime<Utc>)> = sqlx::query_as(
         "UPDATE prism_motion_proposals \
          SET state = 'generating', attempts = attempts + 1, claimed_at = now(), updated_at = now(), \
@@ -157,7 +161,7 @@ async fn claim_proposal(
              ($5::bool AND state = 'queued') \
              OR (NOT $5::bool AND ( \
                (state = 'queued' AND updated_at < now() - make_interval(secs => $6)) \
-               OR (state IN ('generating', 'validating') \
+               OR (state = 'generating' \
                    AND (claimed_at IS NULL \
                         OR claimed_at < now() - make_interval(secs => $6))) \
              )) \
@@ -578,6 +582,57 @@ async fn fail_generation(
 
 #[allow(
     clippy::too_many_arguments,
+    reason = "pausing restores the claim fence without fabricating a failure or consuming an attempt"
+)]
+async fn park_paused_proposal(
+    pool: &DbPool,
+    tenant: TenantId,
+    user: UserId,
+    prism_id: Uuid,
+    proposal_id: Uuid,
+    claim: ProposalClaim,
+    before_first_call: bool,
+) {
+    let Ok(mut tx) = pool.begin_tenant(tenant, Some(user)).await else {
+        return;
+    };
+    if before_first_call {
+        let _ = sqlx::query(
+            "UPDATE prism_motion_proposals \
+             SET state = 'queued', attempts = attempts - 1, claimed_at = NULL, \
+                 updated_at = now() - make_interval(secs => $6) \
+             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
+               AND state = 'generating' AND attempts = $4 AND claimed_at = $5",
+        )
+        .bind(tenant.as_uuid())
+        .bind(prism_id)
+        .bind(proposal_id)
+        .bind(claim.attempts)
+        .bind(claim.claimed_at)
+        .bind(PROPOSAL_CLAIM_LEASE_SECS)
+        .execute(tx.conn())
+        .await;
+    } else {
+        let _ = sqlx::query(
+            "UPDATE prism_motion_proposals \
+             SET claimed_at = now() - make_interval(secs => $6) \
+             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
+               AND state = 'generating' AND attempts = $4 AND claimed_at = $5",
+        )
+        .bind(tenant.as_uuid())
+        .bind(prism_id)
+        .bind(proposal_id)
+        .bind(claim.attempts)
+        .bind(claim.claimed_at)
+        .bind(PROPOSAL_CLAIM_LEASE_SECS)
+        .execute(tx.conn())
+        .await;
+    }
+    let _ = tx.commit().await;
+}
+
+#[allow(
+    clippy::too_many_arguments,
     reason = "generation needs the claimed work identity, claim fence and resolved model plumbing"
 )]
 async fn generate_claimed(
@@ -618,6 +673,33 @@ async fn generate_claimed(
             Err(RebuildError::Stale(diagnostic)) => {
                 mark_stale(pool, tenant, user, prism_id, proposal_id, claim, diagnostic).await;
                 return Ok(ProposalRunOutcome::Stale);
+            }
+            Err(RebuildError::Failed(code, diagnostic)) => {
+                return Ok(fail_generation(
+                    pool,
+                    tenant,
+                    user,
+                    prism_id,
+                    proposal_id,
+                    claim,
+                    code,
+                    diagnostic,
+                )
+                .await);
+            }
+            Err(RebuildError::Paused) => {
+                let before_first_call = repair_passes == 0 && history.is_empty();
+                park_paused_proposal(
+                    pool,
+                    tenant,
+                    user,
+                    prism_id,
+                    proposal_id,
+                    claim,
+                    before_first_call,
+                )
+                .await;
+                return Ok(ProposalRunOutcome::Skipped);
             }
             Err(RebuildError::Internal) => return Err("internal"),
         };
@@ -720,6 +802,21 @@ async fn generate_claimed(
                             .await;
                             return Ok(ProposalRunOutcome::Stale);
                         }
+                        RebuildError::Failed(code, diagnostic) => {
+                            return Ok(fail_generation(
+                                pool,
+                                tenant,
+                                user,
+                                prism_id,
+                                proposal_id,
+                                claim,
+                                code,
+                                diagnostic,
+                            )
+                            .await);
+                        }
+                        // A completed paid reply is a safe checkpoint even while paused.
+                        RebuildError::Paused => {}
                         RebuildError::Internal => return Err("internal"),
                     }
                 }
@@ -770,6 +867,21 @@ async fn generate_claimed(
                             .await;
                             return Ok(ProposalRunOutcome::Stale);
                         }
+                        RebuildError::Failed(code, diagnostic) => {
+                            return Ok(fail_generation(
+                                pool,
+                                tenant,
+                                user,
+                                prism_id,
+                                proposal_id,
+                                claim,
+                                code,
+                                diagnostic,
+                            )
+                            .await);
+                        }
+                        // A completed paid reply is a safe checkpoint even while paused.
+                        RebuildError::Paused => {}
                         RebuildError::Internal => return Err("internal"),
                     }
                 }

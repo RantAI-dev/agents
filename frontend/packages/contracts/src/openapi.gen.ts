@@ -5711,6 +5711,23 @@ export interface components {
             proposals: boolean;
             review: boolean;
         };
+        /** @description Trustworthy saved-build identity of one Motion version, resolved server-side. A non-ready or
+         *     unverifiable saved build stays explicit unavailable and never names the running engine. */
+        MotionVersionIdentityDto: {
+            buildKey?: string | null;
+            designRevision: string;
+            engineFingerprint?: string | null;
+            errorCode?: string | null;
+            fontManifestHash?: string | null;
+            legacyRecovered: boolean;
+            mediaManifestSha256?: string | null;
+            posterSha256?: string | null;
+            proofAvailable: boolean;
+            sourceSha256: string;
+            state: string;
+            /** Format: int32 */
+            version: number;
+        };
         MoveChatProjectRequest: {
             /** Format: uuid */
             projectId?: string | null;
@@ -6108,6 +6125,7 @@ export interface components {
             manifestObjectKey: string;
             /** @description The model that wrote this version, when an AI did; an AI edit of it asks for the same one. */
             model?: string | null;
+            motionIdentity?: null | components["schemas"]["MotionVersionIdentityDto"];
             /** @description Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`). */
             repairStatus?: string | null;
             /** @description This version's resolved theme as `--ds-*` names and values, so a viewer outside the
@@ -16907,14 +16925,14 @@ export interface operations {
             path: {
                 id: string;
                 version: number;
-                /** @description Confirmed film frame number; only frame 0 has a stored proof still */
+                /** @description Film frame number; in-range frames are served as confirmed proof stills */
                 frame: number;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Confirmed version-bound PNG still of frame 0, with X-Motion-Version and X-Motion-Frame headers */
+            /** @description Confirmed version-bound PNG still of the requested frame, with X-Motion-Version, X-Motion-Frame and X-Motion-Engine-Fingerprint headers */
             200: {
                 headers: {
                     [name: string]: unknown;

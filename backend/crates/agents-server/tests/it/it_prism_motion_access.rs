@@ -1,24 +1,33 @@
 //! M09: Motion review access boundary: invite version pin, sanitized authors, tenancy, stills
 //! and poster authorization, and deleted-prism 404s (every negative has an owner positive).
 use crate::common::*;
+use crate::motion_proof_support::{proof_golden, proof_scene, proof_script};
 
+#[path = "motion_proof_boundary.rs"]
+mod proof_boundary;
+
+use std::collections::BTreeMap;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agents_auth::sessions::{ClientKind, SessionService};
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use agents_prism::{
-    generate_public_share_token, motion_poster_object_key, motion_still_object_key,
+    ValidateOptions, generate_public_share_token, motion_build_key, motion_design_revision,
+    motion_media_manifest_sha256, motion_poster_object_key, motion_still_object_key,
+    validate_scene,
 };
 use agents_server::routes_prisms_billing::dto::{PrismCommentDto, PrismCommentsResponse};
 use agents_server::{AppState, build_router_and_openapi};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use base64::Engine as _;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -36,6 +45,8 @@ struct Fx {
 }
 
 const CANARY_LAYER_ID: &str = "layer-f01-private-canary";
+const SOURCE_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
+const OTHER_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGPgEpH7D8IMMAYAJowE7aLIR4MAAAAASUVORK5CYII=";
 
 fn scene(background: &str) -> Value {
     scene_with_photo_layer(background, "photo")
@@ -84,6 +95,9 @@ fn comment_body(anchor: &Value, body: &str, version: i32) -> Value {
 
 impl Fx {
     async fn new() -> Result<Option<Self>, Box<dyn Error>> {
+        if !crate::common::enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url)) = pg_urls() else {
             assert!(
                 std::env::var("CI").is_err(),
@@ -435,8 +449,8 @@ impl Fx {
         poster_bytes: &[u8],
     ) -> Result<(String, String), Box<dyn Error>> {
         self.wait_artifact_settled(prism_id, version).await?;
-        let still_sha = format!("{:064x}", if version == 1 { 0x11u64 } else { 0x22u64 });
-        let poster_sha = format!("{:064x}", if version == 1 { 0x33u64 } else { 0x44u64 });
+        let still_sha = sha256_hex(still_bytes);
+        let poster_sha = sha256_hex(poster_bytes);
         let tenant_text = self.tenant.as_uuid().to_string();
         for (key, bytes) in [
             (
@@ -458,51 +472,107 @@ impl Fx {
             .pool
             .begin_tenant(self.tenant, Some(self.owner))
             .await?;
-        let content_sha: String = sqlx::query_scalar(
-            "SELECT content_sha256 FROM prism_versions \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
-        )
-        .bind(self.tenant.as_uuid())
-        .bind(prism_id)
-        .bind(version)
-        .fetch_one(tx.conn())
-        .await?;
+        let (body_content, content_sha, design_snapshot): (String, String, Option<Value>) =
+            sqlx::query_as(
+                "SELECT body_content, content_sha256, design_snapshot_json FROM prism_versions \
+                 WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+            )
+            .bind(self.tenant.as_uuid())
+            .bind(prism_id)
+            .bind(version)
+            .fetch_one(tx.conn())
+            .await?;
+        let scene = validate_scene(body_content.as_bytes(), ValidateOptions { max_schema: 2 })?;
+        let still_hashes: BTreeMap<String, String> = scene
+            .assets
+            .iter()
+            .map(|asset| (asset.id.clone(), still_sha.clone()))
+            .collect();
+        let font_manifest = agents_motion::font_manifest_hash();
+        let media_sha = motion_media_manifest_sha256(&still_hashes);
+        let build_key = motion_build_key(
+            body_content.as_bytes(),
+            &scene.assets,
+            &still_hashes,
+            &font_manifest,
+            &motion_design_revision(design_snapshot.as_ref()),
+            agents_motion::ENGINE_FINGERPRINT,
+        );
+        let (still_width, still_height) = scene
+            .assets
+            .iter()
+            .find(|asset| asset.id == "pack")
+            .map_or((800_i64, 1200_i64), |asset| {
+                (i64::from(asset.width), i64::from(asset.height))
+            });
         sqlx::query(
             "INSERT INTO prism_motion_stills \
                (tenant_id, prism_id, version, asset_id, source_sha256, sha256, width, \
                 height, byte_size, updated_at) \
-             VALUES ($1, $2, $3, 'pack', 'sha256:seed', $4, 800, 1200, $5, now()) \
+             VALUES ($1, $2, $3, 'pack', 'sha256:seed', $4, $6, $7, $5, now()) \
              ON CONFLICT (tenant_id, prism_id, version, asset_id) DO UPDATE SET \
-               sha256 = EXCLUDED.sha256, byte_size = EXCLUDED.byte_size, updated_at = now()",
+               sha256 = EXCLUDED.sha256, width = EXCLUDED.width, height = EXCLUDED.height, \
+               byte_size = EXCLUDED.byte_size, updated_at = now()",
         )
         .bind(self.tenant.as_uuid())
         .bind(prism_id)
         .bind(version)
         .bind(&still_sha)
         .bind(i64::try_from(still_bytes.len()).unwrap_or(0))
+        .bind(still_width)
+        .bind(still_height)
         .execute(tx.conn())
         .await?;
         sqlx::query(
             "INSERT INTO prism_motion_artifacts \
                (tenant_id, prism_id, version, state, source_sha256, build_key, \
-                poster_sha256, poster_width, poster_height, engine_fingerprint, updated_at) \
-             VALUES ($1, $2, $3, 'ready', $4, 'seed-build', $5, 1280, 720, $6, now()) \
+                poster_sha256, poster_width, poster_height, engine_fingerprint, \
+                font_manifest_hash, normalized_media_sha256, updated_at) \
+             VALUES ($1, $2, $3, 'ready', $4, $5, $6, 1280, 720, $7, $8, $9, now()) \
              ON CONFLICT (tenant_id, prism_id, version) DO UPDATE SET \
                state = 'ready', source_sha256 = EXCLUDED.source_sha256, \
-               poster_sha256 = EXCLUDED.poster_sha256, poster_width = 1280, \
-               poster_height = 720, error_code = NULL, updated_at = now()",
+               build_key = EXCLUDED.build_key, poster_sha256 = EXCLUDED.poster_sha256, \
+               poster_width = 1280, poster_height = 720, \
+               engine_fingerprint = EXCLUDED.engine_fingerprint, \
+               font_manifest_hash = EXCLUDED.font_manifest_hash, \
+               normalized_media_sha256 = EXCLUDED.normalized_media_sha256, \
+               error_code = NULL, updated_at = now()",
         )
         .bind(self.tenant.as_uuid())
         .bind(prism_id)
         .bind(version)
         .bind(&content_sha)
+        .bind(&build_key)
         .bind(&poster_sha)
         .bind(agents_motion::ENGINE_FINGERPRINT)
+        .bind(&font_manifest)
+        .bind(&media_sha)
         .execute(tx.conn())
         .await?;
         tx.commit().await?;
         Ok((still_sha, poster_sha))
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+    }
+    out
+}
+
+fn poster_png(version: i32) -> Result<Vec<u8>, Box<dyn Error>> {
+    let name = if version == 1 {
+        "sola-f000.png"
+    } else {
+        "sola-f247.png"
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../agents-motion/tests/golden")
+        .join(name);
+    Ok(std::fs::read(path)?)
 }
 
 fn header_str(headers: &HeaderMap, name: header::HeaderName) -> &str {
@@ -561,15 +631,17 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
             .any(|comment| comment.id == root_v2.id)
     );
 
-    fx.seed_version_media(prism_id, 1, b"still-v1", b"poster-v1")
+    let poster_v1 = poster_png(1)?;
+    let poster_v2 = poster_png(2)?;
+    fx.seed_version_media(prism_id, 1, b"still-v1", &poster_v1)
         .await?;
-    fx.seed_version_media(prism_id, 2, b"still-v2", b"poster-v2")
+    fx.seed_version_media(prism_id, 2, b"still-v2", &poster_v2)
         .await?;
 
     // Owner + viewer readable media on both versions; other tenant gets 404.
     for (version, still, poster) in [
-        (1, b"still-v1".as_slice(), b"poster-v1".as_slice()),
-        (2, b"still-v2".as_slice(), b"poster-v2".as_slice()),
+        (1, b"still-v1".as_slice(), poster_v1.as_slice()),
+        (2, b"still-v2".as_slice(), poster_v2.as_slice()),
     ] {
         let (status, headers, bytes) = fx
             .fetch_media(
@@ -657,7 +729,7 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
     // Same-tenant RBAC: a viewer without a grant on this Prism gets 404 even though a
     // confirmed frame still exists; the owner positive control reads the same bytes.
     let ungranted_prism = fx.create_prism().await?;
-    fx.seed_version_media(ungranted_prism, 1, b"still-v1", b"poster-v1")
+    fx.seed_version_media(ungranted_prism, 1, b"still-v1", &poster_v1)
         .await?;
     let ungranted_frame = format!("/v1/prisms/{ungranted_prism}/versions/1/motion/frames/0");
     let (status, _, _) = fx
@@ -672,7 +744,7 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
         .fetch_media(&ungranted_frame, Some(&fx.tok_owner))
         .await?;
     assert_eq!(status, StatusCode::OK, "owner positive frame still");
-    assert_eq!(bytes, b"poster-v1");
+    assert_eq!(bytes, poster_v1);
     assert_eq!(header_str(&headers, header::CONTENT_TYPE), "image/png");
     let (status, _, _) = fx
         .fetch_media(
@@ -866,8 +938,8 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
 
     // Invite media is pinned to the invited version, and invalid tokens are 404.
     for (token, still, poster) in [
-        (&token_v1, b"still-v1".as_slice(), b"poster-v1".as_slice()),
-        (&token_v2, b"still-v2".as_slice(), b"poster-v2".as_slice()),
+        (&token_v1, b"still-v1".as_slice(), poster_v1.as_slice()),
+        (&token_v2, b"still-v2".as_slice(), poster_v2.as_slice()),
     ] {
         let (status, headers, bytes) = fx
             .fetch_media(&format!("/s/invite/{token}/motion/stills/pack"), None)
@@ -1337,7 +1409,8 @@ async fn motion_stills_revalidate_live_file_lifecycle_for_members_and_invites()
         return Ok(());
     };
     let prism_id = fx.create_prism().await?;
-    fx.seed_version_media(prism_id, 1, b"still-v1", b"poster-v1")
+    let poster_v1 = poster_png(1)?;
+    fx.seed_version_media(prism_id, 1, b"still-v1", &poster_v1)
         .await?;
     let guest = format!("still-guest-{}@external.example", Uuid::now_v7().simple());
     let token = fx.invite(prism_id, &guest, 1).await?;
@@ -1363,7 +1436,7 @@ async fn motion_stills_revalidate_live_file_lifecycle_for_members_and_invites()
     ] {
         let (status, _, bytes) = fx.fetch_media(&uri, token).await?;
         assert_eq!(status, StatusCode::OK, "{uri}");
-        assert_eq!(bytes, b"poster-v1");
+        assert_eq!(bytes, poster_v1);
     }
 
     // Expiring the source attachment fails closed on the next member and invite fetch.
@@ -1561,5 +1634,336 @@ async fn direct_motion_creation_is_scoped_idempotent_and_json_errors_are_typed()
         .await?;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
     assert_eq!(error_code(&value), "payload_too_large");
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_frame_still_is_private_and_exact() -> Result<(), Box<dyn Error>> {
+    if std::env::var("MOTION_PROOF_TEST_CHILD").ok().as_deref() != Some("1") {
+        let Some(_) = Fx::new().await? else {
+            return Ok(());
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "motion-proof-test-{}-{}",
+            Uuid::now_v7().simple(),
+            std::process::id()
+        ));
+        std::fs::create_dir_all(dir.join("golden"))?;
+        for name in ["sola-f072.png", "sola-f359.png", "sola-f000.png"] {
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../agents-motion/tests/golden")
+                    .join(name),
+                dir.join("golden").join(name),
+            )?;
+        }
+        let script = dir.join("proof-render.sh");
+        std::fs::write(&script, proof_script())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let exe = std::env::current_exe()?;
+        let output = tokio::process::Command::new(exe)
+            .args(["confirmed_frame_still_is_private_and_exact", "--nocapture"])
+            .env("MOTION_PROOF_TEST_CHILD", "1")
+            .env("MOTION_PROOF_TEST_DIR", &dir)
+            .env("MOTION_RENDER_BIN", &script)
+            .env("MOTION_RENDER_SKIP_SELFTEST", "1")
+            .env("MOTION_RENDER_TIMEOUT_MS", "10000")
+            .output()
+            .await?;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "proof child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+    let dir = PathBuf::from(std::env::var("MOTION_PROOF_TEST_DIR")?);
+    let log_path = dir.join("frames.log");
+    let frames_logged = || -> usize {
+        std::fs::read_to_string(&log_path)
+            .map(|text| text.lines().filter(|line| !line.is_empty()).count())
+            .unwrap_or(0)
+    };
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx
+        .create_prism_of_kind(
+            "motion",
+            "Proof Film",
+            "motion.json",
+            &proof_scene().to_string(),
+        )
+        .await?;
+    fx.grant(
+        prism_id,
+        json!({"principalKind": "user", "principalId": fx.viewer.as_uuid(), "accessLevel": "view"}),
+    )
+    .await?;
+    let still = base64::engine::general_purpose::STANDARD.decode(SOURCE_PNG_B64)?;
+    let poster = poster_png(1)?;
+    let (still_sha, poster_sha) = fx.seed_version_media(prism_id, 1, &still, &poster).await?;
+    let golden_72 = proof_golden("sola-f072.png")?;
+    let golden_359 = proof_golden("sola-f359.png")?;
+    let tenant_text = fx.tenant.as_uuid().to_string();
+    // Frame 0 reuses the verified poster and never spawns the child.
+    for token in [&fx.tok_owner, &fx.tok_viewer] {
+        let (status, headers, bytes) = fx
+            .fetch_media(
+                &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/0"),
+                Some(token),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, poster, "frame zero must be the verified poster");
+        assert_eq!(
+            header_str(
+                &headers,
+                axum::http::HeaderName::from_static("x-motion-version")
+            ),
+            "1"
+        );
+        assert_eq!(
+            header_str(
+                &headers,
+                axum::http::HeaderName::from_static("x-motion-frame")
+            ),
+            "0"
+        );
+        assert_eq!(
+            header_str(
+                &headers,
+                axum::http::HeaderName::from_static("x-motion-engine-fingerprint")
+            ),
+            agents_motion::ENGINE_FINGERPRINT
+        );
+    }
+    assert_eq!(frames_logged(), 0, "frame 0 must not run the child");
+    // Requested in-range frames are rendered by the isolated child, not relabelled posters.
+    for (frame, expected) in [(72_i64, golden_72.as_slice()), (359, golden_359.as_slice())] {
+        let (status, headers, bytes) = fx
+            .fetch_media(
+                &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/{frame}"),
+                Some(&fx.tok_owner),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, expected, "frame {frame} bytes");
+        assert_eq!(
+            header_str(
+                &headers,
+                axum::http::HeaderName::from_static("x-motion-frame")
+            ),
+            frame.to_string()
+        );
+        assert_eq!(
+            header_str(
+                &headers,
+                axum::http::HeaderName::from_static("x-motion-engine-fingerprint")
+            ),
+            agents_motion::ENGINE_FINGERPRINT
+        );
+    }
+    assert_eq!(frames_logged(), 2);
+    // Negative and out-of-range indexes never spawn the child.
+    for bad in ["-1", "360", "999"] {
+        let (status, _, _) = fx
+            .fetch_media(
+                &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/{bad}"),
+                Some(&fx.tok_owner),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "frame {bad}");
+    }
+    assert_eq!(frames_logged(), 2);
+    // Unauthorized actors and public links get no proof bytes.
+    let (status, _, _) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/72"),
+            Some(&fx.tok_outsider),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (share_token, share_hash) = generate_public_share_token();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "SELECT create_prism_public_link_for_app($1, $2, $3, now() + interval '1 day')",
+        )
+        .bind(share_hash.as_slice())
+        .bind(prism_id)
+        .bind(1_i32)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, _, _) = fx
+        .fetch_media(&format!("/s/{share_token}/motion/frames/72"), None)
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no public frame route");
+    // Invite tokens are pinned to their version; revoking the token denies fresh requests.
+    let guest = format!("proof-guest-{}@external.example", Uuid::now_v7().simple());
+    let token = fx.invite(prism_id, &guest, 1).await?;
+    let (status, headers, bytes) = fx
+        .fetch_media(&format!("/s/invite/{token}/motion/frames/72"), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, golden_72);
+    assert_eq!(
+        header_str(
+            &headers,
+            axum::http::HeaderName::from_static("x-motion-frame")
+        ),
+        "72"
+    );
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE prism_email_invites SET status = 'revoked' \
+             WHERE tenant_id = $1 AND prism_id = $2 AND email = $3",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(&guest)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, _, _) = fx
+        .fetch_media(&format!("/s/invite/{token}/motion/frames/72"), None)
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "revoked invite denied");
+    let fresh_guest = format!("proof-fresh-{}@external.example", Uuid::now_v7().simple());
+    let fresh = fx.invite(prism_id, &fresh_guest, 1).await?;
+    let (status, _, bytes) = fx
+        .fetch_media(&format!("/s/invite/{fresh}/motion/frames/72"), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, golden_72);
+    // Corrupted stored poster and still bytes fail closed; restoring bytes restores delivery.
+    let poster_path = fx
+        .storage_root
+        .join(motion_poster_object_key(&tenant_text, &poster_sha));
+    let still_path = fx
+        .storage_root
+        .join(motion_still_object_key(&tenant_text, &still_sha));
+    let other = base64::engine::general_purpose::STANDARD.decode(OTHER_PNG_B64)?;
+    let frame0_uri = format!("/v1/prisms/{prism_id}/versions/1/motion/frames/0");
+    let frame72_uri = format!("/v1/prisms/{prism_id}/versions/1/motion/frames/72");
+    for (path, original, replacement, uri, label) in [
+        (
+            &poster_path,
+            poster.as_slice(),
+            golden_72.as_slice(),
+            &frame0_uri,
+            "poster",
+        ),
+        (
+            &still_path,
+            still.as_slice(),
+            other.as_slice(),
+            &frame72_uri,
+            "still",
+        ),
+    ] {
+        std::fs::write(path, replacement)?;
+        let (status, _, _) = fx.fetch_media(uri, Some(&fx.tok_owner)).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "corrupt {label} denied");
+        std::fs::write(path, original)?;
+        let (status, _, _) = fx.fetch_media(uri, Some(&fx.tok_owner)).await?;
+        assert_eq!(status, StatusCode::OK, "restored {label}");
+    }
+    // A tampered build identity fails closed even with intact bytes.
+    let original_build: String = {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        let build: String = sqlx::query_scalar(
+            "SELECT build_key FROM prism_motion_artifacts \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .fetch_one(tx.conn())
+        .await?;
+        sqlx::query(
+            "UPDATE prism_motion_artifacts SET build_key = repeat('0', 64) \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        build
+    };
+    let (status, _, _) = fx.fetch_media(&frame0_uri, Some(&fx.tok_owner)).await?;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "tampered build identity denied"
+    );
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE prism_motion_artifacts SET build_key = $3 \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(&original_build)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, _, bytes) = fx.fetch_media(&frame72_uri, Some(&fx.tok_owner)).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, golden_72);
+    // Corrupted child bytes are never delivered; a valid rerender is the positive control.
+    std::fs::write(dir.join("corrupt"), b"1")?;
+    let (status, _, _) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/72"),
+            Some(&fx.tok_owner),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "corrupt child PNG denied");
+    std::fs::remove_file(dir.join("corrupt"))?;
+    let (status, _, bytes) = fx
+        .fetch_media(
+            &format!("/v1/prisms/{prism_id}/versions/1/motion/frames/72"),
+            Some(&fx.tok_owner),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, golden_72);
+    // Concurrent proof renders are bounded by the server semaphore; all still succeed.
+    std::fs::write(dir.join("slow"), b"1")?;
+    std::fs::write(dir.join("active"), b"0")?;
+    std::fs::write(dir.join("max"), b"0")?;
+    let uri = format!("/v1/prisms/{prism_id}/versions/1/motion/frames/72");
+    let (a, b, c, d) = tokio::join!(
+        fx.fetch_media(&uri, Some(&fx.tok_owner)),
+        fx.fetch_media(&uri, Some(&fx.tok_owner)),
+        fx.fetch_media(&uri, Some(&fx.tok_owner)),
+        fx.fetch_media(&uri, Some(&fx.tok_owner)),
+    );
+    for (status, _, bytes) in [a?, b?, c?, d?] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, golden_72);
+    }
+    let max_active: usize = std::fs::read_to_string(dir.join("max"))?
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    assert!(
+        (1..=2).contains(&max_active),
+        "proof child concurrency exceeded bound: {max_active}"
+    );
+    std::fs::remove_file(dir.join("slow"))?;
     Ok(())
 }

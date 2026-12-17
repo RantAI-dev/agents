@@ -807,7 +807,7 @@ async fn existing_version(
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
     .bind(&artifact.body)
-    .bind(design_snapshot)
+    .bind(design_snapshot.as_ref())
     .bind(&entry_file)
     .bind(language.map(|l| l.as_str()))
     .bind(created)
@@ -816,6 +816,16 @@ async fn existing_version(
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
+    super::motion_version_identity::persist_version_identity(
+        tx.conn(),
+        kind == "motion",
+        tenant,
+        bound_prism,
+        new_version,
+        &manifest.content_sha256,
+        design_snapshot.as_ref(),
+    )
+    .await?;
     if kind == "motion" {
         agents_worker::motion::store_version_file_grants(
             tx.conn(),

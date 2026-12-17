@@ -1,7 +1,7 @@
 import { Button, Icon, SelectMenu } from "@rantai/ui";
 import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { rangeLabel } from "./anchor";
-import { checkDraft, hasRange, shotEnd, withRange } from "./composer";
+import { checkDraft, frameOnlyDraft, hasRange, shotEnd, withRange } from "./composer";
 import { formatTime } from "./playback";
 import { PAUSED_COPY } from "./switches";
 import type { MotionReview } from "./useMotionReview";
@@ -63,7 +63,8 @@ function SecondsField({
  * playhead afterwards changes nothing until you re-pin.
  */
 export function MotionComposer({ review }: { review: MotionReview }) {
-  const draft = review.draft;
+  const stored = review.draft;
+  const draft = stored?.frameOnly ? frameOnlyDraft(stored) : stored;
   const text = useRef<HTMLTextAreaElement>(null);
   const opener = useRef<Element | null>(null);
   const key = draft?.key;
@@ -92,6 +93,11 @@ export function MotionComposer({ review }: { review: MotionReview }) {
   // Paused mid-draft: the words and frame stay, only posting waits.
   const paused = !review.switches.review;
   const elsewhere = draft.version !== review.version;
+  const proofOnly =
+    draft.frameOnly ||
+    (review.proof !== null &&
+      review.proof.version === draft.version &&
+      (review.playerUnavailable || review.engine === "failed"));
   const cut = shotEnd(scene, draft.range.reference);
   const ranged = hasRange(draft);
   const time = rangeLabel(draft.range.start, draft.range.endExclusive, fps);
@@ -174,7 +180,7 @@ export function MotionComposer({ review }: { review: MotionReview }) {
           <input
             type="checkbox"
             checked={ranged}
-            disabled={elsewhere || cut - draft.range.reference < 2}
+            disabled={elsewhere || proofOnly || cut - draft.range.reference < 2}
             onChange={(e) => review.setRange(withRange(scene, draft, e.target.checked).range)}
           />
           Range

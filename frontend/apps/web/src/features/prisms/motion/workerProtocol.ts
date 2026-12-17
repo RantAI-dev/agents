@@ -28,6 +28,8 @@ export type ToWorker =
       stills: StillBytes[];
     }
   | { type: "render"; seq: number; frame: number; width: number; height: number; mode: PaintMode }
+  /** Drops queued renders for this generation that have not started painting. */
+  | { type: "cancel"; generation: number }
   | { type: "query"; id: number; kind: QueryKind; frame: number; args: (string | number)[] }
   /** A poster: renders one frame of a scene to pixels without touching the loaded film. */
   | {
@@ -45,15 +47,22 @@ export type ToWorker =
 export type FromWorker =
   | { type: "ready"; generation: number; durationFrames: number }
   | {
-      type: "painted";
+      type: "staged";
       generation: number;
       seq: number;
       frame: number;
       mode: PaintMode;
       /** False when the canvas fast path drew a live frame instead of the engine. */
       exact: boolean;
-      /** From receiving `render` to the frame committed, for the live-playback measurement. */
-      ms: number;
+      width: number;
+      height: number;
+      /** When the worker received `render`; the presenter measures through the visible commit. */
+      receivedAt: number;
+      /** Worker receipt through staging; the parent's visible commit is timed separately. */
+      renderMs: number;
+      /** Staged RGBA pixels (engine exact frames), or a staged bitmap (fast path). */
+      pixels: Uint8ClampedArray | null;
+      bitmap: ImageBitmap | null;
     }
   | { type: "result"; id: number; value: unknown }
   | {
@@ -123,6 +132,7 @@ const TO_WORKER: Record<ToWorker["type"], Shape> = {
     stills,
   },
   render: { type: str, seq: nat, frame: nat, width: size, height: size, mode },
+  cancel: { type: str, generation: nat },
   query: {
     type: str,
     id: nat,
@@ -144,7 +154,20 @@ const TO_WORKER: Record<ToWorker["type"], Shape> = {
 
 const FROM_WORKER: Record<FromWorker["type"], Shape> = {
   ready: { type: str, generation: nat, durationFrames: nat },
-  painted: { type: str, generation: nat, seq: nat, frame: nat, mode, exact: bool, ms: num },
+  staged: {
+    type: str,
+    generation: nat,
+    seq: nat,
+    frame: nat,
+    mode,
+    exact: bool,
+    width: size,
+    height: size,
+    receivedAt: num,
+    renderMs: num,
+    pixels: (v) => v === null || v instanceof Uint8ClampedArray,
+    bitmap: (v) => v === null || (typeof ImageBitmap !== "undefined" && v instanceof ImageBitmap),
+  },
   result: { type: str, id: nat, value: any },
   still: {
     type: str,

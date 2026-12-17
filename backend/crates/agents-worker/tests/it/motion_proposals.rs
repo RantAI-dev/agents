@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{BoxError, seed_tenant, test_urls};
+use super::{BoxError, enter_motion_enabled_test, seed_tenant, test_urls};
 
 fn scene() -> Value {
     json!({
@@ -55,6 +55,9 @@ struct ProposalRow {
 
 impl Fx {
     async fn new(suffix: &str) -> Result<Option<Self>, BoxError> {
+        if !enter_motion_enabled_test().await? {
+            return Ok(None);
+        }
         let Some((migrator_url, app_url, maint_url)) = test_urls()? else {
             return Ok(None);
         };
@@ -126,7 +129,7 @@ impl Fx {
                (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, \
                 body_content, design_snapshot_json, entry_file, language, saved_by_person, \
                 validation_status, origin) \
-             VALUES ($1, $2, $3, 1, $4, $5, $6, NULL, 'motion.json', 'json', true, 'pending', 'person')",
+             VALUES ($1, $2, $3, 1, $4, $5, $6, NULL, 'motion.json', 'json', true, 'ok', 'person')",
         )
         .bind(Uuid::now_v7())
         .bind(self.tenant.as_uuid())

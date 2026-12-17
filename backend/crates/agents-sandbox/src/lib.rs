@@ -9,6 +9,7 @@ pub mod executor;
 pub mod layout_guard;
 pub mod markdown;
 pub mod motion_boundary;
+pub mod motion_transfer;
 pub mod outputs;
 pub mod policy;
 pub mod preview_check;

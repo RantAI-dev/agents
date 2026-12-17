@@ -40,10 +40,11 @@ export function inviteReviewApi(api: RantaiApi, token: string): RantaiApi {
   };
 }
 
-export function inviteMedia(api: RantaiApi, token: string): MotionMedia {
+export function inviteMedia(api: RantaiApi, token: string, version: number): MotionMedia {
   return {
     posterUrl: api.inviteMotionPosterUrl(token),
     still: (assetId) => api.inviteMotionStill(token, assetId),
+    frameProof: (frame, signal) => api.inviteMotionFrameProof(token, version, frame, signal),
   };
 }
 
@@ -53,9 +54,10 @@ export function inviteVersion(invite: InviteMotionDto): PrismVersionDto {
     id: `invite-v${invite.version}`,
     version: invite.version,
     bodyContent: invite.body,
-    contentSha256: "",
+    contentSha256: invite.motionIdentity?.sourceSha256 ?? "",
     manifestObjectKey: "",
     createdAt: "",
+    motionIdentity: invite.motionIdentity,
   };
 }
 

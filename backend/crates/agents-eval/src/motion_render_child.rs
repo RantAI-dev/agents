@@ -2,8 +2,9 @@
 //! selected by engine fingerprint (`MOTION_RENDER_IMAGES`, the CI render job), or as a debug-only
 //! host binary for local development. Also holds the supervisor fail-closed checks.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{BufRead, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,8 +14,12 @@ use std::time::Instant;
 use agents_motion::ENGINE_FINGERPRINT;
 use agents_sandbox::motion_boundary::{
     MOTION_OUTPUT_QUOTA_BYTES, MotionRenderBoundary, check_output_quota, container_name,
-    is_digest_pinned, motion_limits_from_env, prepare_private_dir, read_bounded_private,
-    render_identity, render_image_map_from_env, validate_private_output_dir, write_input_file,
+    is_digest_pinned, motion_limits_from_env, preflight_output_budget, prepare_private_dir,
+    read_bounded_private, render_identity, render_image_map_from_env, write_input_file,
+};
+use agents_sandbox::motion_transfer::{
+    MOTION_TRANSFER_MAX_LINE, MOTION_TRANSFER_PREFIX, OutputKind, TransferEntry, copy_exact_sync,
+    create_output_entry, parse_manifest_line,
 };
 use serde_json::{Value, json};
 
@@ -59,6 +64,121 @@ fn resolve_render_image() -> Result<Option<String>, String> {
         return Err("MOTION_RENDER_IMAGES is required in release builds".into());
     }
     Ok(image)
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max: usize) -> Result<Option<String>, String> {
+    let mut out = Vec::new();
+    loop {
+        let (take, newline, over) = {
+            let buf = reader.fill_buf().map_err(|_| "verify_failed".to_owned())?;
+            if buf.is_empty() {
+                return if out.is_empty() {
+                    Ok(None)
+                } else {
+                    Err("verify_failed".to_owned())
+                };
+            }
+            let newline = buf.iter().position(|byte| *byte == b'\n');
+            let take = newline.map_or(buf.len(), |index| index.saturating_add(1));
+            let over = out.len().saturating_add(take) > max;
+            if !over {
+                out.extend_from_slice(buf.get(..take).ok_or("verify_failed")?);
+            }
+            (take, newline.is_some(), over)
+        };
+        if over {
+            return Err("verify_failed".to_owned());
+        }
+        reader.consume(take);
+        if newline {
+            return String::from_utf8(out)
+                .map(Some)
+                .map_err(|_| "verify_failed".to_owned());
+        }
+    }
+}
+
+fn write_outputs<R: BufRead>(
+    reader: &mut R,
+    out_dir: &Path,
+    entries: Vec<TransferEntry>,
+) -> Result<(), String> {
+    for entry in entries {
+        let created = create_output_entry(out_dir, &entry).map_err(str::to_owned)?;
+        let Some(mut file) = created else {
+            continue;
+        };
+        copy_exact_sync(reader, &mut file, entry.size).map_err(str::to_owned)?;
+    }
+    Ok(())
+}
+
+fn run_transfer_command(
+    command: &mut Command,
+    out_dir: &Path,
+    expected: BTreeMap<String, OutputKind>,
+) -> Result<(bool, i32, Vec<u8>, Vec<u8>), String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("spawn failed: {err}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stderr_task = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let _ = std::io::Read::read_to_end(&mut stderr, &mut bytes);
+        }
+        bytes
+    });
+    let mut transfer_error: Option<String> = None;
+    let mut saw_manifest = false;
+    if let Some(stdout) = stdout {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            match read_bounded_line(&mut reader, MOTION_TRANSFER_MAX_LINE) {
+                Ok(Some(line)) => {
+                    if line.starts_with(MOTION_TRANSFER_PREFIX) {
+                        saw_manifest = true;
+                        match parse_manifest_line(&line, &expected) {
+                            Ok(entries) => {
+                                if let Err(error) = write_outputs(&mut reader, out_dir, entries) {
+                                    transfer_error = Some(error);
+                                }
+                            }
+                            Err(error) => transfer_error = Some(error.to_owned()),
+                        }
+                        break;
+                    }
+                    if line.trim().is_empty() || line.starts_with("progress ") {
+                        continue;
+                    }
+                    transfer_error = Some("verify_failed".to_owned());
+                    break;
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    transfer_error = Some(error);
+                    break;
+                }
+            }
+        }
+    }
+    if transfer_error.is_some() {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stderr_task.join();
+        return Ok((false, 1, Vec::new(), b"verify_failed\n".to_vec()));
+    }
+    let status = child.wait().map_err(|err| format!("wait failed: {err}"))?;
+    let code = status.code().unwrap_or(-1);
+    let stderr = stderr_task.join().unwrap_or_default();
+    if status.success() && !saw_manifest {
+        return Err("render child produced no output manifest".into());
+    }
+    Ok((status.success(), code, Vec::new(), stderr))
 }
 
 pub(crate) fn run_command(command: &mut Command) -> Result<(bool, i32, Vec<u8>, Vec<u8>), String> {
@@ -118,7 +238,8 @@ impl ChildRunner {
         out_dir: &Path,
         skip_selftest: bool,
     ) -> Result<Command, String> {
-        validate_private_output_dir(out_dir)?;
+        preflight_output_budget(out_dir, MOTION_OUTPUT_QUOTA_BYTES)
+            .map_err(|_| "sandbox_unavailable".to_owned())?;
         match self {
             Self::Image { image, docker } => {
                 let (uid, gid) = render_identity();
@@ -136,7 +257,6 @@ impl ChildRunner {
                         name: &name,
                         image,
                         in_dir,
-                        out_dir,
                         cpus: &cpus,
                         memory_mib: &memory_mib,
                         uid,
@@ -160,7 +280,9 @@ impl ChildRunner {
                     .env("MOTION_RENDER_IN", in_dir)
                     .env("MOTION_RENDER_OUT", out_dir)
                     .env("MOTION_RENDER_FFMPEG", ffmpeg)
-                    .env("MOTION_RENDER_FFPROBE", ffprobe);
+                    .env("MOTION_RENDER_FFPROBE", ffprobe)
+                    .env_remove("MOTION_RENDER_STDOUT_TRANSFER")
+                    .env_remove("MOTION_REQUIRE_OUT_TMPFS");
                 if skip_selftest {
                     command.env("MOTION_RENDER_SKIP_SELFTEST", "1");
                 } else {
@@ -175,8 +297,17 @@ impl ChildRunner {
     /// that produced `film.mp4`.
     pub(crate) fn render(&self, in_dir: &Path, out_dir: &Path) -> Result<(i32, u64), String> {
         let start = Instant::now();
-        let (ok, first_code, _stdout, first_stderr) =
-            run_command(&mut self.command(in_dir, out_dir, false)?)?;
+        let (ok, first_code, _stdout, first_stderr) = match self {
+            Self::Image { .. } => run_transfer_command(
+                &mut self.command(in_dir, out_dir, false)?,
+                out_dir,
+                BTreeMap::from([
+                    ("film.mp4".to_owned(), OutputKind::File),
+                    ("report.json".to_owned(), OutputKind::File),
+                ]),
+            )?,
+            Self::Host { .. } => run_command(&mut self.command(in_dir, out_dir, false)?)?,
+        };
         let video = out_dir.join("film.mp4");
         if ok && video.is_file() {
             return Ok((0, elapsed_ms(start)));
@@ -222,6 +353,32 @@ impl ChildRunner {
             } else {
                 "accepted"
             },
+        )?);
+
+        let boundary_args: Vec<String> = MotionRenderBoundary {
+            name: "motion-render-boundary-check",
+            image: &format!("eval-render@sha256:{}", "a".repeat(64)),
+            in_dir: Path::new("/j/in"),
+            cpus: "4",
+            memory_mib: "6144",
+            uid: 65_534,
+            gid: 65_534,
+            env: &[],
+        }
+        .docker_args()
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+        let boundary_joined = boundary_args.join(" ");
+        let out_enforced = boundary_joined
+            .contains("--tmpfs=/out:rw,nosuid,nodev,size=2147483648,mode=0700,uid=65534,gid=65534")
+            && boundary_joined.contains("MOTION_RENDER_STDOUT_TRANSFER=1")
+            && boundary_joined.contains("MOTION_REQUIRE_OUT_TMPFS=1")
+            && !boundary_joined.contains(":/out:rw");
+        checks.push(check_record(
+            "output-boundary",
+            "enforced",
+            if out_enforced { "enforced" } else { "missing" },
         )?);
 
         let base = work.join("supervisor");
@@ -469,6 +626,7 @@ mod tests {
             .filter_map(|check| check.get("name").and_then(Value::as_str))
             .collect();
         assert!(names.contains(&"missing-image"), "{names:?}");
+        assert!(names.contains(&"output-boundary"), "{names:?}");
         assert!(names.contains(&"unavailable-runtime"), "{names:?}");
         assert!(names.contains(&"wrong-permission"), "{names:?}");
         assert!(names.contains(&"overflow"), "{names:?}");

@@ -1,6 +1,11 @@
-import type { CodeLanguage, PrismKind, RantaiApi } from "@rantai/api-client";
+import type {
+  CodeLanguage,
+  MotionVersionIdentityDto,
+  PrismKind,
+  RantaiApi,
+} from "@rantai/api-client";
 import { Badge, Button, Icon, cx } from "@rantai/ui";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { MarkdownBody } from "../workspace/MarkdownBody";
 import { CodeRunner } from "./CodeRunner";
 import { DeckPlayer } from "./DeckPlayer";
@@ -8,6 +13,7 @@ import { CodeView } from "./SourceViews";
 import { SvgViewer } from "./SvgViewer";
 import { CanvasGlyph } from "./canvasGlyphs";
 import { MotionPreview } from "./motion/MotionPreview";
+import type { IdentityRefreshControl } from "./motion/identityRefresh";
 import { motionMedia } from "./motion/media";
 import type { MotionReview } from "./motion/useMotionReview";
 import type { PendingAnchor, PreviewPin } from "./prismComments";
@@ -50,12 +56,27 @@ export interface PrismPreviewProps {
   onErrorsChange?: ((errors: readonly string[]) => void) | undefined;
   /** Motion review: pins, markers and click-to-pin on the player. */
   motionReview?: MotionReview | undefined;
+  /** Saved-build identity for a Motion version. */
+  motionIdentity?: MotionVersionIdentityDto | null | undefined;
+  /** Immutable source digest of this exact saved version. */
+  contentSha256?: string | undefined;
+  /** Bounded identity refresh state for a pending/rendering Motion version. */
+  identityRefresh?: IdentityRefreshControl | undefined;
+  /** False while the preview host sits in a hidden tab: no proof or acceptance may arm. */
+  active?: boolean | undefined;
+  /** Saved-build proof fingerprint for confirmed stills when the running engine differs. */
+  savedEngineFingerprint?: string | null | undefined;
 }
 
 /** One live renderer per kind; every untrusted document runs in a script-only sandbox. */
 export function PrismPreview(props: PrismPreviewProps) {
   const { kind, title, body, api, prismId, version, viewport = "desktop" } = props;
   const live = api && prismId && version !== undefined;
+  // One media object per exact saved version, so equivalent parent renders keep the same proof slot.
+  const media = useMemo(
+    () => (kind === "motion" && live ? motionMedia(api, prismId, version) : undefined),
+    [kind, live, api, prismId, version],
+  );
   if (kind === "markdown") return <MarkdownView body={body} />;
   if (kind === "svg") return <SvgViewer svg={body} title={title} width={viewportWidth(viewport)} />;
   if (kind === "deck") {
@@ -76,8 +97,13 @@ export function PrismPreview(props: PrismPreviewProps) {
         title={title}
         prismId={prismId}
         version={version}
-        media={live ? motionMedia(api, prismId, version) : undefined}
+        media={media}
         review={props.motionReview}
+        motionIdentity={props.motionIdentity}
+        contentSha256={props.contentSha256}
+        identityRefresh={props.identityRefresh}
+        active={props.active}
+        savedEngineFingerprint={props.savedEngineFingerprint}
       />
     );
   }
