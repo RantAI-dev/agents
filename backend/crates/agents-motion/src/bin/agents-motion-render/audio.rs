@@ -243,11 +243,9 @@ mod tests {
 
     #[test]
     fn periodic_bed_is_ambiguous_not_a_guessed_lag() {
+        let block = tone(0, 218, 218);
         let reference: Vec<i32> = (0..96_000)
-            .map(|index| {
-                let t = f64::from(index) / 48_000.0;
-                ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 8_000.0).round() as i32
-            })
+            .map(|index| block[index % block.len()])
             .collect();
         assert_eq!(
             best_audio_lag(&reference, &reference),
