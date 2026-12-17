@@ -7,6 +7,13 @@ import { normalizeLanguage } from "../workspace/artifacts";
 import { AskPane } from "./AskPane";
 import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { SourcePane } from "./SourcePane";
+import { useMotionEngine } from "./motion/engine";
+import {
+  engineIdentityKey,
+  identityContextKey,
+  identityScopeKey,
+  useIdentityRefresh,
+} from "./motion/identityRefresh";
 import { asPrismKind, latestVersion } from "./prismModel";
 import type { FixRequest } from "./prismRuntime";
 import { HUMAN_KIND_LABELS } from "./prismTemplates";
@@ -47,6 +54,40 @@ export function PrismStudio({
   // rail while the review drawer is open, unless the person opens it again.
   const [reviewing, setReviewing] = useState(false);
   const [studioShown, setStudioShown] = useState(false);
+  const engine = useMotionEngine();
+  const readyDetail = detail.kind === "ready" ? detail.data : null;
+  const shownVersion = readyDetail ? (selected ?? latestVersion(readyDetail)?.version ?? 0) : 0;
+  const shownRecord = readyDetail?.versions.find((v) => v.version === shownVersion);
+  const identityRefresh = useIdentityRefresh({
+    identity: shownRecord?.motionIdentity,
+    key: identityContextKey([
+      identityScopeKey(api),
+      prismId,
+      shownVersion,
+      shownRecord?.contentSha256,
+      engineIdentityKey(engine),
+    ]),
+    load: async () => {
+      const next = await api.getPrism(prismId);
+      return (
+        next.versions.find(
+          (v) => v.version === shownVersion && v.contentSha256 === shownRecord?.contentSha256,
+        )?.motionIdentity ?? null
+      );
+    },
+    accept: (identity) =>
+      identity.version === shownVersion && identity.sourceSha256 === shownRecord?.contentSha256,
+    onLoaded: (identity) =>
+      setDetail((prev) => {
+        if (prev.kind !== "ready" || prev.data.prism.id !== prismId) return prev;
+        const versions = prev.data.versions.map((v) =>
+          v.version === shownVersion && v.contentSha256 === identity.sourceSha256
+            ? { ...v, motionIdentity: identity }
+            : v,
+        );
+        return { ...prev, data: { ...prev.data, versions } };
+      }),
+  });
   const onReviewOpenChange = useCallback((open: boolean) => {
     setReviewing(open);
     if (!open) setStudioShown(false);
@@ -267,6 +308,7 @@ export function PrismStudio({
               load();
               setSelected(v);
             }}
+            identityRefresh={identityRefresh}
             {...(initialCanvasTab ? { initialTab: initialCanvasTab } : {})}
           />
         </div>

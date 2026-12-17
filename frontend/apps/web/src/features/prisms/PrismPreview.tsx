@@ -13,6 +13,7 @@ import { CodeView } from "./SourceViews";
 import { SvgViewer } from "./SvgViewer";
 import { CanvasGlyph } from "./canvasGlyphs";
 import { MotionPreview } from "./motion/MotionPreview";
+import type { IdentityRefreshControl } from "./motion/identityRefresh";
 import { motionMedia } from "./motion/media";
 import type { MotionReview } from "./motion/useMotionReview";
 import type { PendingAnchor, PreviewPin } from "./prismComments";
@@ -57,6 +58,10 @@ export interface PrismPreviewProps {
   motionReview?: MotionReview | undefined;
   /** Saved-build identity for a Motion version. */
   motionIdentity?: MotionVersionIdentityDto | null | undefined;
+  /** Immutable source digest of this exact saved version. */
+  contentSha256?: string | undefined;
+  /** Bounded identity refresh state for a pending/rendering Motion version. */
+  identityRefresh?: IdentityRefreshControl | undefined;
 }
 
 /** One live renderer per kind; every untrusted document runs in a script-only sandbox. */
@@ -86,6 +91,8 @@ export function PrismPreview(props: PrismPreviewProps) {
         media={live ? motionMedia(api, prismId, version) : undefined}
         review={props.motionReview}
         motionIdentity={props.motionIdentity}
+        contentSha256={props.contentSha256}
+        identityRefresh={props.identityRefresh}
       />
     );
   }

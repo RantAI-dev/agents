@@ -8,12 +8,13 @@ import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
 import { VersionIdentityNotice } from "./VersionIdentityNotice";
 import { type SceneCheck, checkNow, savedScene, startEngine, useMotionEngine } from "./engine";
+import type { IdentityRefreshControl } from "./identityRefresh";
 import { renderPoster } from "./posters";
 import type { MotionScene } from "./scene";
 import { nowMs } from "./telemetry";
 import type { MotionReview } from "./useMotionReview";
 import { type MotionMedia, screenStyle } from "./useMotionStage";
-import { checkMotionIdentity } from "./versionIdentity";
+import { type IdentityCheck, checkMotionIdentity, playbackBuildKeyFor } from "./versionIdentity";
 
 export interface MotionPreviewProps {
   body: string;
@@ -24,6 +25,10 @@ export interface MotionPreviewProps {
   review?: MotionReview | undefined;
   /** The saved-build identity of this exact version; required for a saved version to play. */
   motionIdentity?: MotionVersionIdentityDto | null | undefined;
+  /** The immutable source digest of this saved version; bound to the identity before playback. */
+  contentSha256?: string | undefined;
+  /** Bounded refresh state for a pending/rendering saved build. */
+  identityRefresh?: IdentityRefreshControl | undefined;
 }
 
 /**
@@ -38,6 +43,8 @@ export function MotionPreview({
   media,
   review,
   motionIdentity,
+  contentSha256,
+  identityRefresh,
 }: MotionPreviewProps) {
   const engine = useMotionEngine();
   // Opening the film starts the first-preview clock: engine, fonts and first exact frame.
@@ -51,20 +58,37 @@ export function MotionPreview({
   if (engine.status === "loading") return <MotionWaiting title={title} media={media} />;
   if (engine.status === "failed") return <MotionUnavailable media={media} />;
   const savedVersion = prismId !== undefined && version > 0;
+  let identityCheck: IdentityCheck | null = null;
   if (savedVersion) {
-    const check = checkMotionIdentity(motionIdentity, {
-      engineFingerprint: engine.engineFingerprint,
-      fontManifestHash: engine.fontManifestHash,
-    });
+    const check = checkMotionIdentity(
+      motionIdentity,
+      {
+        engineFingerprint: engine.engineFingerprint,
+        fontManifestHash: engine.fontManifestHash,
+      },
+      { version, contentSha256: contentSha256 ?? "" },
+    );
     if (!check.ok) {
       return (
-        <VersionIdentityNotice check={check} identity={motionIdentity ?? null} media={media} />
+        <VersionIdentityNotice
+          check={check}
+          identity={motionIdentity ?? null}
+          media={media}
+          refresh={identityRefresh}
+        />
       );
     }
+    identityCheck = check;
   }
   const checked = engine.check(shown);
   if (!checked.ok) return <MotionInvalid result={checked} />;
-  const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
+  const buildKey = playbackBuildKeyFor({
+    savedVersion,
+    check: identityCheck,
+    prismId,
+    version,
+    edited: shown !== body,
+  });
   if (r?.revise.compare) {
     return (
       <MotionCompare

@@ -71,6 +71,7 @@ describe("F18 a failed engine start is shown as it is", () => {
         version={1}
         media={media}
         motionIdentity={readyIdentity(1)}
+        contentSha256={readyIdentity(1).sourceSha256}
       />,
     );
     expect(html).toContain("<canvas");

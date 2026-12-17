@@ -25,6 +25,7 @@ mod proposal_scope;
 mod proposal_sweep;
 mod proposal_validate;
 mod proposal_verify;
+mod rearm;
 mod render;
 mod storyboard_dispatch;
 mod storyboard_generate;
@@ -94,6 +95,7 @@ pub use proposal_validate::{
     CandidateError, PreparedCandidate, ProposalFlags, check_operation_shapes, prepare_candidate,
 };
 pub use proposal_verify::{promote_verified_proposal, proposal_visual_proof_in_conn};
+pub use rearm::rearm_unavailable_artifacts;
 pub use storyboard_generate::{
     StoryboardClaim, StoryboardRunOutcome, generate_motion_storyboard_claimed,
     generate_motion_storyboard_claimed_with_store,

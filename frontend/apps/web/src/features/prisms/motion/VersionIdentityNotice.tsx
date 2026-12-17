@@ -4,6 +4,7 @@
 import type { MotionVersionIdentityDto } from "@rantai/api-client";
 import { Button } from "@rantai/ui";
 import { CanvasGlyph } from "../canvasGlyphs";
+import type { IdentityRefreshControl } from "./identityRefresh";
 import type { MotionMedia } from "./useMotionStage";
 import type { IdentityCheck } from "./versionIdentity";
 
@@ -12,7 +13,12 @@ type FailedCheck = Extract<IdentityCheck, { ok: false }>;
 const COPY: Record<FailedCheck["reason"], { title: string; body: string; update: boolean }> = {
   pending: {
     title: "This version's proof is still being prepared",
-    body: "Playback starts when the saved build's proof is ready.",
+    body: "Playback and object comments start when the saved build's proof is ready.",
+    update: false,
+  },
+  loading: {
+    title: "Loading the player",
+    body: "Playback and object comments start when this browser's player build is ready.",
     update: false,
   },
   engine_mismatch: {
@@ -46,13 +52,18 @@ export function VersionIdentityNotice({
   check,
   identity,
   media,
+  refresh,
 }: {
   check: FailedCheck;
   identity: MotionVersionIdentityDto | null;
   media?: MotionMedia | undefined;
+  refresh?: IdentityRefreshControl | undefined;
 }) {
   const copy = COPY[check.reason];
   const proofUrl = check.hasProof ? media?.posterUrl : null;
+  const pending = check.reason === "pending";
+  const refreshing = refresh?.state.status === "refreshing";
+  const exhausted = refresh?.state.status === "exhausted";
   return (
     <div className="mp-state" role="alert">
       {proofUrl ? (
@@ -67,6 +78,15 @@ export function VersionIdentityNotice({
         {copy.body}
         {proofUrl ? " The image is this version's last saved proof." : ""}
       </span>
+      {pending && refresh ? (
+        <span className="mp-state__body" aria-live="polite">
+          {refreshing
+            ? "Checking the saved build now…"
+            : exhausted
+              ? "The proof still isn't ready. Check again."
+              : "Checking again automatically while the build is prepared."}
+        </span>
+      ) : null}
       {check.savedEngine && check.loadedEngine && copy.update ? (
         <span className="mp-state__body">
           This player's build doesn't match this saved cut. Update to view it.
@@ -75,6 +95,11 @@ export function VersionIdentityNotice({
       {copy.update ? (
         <Button size="sm" onClick={() => window.location.reload()}>
           Update player
+        </Button>
+      ) : null}
+      {pending && refresh ? (
+        <Button size="sm" variant="ghost" disabled={refreshing} onClick={refresh.onRetry}>
+          Check again
         </Button>
       ) : null}
     </div>

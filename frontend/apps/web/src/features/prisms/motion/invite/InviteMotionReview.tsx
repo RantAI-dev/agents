@@ -6,6 +6,13 @@ import "../../prismComments.css";
 import "../motionPlayer.css";
 import { MotionPreview } from "../MotionPreview";
 import { MotionReviewPanel } from "../MotionReviewPanel";
+import { useMotionEngine } from "../engine";
+import {
+  engineIdentityKey,
+  identityContextKey,
+  identityScopeKey,
+  useIdentityRefresh,
+} from "../identityRefresh";
 import { type ThreadFilter, filterCounts } from "../reviewModel";
 import { PAUSED_COPY } from "../switches";
 import { type MotionReview, useMotionReview } from "../useMotionReview";
@@ -89,15 +96,41 @@ function InviteReady({
 }: { api: RantaiApi; token: string; invite: InviteMotionDto }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [filter, setFilter] = useState<ThreadFilter>("open");
+  const [shown, setShown] = useState(invite);
+  useEffect(() => {
+    setShown(invite);
+  }, [invite]);
+  const engine = useMotionEngine();
+  const identityRefresh = useIdentityRefresh({
+    identity: shown.motionIdentity,
+    key: identityContextKey([
+      identityScopeKey(api),
+      token,
+      shown.version,
+      shown.motionIdentity?.sourceSha256,
+      engineIdentityKey(engine),
+    ]),
+    load: async () => {
+      const next = await api.getInviteMotion(token);
+      return next.version === shown.version ? next.motionIdentity : null;
+    },
+    accept: (identity) =>
+      identity.version === shown.version &&
+      identity.sourceSha256 === shown.motionIdentity?.sourceSha256,
+    onLoaded: (identity) =>
+      setShown((prev) =>
+        prev.version === identity.version ? { ...prev, motionIdentity: identity } : prev,
+      ),
+  });
   const guestApi = useMemo(() => inviteReviewApi(api, token), [api, token]);
-  const versions = useMemo(() => [inviteVersion(invite)], [invite]);
+  const versions = useMemo(() => [inviteVersion(shown)], [shown]);
   const media = useMemo(() => inviteMedia(api, token), [api, token]);
   const cmt = useInviteComments(api, token, setNotice);
   const review = useMotionReview({
     enabled: true,
     api: guestApi,
     prismId: inviteDraftScope(token),
-    version: invite.version,
+    version: shown.version,
     versions,
     cmt,
     onSelectVersion: noop,
@@ -113,9 +146,10 @@ function InviteReady({
   }, [notice]);
   return (
     <InviteReviewLayout
-      invite={invite}
+      invite={shown}
       review={review}
       media={media}
+      identityRefresh={identityRefresh}
       filter={filter}
       onFilter={setFilter}
       notice={notice}
@@ -129,6 +163,7 @@ export interface InviteReviewLayoutProps {
   invite: InviteMotionDto;
   review: MotionReview;
   media?: Parameters<typeof MotionPreview>[0]["media"];
+  identityRefresh?: Parameters<typeof MotionPreview>[0]["identityRefresh"];
   filter: ThreadFilter;
   onFilter: (filter: ThreadFilter) => void;
   notice: string | null;
@@ -170,6 +205,8 @@ export function InviteReviewLayout(p: InviteReviewLayoutProps) {
             media={p.media}
             review={p.review}
             motionIdentity={p.invite.motionIdentity}
+            contentSha256={p.invite.motionIdentity.sourceSha256}
+            identityRefresh={p.identityRefresh}
           />
         </section>
         <aside className="ir-side" aria-label="Review">

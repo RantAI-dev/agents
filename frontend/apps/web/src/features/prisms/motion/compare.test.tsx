@@ -156,6 +156,7 @@ describe("M07 the comparison on screen", () => {
         version={2}
         review={h.snap()}
         motionIdentity={versionOf(2).motionIdentity}
+        contentSha256={versionOf(2).contentSha256}
       />,
     );
     expect(html).toContain("After · v3");
@@ -171,6 +172,7 @@ describe("M07 the comparison on screen", () => {
         version={1}
         review={h.snap()}
         motionIdentity={versionOf(1).motionIdentity}
+        contentSha256={versionOf(1).contentSha256}
       />,
     );
     expect(other).not.toContain("After · v3");

@@ -380,6 +380,43 @@ impl Fx {
     }
 }
 
+/// Runs this server integration test in a child process that explicitly opts into the Motion
+/// pilot switches, so the same test stays covered when production defaults are off.
+async fn enter_motion_pilot_test() -> Result<bool, Box<dyn Error>> {
+    if std::env::var("MOTION_IDENTITY_PILOTS").ok().as_deref() == Some("1") {
+        return Ok(true);
+    }
+    if pg_urls().is_none() {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(false);
+    }
+    let test_name = std::thread::current()
+        .name()
+        .ok_or("test thread is unnamed")?
+        .to_owned();
+    let exe = std::env::current_exe()?;
+    let mut command = tokio::process::Command::new(exe);
+    command
+        .args([test_name.as_str(), "--exact", "--nocapture"])
+        .env("MOTION_IDENTITY_PILOTS", "1")
+        .env("MOTION_TEST_PILOTS", "1")
+        .env("MOTION_AUTHORING", "on")
+        .env("MOTION_REVIEW", "on")
+        .env("MOTION_PROPOSALS", "on")
+        .env("MOTION_EXPORT", "on");
+    let output = command.output().await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "motion identity test child {test_name} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    Ok(false)
+}
+
 fn version_identity(detail: &Value, version: i32) -> Result<&Value, Box<dyn Error>> {
     let versions = detail
         .get("versions")
@@ -397,6 +434,9 @@ fn version_identity(detail: &Value, version: i32) -> Result<&Value, Box<dyn Erro
 #[tokio::test]
 async fn saved_identity_persists_before_async_and_is_shared_with_invited_cut()
 -> Result<(), Box<dyn Error>> {
+    if !enter_motion_pilot_test().await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new("persist").await? else {
         return Ok(());
     };
@@ -607,6 +647,9 @@ async fn saved_identity_persists_before_async_and_is_shared_with_invited_cut()
 #[tokio::test]
 async fn legacy_identity_recovers_verified_or_is_explicitly_unavailable()
 -> Result<(), Box<dyn Error>> {
+    if !enter_motion_pilot_test().await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new("legacy").await? else {
         return Ok(());
     };

@@ -151,14 +151,15 @@ export function readyIdentity(
 }
 
 export function versionOf(version: number, scene: MotionScene = reviewFilm()): PrismVersionDto {
+  const motionIdentity = readyIdentity(version);
   return {
     id: `v${version}`,
     version,
     bodyContent: JSON.stringify(scene),
-    contentSha256: "",
+    contentSha256: motionIdentity.sourceSha256,
     createdAt: "",
     manifestObjectKey: "",
-    motionIdentity: readyIdentity(version),
+    motionIdentity,
   };
 }
 

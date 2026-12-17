@@ -59,6 +59,7 @@ describe("opening a Motion Prism", () => {
         version={2}
         prismId="p"
         motionIdentity={readyIdentity(2)}
+        contentSha256={readyIdentity(2).sourceSha256}
       />,
     );
     expect(html).toContain('aria-label="Sola player"');
@@ -108,6 +109,7 @@ describe("opening a Motion Prism", () => {
         version={3}
         prismId="p"
         motionIdentity={readyIdentity(3)}
+        contentSha256={readyIdentity(3).sourceSha256}
       />,
     );
     expect(html).toContain('aria-label="Sola player"');

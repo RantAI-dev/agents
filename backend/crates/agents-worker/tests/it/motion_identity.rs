@@ -210,6 +210,8 @@ struct ArtifactRow {
     normalized_media_sha256: Option<String>,
     design_revision: String,
     approved_at: Option<DateTime<Utc>>,
+    recovery_key: String,
+    recovery_generation: i32,
 }
 
 struct Fx {
@@ -372,7 +374,8 @@ impl Fx {
         let mut tx = self.app.begin_tenant(self.tenant, None).await?;
         let row = sqlx::query_as(
             "SELECT state, attempts, poster_sha256, error_code, engine_fingerprint, build_key, \
-                    font_manifest_hash, normalized_media_sha256, design_revision, approved_at \
+                    font_manifest_hash, normalized_media_sha256, design_revision, approved_at, \
+                    recovery_key, recovery_generation \
              FROM prism_motion_artifacts \
              WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
         )
@@ -854,7 +857,11 @@ async fn legacy_metadata_recovers_verified_or_stays_explicitly_unavailable() -> 
     fx.set_updated_at(bad, Utc::now() - Duration::minutes(10))
         .await?;
     let terminal = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
-    assert_eq!(terminal.rendered + terminal.failed, 0, "{terminal:?}");
+    assert_eq!(
+        terminal.rendered + terminal.skipped + terminal.failed,
+        0,
+        "{terminal:?}"
+    );
     assert_eq!(
         render_motion_artifacts(&fx.maint, &fx.store, fx.tenant, bad, 1).await?,
         RenderOutcome::Skipped
@@ -948,3 +955,6 @@ async fn concurrent_claims_render_saved_identity_once() -> Result<(), BoxError> 
     assert_eq!(row.engine_fingerprint, agents_motion::ENGINE_FINGERPRINT);
     Ok(())
 }
+
+#[path = "motion_identity_rearm.rs"]
+mod rearm;

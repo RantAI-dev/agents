@@ -269,6 +269,7 @@ async fn claim_artifact_render(
 
 async fn mark_failure(
     pool: &DbPool,
+    store: &ObjectStore,
     tenant: TenantId,
     prism_id: Uuid,
     version: i32,
@@ -283,13 +284,25 @@ async fn mark_failure(
     } else {
         "failed"
     };
+    let recovery_key = super::rearm::artifact_availability(
+        pool,
+        store,
+        tenant,
+        prism_id,
+        version,
+        &claim.engine_fingerprint,
+    )
+    .await
+    .ok()
+    .map(|availability| availability.key);
     let Ok(mut tx) = pool.begin_tenant(tenant, None).await else {
         return;
     };
     // Keep the last verified proof (poster/build key) while an unavailable or failed cut retries.
     let _ = sqlx::query(
         "UPDATE prism_motion_artifacts \
-         SET state = $6, error_code = $7, updated_at = now() \
+         SET state = $6, error_code = $7, updated_at = now(), \
+             recovery_key = COALESCE($8, recovery_key) \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
            AND state = 'rendering' AND attempts = $4 AND claimed_at = $5",
     )
@@ -300,6 +313,7 @@ async fn mark_failure(
     .bind(claim.claimed_at)
     .bind(state_name)
     .bind(code)
+    .bind(recovery_key)
     .execute(tx.conn())
     .await;
     let _ = tx.commit().await;
@@ -352,13 +366,23 @@ pub async fn render_motion_artifacts(
     let scene = match agents_prism::validate_scene(body.as_bytes(), options) {
         Ok(scene) => scene,
         Err(_) => {
-            mark_failure(pool, tenant, prism_id, version, claim, "motion_invalid").await;
+            mark_failure(
+                pool,
+                store,
+                tenant,
+                prism_id,
+                version,
+                claim,
+                "motion_invalid",
+            )
+            .await;
             return Err("motion_invalid");
         }
     };
     let Some((poster_width, poster_height)) = poster_dimensions(scene.width, scene.height) else {
         mark_failure(
             pool,
+            store,
             tenant,
             prism_id,
             version,
@@ -379,7 +403,7 @@ pub async fn render_motion_artifacts(
     {
         Ok(sources) => sources,
         Err(code) => {
-            mark_failure(pool, tenant, prism_id, version, claim, code).await;
+            mark_failure(pool, store, tenant, prism_id, version, claim, code).await;
             return Err(code);
         }
     };
@@ -394,12 +418,21 @@ pub async fn render_motion_artifacts(
     {
         Ok(prepared) => prepared,
         Err(RenderFailure { code }) => {
-            mark_failure(pool, tenant, prism_id, version, claim, code).await;
+            mark_failure(pool, store, tenant, prism_id, version, claim, code).await;
             return Err(code);
         }
     };
     if prepared.stills.len() != scene.assets.len() {
-        mark_failure(pool, tenant, prism_id, version, claim, "verify_failed").await;
+        mark_failure(
+            pool,
+            store,
+            tenant,
+            prism_id,
+            version,
+            claim,
+            "verify_failed",
+        )
+        .await;
         return Err("verify_failed");
     }
     let mut check_stills = Stills::new();
@@ -407,14 +440,32 @@ pub async fn render_motion_artifacts(
     let mut still_rows = Vec::new();
     for (asset, normalized) in scene.assets.iter().zip(prepared.stills.iter()) {
         if normalized.asset_id != asset.id {
-            mark_failure(pool, tenant, prism_id, version, claim, "verify_failed").await;
+            mark_failure(
+                pool,
+                store,
+                tenant,
+                prism_id,
+                version,
+                claim,
+                "verify_failed",
+            )
+            .await;
             return Err("verify_failed");
         }
         if check_stills
             .insert_png(&asset.id, &normalized.png, asset.width, asset.height)
             .is_err()
         {
-            mark_failure(pool, tenant, prism_id, version, claim, "asset_unavailable").await;
+            mark_failure(
+                pool,
+                store,
+                tenant,
+                prism_id,
+                version,
+                claim,
+                "asset_unavailable",
+            )
+            .await;
             return Err("asset_unavailable");
         }
         let sha = sha256_bytes_hex(&normalized.png);
@@ -430,7 +481,16 @@ pub async fn render_motion_artifacts(
         .insert_png("__poster__", &prepared.poster, poster_width, poster_height)
         .is_err()
     {
-        mark_failure(pool, tenant, prism_id, version, claim, "verify_failed").await;
+        mark_failure(
+            pool,
+            store,
+            tenant,
+            prism_id,
+            version,
+            claim,
+            "verify_failed",
+        )
+        .await;
         return Err("verify_failed");
     }
     let poster_sha = sha256_bytes_hex(&prepared.poster);
@@ -445,7 +505,7 @@ pub async fn render_motion_artifacts(
             .await
             .is_err()
         {
-            mark_failure(pool, tenant, prism_id, version, claim, "internal").await;
+            mark_failure(pool, store, tenant, prism_id, version, claim, "internal").await;
             return Err("internal");
         }
     }
@@ -458,7 +518,7 @@ pub async fn render_motion_artifacts(
         .await
         .is_err()
     {
-        mark_failure(pool, tenant, prism_id, version, claim, "internal").await;
+        mark_failure(pool, store, tenant, prism_id, version, claim, "internal").await;
         return Err("internal");
     }
     let normalized_media = motion_media_manifest_sha256(&still_hashes);
