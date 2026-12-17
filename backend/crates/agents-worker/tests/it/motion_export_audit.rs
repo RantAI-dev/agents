@@ -5,11 +5,11 @@ use super::*;
 // F11/F12/F13/F18 export hardening regressions
 // ---------------------------------------------------------------------------
 
-fn expected_film() -> Vec<u8> {
+pub(super) fn expected_film() -> Vec<u8> {
     b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isom".to_vec()
 }
 
-async fn wait_for_marker(path: &Path) -> Result<(), BoxError> {
+pub(super) async fn wait_for_marker(path: &Path) -> Result<(), BoxError> {
     for _ in 0..600 {
         if path.exists() {
             return Ok(());
@@ -19,7 +19,7 @@ async fn wait_for_marker(path: &Path) -> Result<(), BoxError> {
     Err(format!("stage marker {} never appeared", path.display()).into())
 }
 
-fn count_mp4_files(root: &Path) -> usize {
+pub(super) fn count_mp4_files(root: &Path) -> usize {
     let mut count = 0;
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
@@ -56,7 +56,7 @@ impl Fx {
         Ok(rows)
     }
 
-    async fn set_staging(
+    pub(super) async fn set_staging(
         &self,
         lease_token: Uuid,
         key: Option<&str>,
@@ -325,25 +325,55 @@ async fn cancel_at_stage(test_name: &str, stage: &str) -> Result<(), BoxError> {
         .await?;
     if stage == "normalize" {
         let raw = b"raw-audio-bytes";
-        let audio_key = format!("tenants/{}/motion/audio/{job}.wav", fx.tenant.as_uuid());
+        let project_id = Uuid::now_v7();
+        let file_id = Uuid::now_v7();
+        let audio_key = format!(
+            "tenants/{}/projects/{project_id}/files/{file_id}/bed.wav",
+            fx.tenant.as_uuid()
+        );
         fx.store
             .put(&audio_key, raw, "audio/wav")
             .await
             .map_err(|_| "put raw audio")?;
-        let audio_sha = sha256_hex(raw);
+        let size = i64::try_from(raw.len()).unwrap_or(0);
         let mut tx = fx.app.begin_tenant(fx.tenant, Some(fx.user)).await?;
         sqlx::query(
+            "INSERT INTO projects (id, tenant_id, owner_user_id, name, created_at, updated_at) \
+             VALUES ($1, $2, $3, 'Audio', now(), now())",
+        )
+        .bind(project_id)
+        .bind(fx.tenant.as_uuid())
+        .bind(fx.user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO project_files \
+               (id, tenant_id, project_id, filename, content_type, size_bytes, object_key, \
+                uploaded_by_user_id, source_kind) \
+             VALUES ($1, $2, $3, 'bed.wav', 'audio/wav', $4, $5, $6, 'file')",
+        )
+        .bind(file_id)
+        .bind(fx.tenant.as_uuid())
+        .bind(project_id)
+        .bind(size)
+        .bind(&audio_key)
+        .bind(fx.user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
             "UPDATE prism_motion_exports \
-             SET audio_config = $3, audio_object_key = $4, audio_byte_size = $5, \
-                 audio_sha256 = $6 \
+             SET audio_config = $3, audio_object_key = $4, audio_mime = 'audio/wav', \
+                 audio_byte_size = $5, audio_sha256 = NULL, audio_file_id = $6, \
+                 audio_source_kind = 'project_file', audio_authorized_user_id = $7 \
              WHERE tenant_id = $1 AND id = $2",
         )
         .bind(fx.tenant.as_uuid())
         .bind(job)
-        .bind(format!("sha256:{audio_sha}"))
+        .bind(format!("object:{audio_key}:{size}"))
         .bind(&audio_key)
-        .bind(i64::try_from(raw.len()).unwrap_or(0))
-        .bind(&audio_sha)
+        .bind(size)
+        .bind(file_id)
+        .bind(fx.user.as_uuid())
         .execute(tx.conn())
         .await?;
         tx.commit().await?;

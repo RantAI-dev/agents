@@ -46,7 +46,7 @@ pub async fn sweep_motion_export_cleanup_tenant(
            WHERE e.tenant_id = $1 AND e.output_object_key IS NOT NULL \
              AND e.output_expired_at IS NULL \
              AND ( \
-               (e.status = 'succeeded' AND e.expires_at IS NOT NULL AND e.expires_at <= now()) \
+               (e.status = 'succeeded' AND e.expires_at IS NOT NULL AND e.expires_at <= clock_timestamp()) \
                OR e.status IN ('failed', 'cancelled') \
                OR NOT EXISTS ( \
                  SELECT 1 FROM prisms p \
@@ -82,12 +82,12 @@ pub async fn sweep_motion_export_cleanup_tenant(
              )) \
              AND ( \
                s.state IN ('orphaned', 'discarded') \
-               OR s.created_at < now() - make_interval(secs => 3600) \
+               OR s.created_at < clock_timestamp() - make_interval(secs => 3600) \
                OR e.id IS NULL \
                OR e.status <> 'running' \
                OR e.lease_token IS DISTINCT FROM s.lease_token \
                OR e.lease_expires_at IS NULL \
-               OR e.lease_expires_at <= now() \
+               OR e.lease_expires_at <= clock_timestamp() \
              ) \
            ORDER BY s.created_at ASC, s.lease_token ASC \
            LIMIT $2 \

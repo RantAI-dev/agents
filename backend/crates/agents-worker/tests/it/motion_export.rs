@@ -81,19 +81,28 @@ OUT="$MOTION_RENDER_OUT"
 mkdir -p "$OUT"
 PROFILE=$(sed -n 's/.*"profile":"\([^"]*\)".*/\1/p' "$IN/job.json")
 FRAMES=$(sed -n 's/.*"frames":\[0,\([0-9]*\)\].*/\1/p' "$IN/job.json")
+if [ "$PROFILE" = "prepare" ] && grep -q '"audio":true' "$IN/job.json" && ! grep -q 'poster.png' "$IN/job.json"; then
+  printf 'RIFF$\000\000\000WAVEfmt ' > "$OUT/audio.wav"
+  exit 0
+fi
 if [ "$PROFILE" = "delivery1080" ]; then
   W=1920; H=1080; MIN=40.0
 else
   W=1280; H=720; MIN=40.0
 fi
 DUR=$((FRAMES * 1000 / 30))
+if grep -q '"audio":true' "$IN/job.json"; then
+  AUDIO_OFFSET=0; AUDIO_SAMPLES=$((FRAMES * 1600)); AUDIO_STREAMS=1
+else
+  AUDIO_OFFSET=null; AUDIO_SAMPLES=null; AUDIO_STREAMS=0
+fi
 if [ -f "$DIR/bad_report" ]; then
   printf '{"verified":false}\n' > "$OUT/report.json"
 elif [ -f "$DIR/missing_report_facts" ]; then
   printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":null,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" > "$OUT/report.json"
 else
   BYTES=$((FRAMES * W * H * 4))
-  printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":null,"decodedFrames":%s,"decodedBytes":%s,"decodedAudioSamples":null,"audioStreamCount":0,"unexpectedStreams":0,"blankFrames":0,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" "$FRAMES" "$BYTES" > "$OUT/report.json"
+  printf '{"engineFingerprint":"%s","profile":"%s","width":%s,"height":%s,"frameCount":%s,"durationMs":%s,"codec":"h264","pixFmt":"yuv420p","minPsnr":%s,"audioOffsetSamples":%s,"decodedFrames":%s,"decodedBytes":%s,"decodedAudioSamples":%s,"audioStreamCount":%s,"unexpectedStreams":0,"blankFrames":0,"timingsMs":{"render":10,"encode":5,"verify":2,"total":17},"peakRssKiB":1024,"verified":true}\n' "$MOTION_ENCODER_FAKE" "$PROFILE" "$W" "$H" "$FRAMES" "$DUR" "$MIN" "$AUDIO_OFFSET" "$FRAMES" "$BYTES" "$AUDIO_SAMPLES" "$AUDIO_STREAMS" > "$OUT/report.json"
 fi
 printf '\000\000\000\030ftypisom\000\000\000\000isom' > "$OUT/film.mp4"
 exit 0
@@ -318,6 +327,7 @@ impl Fx {
         .execute(tx.conn())
         .await?;
         tx.commit().await?;
+        reaudit::seed_ready_source_artifact(self, prism_id, &content_sha, &build).await?;
         Ok((prism_id, content_sha, build))
     }
 
@@ -1357,3 +1367,6 @@ async fn export_cleanup_due_tenants_only_returns_tenants_with_due_work() -> Resu
 
 #[path = "motion_export_audit.rs"]
 mod audit;
+
+#[path = "motion_export_reaudit/mod.rs"]
+mod reaudit;

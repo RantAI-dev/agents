@@ -27,6 +27,7 @@ mod idempotency;
 mod motion_admission;
 pub(crate) mod motion_body;
 mod motion_direct;
+mod motion_export_access;
 mod motion_export_dto;
 mod motion_export_identity;
 mod motion_export_list;

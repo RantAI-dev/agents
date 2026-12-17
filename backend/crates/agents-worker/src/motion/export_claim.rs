@@ -58,6 +58,9 @@ pub struct MotionExportClaim {
     pub audio_mime: Option<String>,
     pub audio_byte_size: Option<i64>,
     pub audio_sha256: Option<String>,
+    pub audio_file_id: Option<Uuid>,
+    pub audio_source_kind: Option<String>,
+    pub audio_authorized_user_id: Option<Uuid>,
     pub manifest_sha256: String,
     pub build_key: String,
     pub engine_fingerprint: String,
@@ -132,17 +135,53 @@ pub(crate) async fn stage_gate(
     control.poll().await
 }
 
-pub(crate) async fn heartbeat_export(
+/// Locks one live attempt row, then asks the database wall clock whether its lease is still live
+/// after any lock wait. `now()` is transaction-start time and would let a stalled transaction
+/// publish or renew past expiry.
+async fn lock_live_attempt(
+    conn: &mut sqlx::PgConnection,
+    claim: &MotionExportClaim,
+) -> Result<bool, WorkerError> {
+    let lease: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
+        "SELECT lease_expires_at FROM prism_motion_exports \
+         WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND status = 'running' \
+           AND attempts = $4 AND lease_token = $5 AND cancel_requested = false \
+         FOR UPDATE",
+    )
+    .bind(claim.tenant_id.as_uuid())
+    .bind(claim.id)
+    .bind(claim.prism_id)
+    .bind(claim.attempts)
+    .bind(claim.lease_token)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((Some(lease_expires_at),)) = lease else {
+        return Ok(false);
+    };
+    sqlx::query_scalar("SELECT $1::timestamptz > clock_timestamp()")
+        .bind(lease_expires_at)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(WorkerError::Sqlx)
+}
+
+/// Renews one live attempt's lease heartbeat; `false` means cancel, loss or wall-clock expiry.
+pub async fn heartbeat_export(
     pool: &DbPool,
     claim: &MotionExportClaim,
 ) -> Result<bool, WorkerError> {
     let mut tx = pool.begin_tenant(claim.tenant_id, None).await?;
+    if !lock_live_attempt(tx.conn(), claim).await? {
+        tx.rollback().await?;
+        return Ok(false);
+    }
     let updated = sqlx::query(
         "UPDATE prism_motion_exports \
-         SET lease_expires_at = now() + make_interval(secs => $6), heartbeat_at = now(), updated_at = now() \
+         SET lease_expires_at = clock_timestamp() + make_interval(secs => $6), \
+             heartbeat_at = clock_timestamp(), updated_at = clock_timestamp() \
          WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND status = 'running' \
            AND attempts = $4 AND lease_token = $5 AND cancel_requested = false \
-           AND lease_expires_at > now() \
+           AND lease_expires_at > clock_timestamp() \
          RETURNING id",
     )
     .bind(claim.tenant_id.as_uuid())
@@ -158,7 +197,8 @@ pub(crate) async fn heartbeat_export(
     Ok(updated)
 }
 
-pub(crate) async fn update_progress(
+/// Records one live attempt's bounded progress under the same wall-clock lease fence.
+pub async fn update_progress(
     pool: &DbPool,
     claim: &MotionExportClaim,
     stage: &str,
@@ -170,12 +210,20 @@ pub(crate) async fn update_progress(
     let Ok(mut tx) = pool.begin_tenant(claim.tenant_id, None).await else {
         return;
     };
+    let Ok(live) = lock_live_attempt(tx.conn(), claim).await else {
+        let _ = tx.rollback().await;
+        return;
+    };
+    if !live {
+        let _ = tx.rollback().await;
+        return;
+    }
     let _ = sqlx::query(
         "UPDATE prism_motion_exports \
-         SET stage = $6, completed_frames = $7, updated_at = now() \
+         SET stage = $6, completed_frames = $7, updated_at = clock_timestamp() \
          WHERE tenant_id = $1 AND id = $2 AND prism_id = $3 AND status = 'running' \
            AND attempts = $4 AND lease_token = $5 AND cancel_requested = false \
-           AND lease_expires_at > now()",
+           AND lease_expires_at > clock_timestamp()",
     )
     .bind(claim.tenant_id.as_uuid())
     .bind(claim.id)
@@ -202,6 +250,9 @@ struct ClaimRow {
     audio_mime: Option<String>,
     audio_byte_size: Option<i64>,
     audio_sha256: Option<String>,
+    audio_file_id: Option<Uuid>,
+    audio_source_kind: Option<String>,
+    audio_authorized_user_id: Option<Uuid>,
     manifest_sha256: String,
     build_key: String,
     engine_fingerprint: String,
@@ -230,6 +281,9 @@ impl ClaimRow {
             audio_mime: self.audio_mime,
             audio_byte_size: self.audio_byte_size,
             audio_sha256: self.audio_sha256,
+            audio_file_id: self.audio_file_id,
+            audio_source_kind: self.audio_source_kind,
+            audio_authorized_user_id: self.audio_authorized_user_id,
             manifest_sha256: self.manifest_sha256,
             build_key: self.build_key,
             engine_fingerprint: self.engine_fingerprint,
@@ -252,7 +306,7 @@ async fn mark_exhausted_and_cancelled_queued(
          SET status = 'failed', stage = NULL, lease_token = NULL, lease_expires_at = NULL, \
              error_code = 'timeout', error_reason = 'timeout', completed_at = now(), updated_at = now() \
          WHERE tenant_id = $1 AND status = 'running' \
-           AND (lease_expires_at IS NULL OR lease_expires_at <= now()) AND attempts >= $2",
+           AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp()) AND attempts >= $2",
     )
     .bind(tenant_uuid)
     .bind(EXPORT_ATTEMPT_CAP)
@@ -288,9 +342,9 @@ pub async fn claim_motion_export(
         "WITH candidate AS ( \
            SELECT id FROM prism_motion_exports \
            WHERE tenant_id = $1 AND cancel_requested = false AND ( \
-             (status = 'queued' AND run_after <= now()) \
+             (status = 'queued' AND run_after <= clock_timestamp()) \
              OR (status = 'running' AND attempts < $2 \
-                 AND (lease_expires_at IS NULL OR lease_expires_at <= now())) \
+                 AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())) \
            ) \
            ORDER BY created_at ASC, id ASC \
            FOR UPDATE SKIP LOCKED LIMIT 1 \
@@ -298,14 +352,15 @@ pub async fn claim_motion_export(
          UPDATE prism_motion_exports e \
          SET status = 'running', stage = 'preparing', cancel_requested = false, \
              attempts = e.attempts + 1, lease_token = $3, \
-             lease_expires_at = now() + make_interval(secs => $4), \
-             heartbeat_at = now(), started_at = COALESCE(e.started_at, now()), \
-             completed_frames = 0, error_code = NULL, error_reason = NULL, updated_at = now() \
+             lease_expires_at = clock_timestamp() + make_interval(secs => $4), \
+             heartbeat_at = clock_timestamp(), started_at = COALESCE(e.started_at, clock_timestamp()), \
+             completed_frames = 0, error_code = NULL, error_reason = NULL, updated_at = clock_timestamp() \
          FROM candidate c \
          WHERE e.tenant_id = $1 AND e.id = c.id \
          RETURNING e.id, e.prism_id, e.version, e.requester_user_id, e.request_id, e.profile, \
                    e.audio_config, e.audio_object_key, e.audio_mime, e.audio_byte_size, \
-                   e.audio_sha256, e.manifest_sha256, e.build_key, e.engine_fingerprint, \
+                   e.audio_sha256, e.audio_file_id, e.audio_source_kind, e.audio_authorized_user_id, \
+                   e.manifest_sha256, e.build_key, e.engine_fingerprint, \
                    e.total_frames, e.attempts, e.lease_token, e.created_at, e.started_at",
     )
     .bind(tenant_uuid)
