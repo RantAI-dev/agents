@@ -18,16 +18,13 @@ import { CanvasGlyph } from "./canvasGlyphs";
 import { useFocusReturn } from "./focusReturn";
 import { MotionReviewPanel } from "./motion/MotionReviewPanel";
 import { MotionSavedCompare } from "./motion/MotionSavedCompare";
-import { useMotionEngine } from "./motion/engine";
 import { MotionExportPanel } from "./motion/export/MotionExportPanel";
 import type { IdentityRefreshControl } from "./motion/identityRefresh";
-import { motionMedia } from "./motion/media";
 import { filterCounts } from "./motion/reviewModel";
 import { useSavedCompareLeave } from "./motion/savedCompareLeave";
 import { loadMotionSwitches } from "./motion/switches";
+import { useCanvasIdentity } from "./motion/useCanvasIdentity";
 import { useMotionReview } from "./motion/useMotionReview";
-import { loadedPlayerIdentity } from "./motion/versionIdentity";
-import { createVersionIdentityAdapter } from "./motion/versionIdentityAdapter";
 import { duplicatePrism, renamePrism } from "./prismCanvasActions";
 import {
   type CommentThread,
@@ -56,6 +53,7 @@ const PRIMARY_TABS: readonly { id: CanvasTab; label: string }[] = [
   { id: "code", label: "Code" },
 ];
 const VIEWPORT_GLYPH = { desktop: "monitor", tablet: "tablet", mobile: "phone" } as const;
+type OldFixState = { request: FixRequest; threads?: readonly CommentThread[] };
 export interface PrismCanvasProps {
   api: RantaiApi;
   detail: PrismDetailDto;
@@ -116,10 +114,7 @@ export function PrismCanvas({
   const [captured, setCaptured] = useState<{ key: string; svg: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   /** A fix asked for on an older version, waiting for the person to pick which one to fix. */
-  const [oldFix, setOldFix] = useState<{
-    request: FixRequest;
-    threads?: readonly CommentThread[];
-  } | null>(null);
+  const [oldFix, setOldFix] = useState<OldFixState | null>(null);
   const { prism } = detail;
   const [displayTitle, setDisplayTitle] = useState(prism.title);
   useEffect(() => {
@@ -153,13 +148,7 @@ export function PrismCanvas({
 
   const cmt = usePrismComments(api, prism.id, version, setNotice);
   const motion = kind === "motion";
-  const engine = useMotionEngine();
-  const identity = createVersionIdentityAdapter({
-    versions,
-    loaded: loadedPlayerIdentity(engine),
-    mediaFor: motion ? (v) => motionMedia(api, prism.id, v) : undefined,
-    refreshFor: (v) => (v === version ? identityRefresh : undefined),
-  });
+  const identity = useCanvasIdentity(api, prism.id, versions, version, motion, identityRefresh);
   // The workspace's Motion switches; an invite page learns them only from refusals.
   useEffect(() => {
     if (motion) void loadMotionSwitches(api);
@@ -514,7 +503,9 @@ export function PrismCanvas({
                     contentSha256={current?.contentSha256}
                     identityRefresh={identityRefresh}
                     active={previewActive}
-                    savedEngineFingerprint={current ? identity.savedEngineFingerprint(current) : null}
+                    savedEngineFingerprint={
+                      current ? identity.savedEngineFingerprint(current) : null
+                    }
                   />
                 </div>
               ) : null}

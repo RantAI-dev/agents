@@ -138,6 +138,46 @@ describe("N14 escape leaves comparison without destroying work", () => {
     expect(allowed).toContain("After · v2");
   });
 
+  test("PrismCanvas gates the saved comparison through the version identity adapter", () => {
+    const base = reviewFilm();
+    const after = { ...base, scenes: base.scenes.map((s) => ({ ...s })) };
+    const good = [
+      { ...versionOf(1, base), lineage: null },
+      { ...versionOf(2, after), lineage: testLineage(base, after, 1, 2) },
+    ];
+    const blockedVersion = {
+      ...good[1],
+      motionIdentity: {
+        ...(good[1]?.motionIdentity ?? {}),
+        engineFingerprint: "motion-engine/999",
+      },
+    };
+    const detail: PrismDetailDto = {
+      prism: {
+        id: "p",
+        title: "Sola",
+        kind: "motion",
+        latestVersion: 2,
+        createdAt: "",
+      },
+      versions: [good[0], blockedVersion] as PrismDetailDto["versions"],
+    };
+    const { api } = mockApi(() => errorEnvelope(404, "not_found", "x"));
+    const html = renderToStaticMarkup(
+      <PrismCanvas
+        api={api}
+        detail={detail}
+        selected={2}
+        onSelect={() => undefined}
+        mode="pane"
+        initialTab="diff"
+        initialViewport="desktop"
+      />,
+    );
+    expect(html).toContain("different player build");
+    expect(html).not.toContain("Before · v1");
+  });
+
   test("PrismCanvas Diff Escape switches to Preview through the saved Compare wiring", async () => {
     const base = reviewFilm();
     const after = { ...base, scenes: base.scenes.map((s) => ({ ...s })) };

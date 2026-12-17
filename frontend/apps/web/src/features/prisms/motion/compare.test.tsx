@@ -216,8 +216,17 @@ describe("M07 the comparison on screen", () => {
     await h.tick();
     off();
     const body = JSON.stringify(reviewFilm());
+    const saved = versionOf(2);
     const before = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={saved.motionIdentity}
+        contentSha256={saved.contentSha256}
+      />,
     );
     expect(before).toContain("compare v2 with the preview");
 
@@ -230,7 +239,15 @@ describe("M07 the comparison on screen", () => {
     expect(h.state.comments).toHaveLength(1);
     expect(h.seen.filter((r) => r.method === "POST" || r.method === "DELETE")).toHaveLength(1);
     const left = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={saved.motionIdentity}
+        contentSha256={saved.contentSha256}
+      />,
     );
     expect(left).not.toContain("compare v2 with the preview");
     expect(left).toContain("Sola player");
@@ -238,7 +255,15 @@ describe("M07 the comparison on screen", () => {
     h.snap().revise.showCompare();
     expect(h.snap().revise.comparing).toBe(true);
     const reopened = renderToStaticMarkup(
-      <MotionPreview body={body} title="Sola" prismId="p" version={2} review={h.snap()} />,
+      <MotionPreview
+        body={body}
+        title="Sola"
+        prismId="p"
+        version={2}
+        review={h.snap()}
+        motionIdentity={saved.motionIdentity}
+        contentSha256={saved.contentSha256}
+      />,
     );
     expect(reopened).toContain("compare v2 with the preview");
   });

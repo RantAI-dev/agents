@@ -11,6 +11,7 @@ import { proposalOf, proposalRoute } from "./testProposals";
 import {
   PRISM_ID,
   placedRoot,
+  readyIdentity,
   reviewFilm,
   reviewHarness,
   testEngine,
@@ -287,6 +288,7 @@ describe("N05 acceptance waits for the presented candidate", () => {
       },
     };
     const body = JSON.stringify(reviewFilm());
+    const identity = readyIdentity(2);
     const priorDocument = (globalThis as unknown as { document?: unknown }).document;
     (globalThis as unknown as { document?: unknown }).document = {
       activeElement: null,
@@ -299,6 +301,8 @@ describe("N05 acceptance waits for the presented candidate", () => {
         prismId: PRISM_ID,
         version: 2,
         review,
+        motionIdentity: identity,
+        contentSha256: identity.sourceSha256,
         active: false,
       });
       await hidden.flush();
@@ -315,6 +319,8 @@ describe("N05 acceptance waits for the presented candidate", () => {
         prismId: PRISM_ID,
         version: 2,
         review: base,
+        motionIdentity: identity,
+        contentSha256: identity.sourceSha256,
         active: true,
       });
       await shown.flush();

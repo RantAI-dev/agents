@@ -125,10 +125,7 @@ function InviteReady({
   });
   const guestApi = useMemo(() => inviteReviewApi(api, token), [api, token]);
   const versions = useMemo(() => [inviteVersion(shown)], [shown]);
-  const media = useMemo(
-    () => inviteMedia(api, token, shown.version),
-    [api, token, shown.version],
-  );
+  const media = useMemo(() => inviteMedia(api, token, shown.version), [api, token, shown.version]);
   const cmt = useInviteComments(api, token, setNotice);
   const review = useMotionReview({
     enabled: true,

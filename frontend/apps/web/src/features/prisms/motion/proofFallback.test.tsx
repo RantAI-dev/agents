@@ -1,18 +1,22 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { InviteMotionDto, PrismDetailDto } from "@rantai/api-client";
 import { engineFingerprint } from "@rantai/motion-engine";
 import { useSyncExternalStore } from "react";
-import { errorEnvelope, mockApi } from "../../../lib/testing";
+import { errorEnvelope, json, mockApi } from "../../../lib/testing";
+import { PrismCanvas } from "../PrismCanvas";
 import { PrismPreview } from "../PrismPreview";
 import { MotionPreview } from "./MotionPreview";
 import { MotionProofFallback } from "./MotionProofFallback";
 import { type EngineState, provideEngine } from "./engine";
 import { createHookHarness, findElement } from "./hookHarness";
+import { InviteMotionReview } from "./invite/InviteMotionReview";
 import { inviteMedia } from "./invite/inviteReview";
 import { motionMedia } from "./media";
 import { proofFingerprint } from "./proof";
 import {
   PRISM_ID,
   memoryStorage,
+  readyIdentity,
   reviewFilm,
   reviewHarness,
   settle,
@@ -390,5 +394,94 @@ describe("N11 stable fallback identity across equivalent rerenders", () => {
     await refused.flush();
     expect(findElement(refused.tree, (el) => el.type === "img" && "onLoad" in el.props)).toBeNull();
     refused.unmount();
+  });
+
+  test("PrismCanvas carries the version identity fingerprint through to the player", async () => {
+    testEngine();
+    const running = engineFingerprint();
+    const saved = "motion-engine/777";
+    expect(saved).not.toBe(running);
+    const identity = readyIdentity(1, { engineFingerprint: saved });
+    const version = {
+      ...versionOf(1),
+      motionIdentity: identity,
+      contentSha256: identity.sourceSha256,
+    };
+    const detail: PrismDetailDto = {
+      prism: {
+        id: PRISM_ID,
+        title: "Sola",
+        kind: "motion",
+        latestVersion: 1,
+        createdAt: "",
+      },
+      versions: [version],
+    };
+    provideEngine(failed);
+    const proof = proofApi(() => 1, saved);
+    const canvas = createHookHarness(PrismCanvas, {
+      api: proof.api,
+      detail,
+      selected: 1,
+      onSelect: () => undefined,
+      mode: "pane",
+      initialViewport: "desktop",
+    });
+    await settle();
+    await canvas.flush();
+    const loaded = findElement(
+      canvas.tree,
+      (el) =>
+        el.type === "img" && typeof el.props.src === "string" && el.props.src.startsWith("blob:"),
+    );
+    expect(loaded).not.toBeNull();
+    canvas.unmount();
+  });
+
+  test("InviteMotionReview passes the shown invite fingerprint to the layout player", async () => {
+    testEngine();
+    const running = engineFingerprint();
+    const saved = "motion-engine/778";
+    expect(saved).not.toBe(running);
+    const identity = readyIdentity(2, { engineFingerprint: saved });
+    const invite: InviteMotionDto = {
+      title: "Spring launch",
+      version: 2,
+      body,
+      invitedEmail: "reviewer@example.com",
+      motionIdentity: identity,
+    };
+    provideEngine(failed);
+    const { api } = mockApi((req) => {
+      if (req.method === "GET" && req.path === "/s/invite/tok/motion") {
+        return json(invite, 200);
+      }
+      if (req.method === "GET" && req.path.includes("/comments")) {
+        return json({ data: [], nextCursor: null }, 200);
+      }
+      const match = /\/motion\/frames\/(\d+)$/.exec(req.path);
+      if (req.method === "GET" && match) {
+        return new Response(PNG, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "X-Motion-Version": "2",
+            "X-Motion-Frame": match[1] ?? "0",
+            "X-Motion-Engine-Fingerprint": saved,
+          },
+        });
+      }
+      return errorEnvelope(404, "not_found", "x");
+    });
+    const harness = createHookHarness(InviteMotionReview, { api, token: "tok" });
+    await settle();
+    await harness.flush();
+    const loaded = findElement(
+      harness.tree,
+      (el) =>
+        el.type === "img" && typeof el.props.src === "string" && el.props.src.startsWith("blob:"),
+    );
+    expect(loaded).not.toBeNull();
+    harness.unmount();
   });
 });

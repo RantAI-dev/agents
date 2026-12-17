@@ -35,6 +35,7 @@ mod motion_exports;
 pub(crate) mod motion_gate;
 mod motion_proposal_dto;
 mod motion_proposal_generate;
+mod motion_proposal_input;
 mod motion_proposal_store;
 mod motion_proposals;
 mod motion_storyboard;

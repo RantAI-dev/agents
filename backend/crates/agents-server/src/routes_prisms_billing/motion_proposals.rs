@@ -19,9 +19,10 @@ use super::dto::PrismVersionDto;
 use super::idempotency;
 use super::motion_proposal_dto::{
     AcceptMotionProposalRequest, CreateMotionProposalRequest, MotionProposalCreatedDto,
-    MotionProposalDto, MotionProposalOutcomeDto, MotionProposalThreadRef,
+    MotionProposalDto, MotionProposalOutcomeDto,
 };
 use super::motion_proposal_generate::{RETRY_AFTER_MS, spawn_generation};
+use super::motion_proposal_input::{invalid, validate_instruction, validate_thread_refs};
 use super::motion_proposal_store::{
     EXPIRABLE_STATES, expire_if_needed, expire_proposal_if_due, load_proposal, proposal_dto,
 };
@@ -32,14 +33,10 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
 use agents_worker::motion::{
-    MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, MotionSwitches, PROPOSAL_TTL_HOURS, ProposalFlags,
-    StoredSelectedThread, build_context, build_scope_plan, load_selected_threads, normalize_scope,
-    prepare_candidate, promote_verified_proposal, proposal_visual_proof_in_conn,
+    MotionSwitches, PROPOSAL_TTL_HOURS, ProposalFlags, StoredSelectedThread, build_context,
+    build_scope_plan, load_selected_threads, normalize_scope, prepare_candidate,
+    promote_verified_proposal, proposal_visual_proof_in_conn,
 };
-
-fn invalid() -> ApiError {
-    ApiError::new(ErrorCode::InvalidRequest)
-}
 
 pub(super) async fn require_proposal_editor(
     tx: &mut agents_db::TenantTx<'_>,
@@ -47,32 +44,6 @@ pub(super) async fn require_proposal_editor(
     prism_id: Uuid,
 ) -> Result<(), ApiError> {
     super::shared::require_prism_edit(tx, user_id, prism_id).await
-}
-
-fn validate_thread_refs(refs: &[MotionProposalThreadRef]) -> Result<(), ApiError> {
-    if refs.is_empty() || refs.len() > MAX_PROPOSAL_THREADS {
-        return Err(invalid());
-    }
-    let mut seen = BTreeSet::new();
-    for reference in refs {
-        if reference.thread_revision <= 0
-            || reference.placement_revision <= 0
-            || !seen.insert(reference.root_id)
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(())
-}
-
-fn validate_instruction(raw: Option<&str>) -> Result<Option<String>, ApiError> {
-    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
-        return Ok(None);
-    };
-    if text.chars().count() > MAX_INSTRUCTION_CHARS {
-        return Err(invalid());
-    }
-    Ok(Some(text.to_owned()))
 }
 
 pub(super) fn version_model_or_default(
