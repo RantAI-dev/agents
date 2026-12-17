@@ -744,3 +744,75 @@ async fn motion_sweep_due_tenants_only_returns_tenants_with_due_work() -> Result
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn maintenance_due_scan_cannot_read_other_tenant_content() -> Result<(), BoxError> {
+    let Some(owner) = Fx::new("rls-owner").await? else {
+        return Ok(());
+    };
+    let Some(other) = Fx::new("rls-other").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (prism_id, _sha) = owner.create_prism(&body).await?;
+    let root_id = owner
+        .insert_comment(
+            prism_id,
+            1,
+            &json!({
+                "schema": 1,
+                "sceneId": "reveal",
+                "startFrame": 0,
+                "endFrameExclusive": 1,
+                "referenceFrame": 0,
+                "sceneOffsetFrames": 0,
+                "fps": 30,
+                "target": {"type": "frame"}
+            }),
+        )
+        .await?;
+
+    let version_body: Option<String> = sqlx::query_scalar(
+        "SELECT body_content FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+    )
+    .bind(owner.tenant.as_uuid())
+    .bind(prism_id)
+    .fetch_optional(other.maint.raw_pool())
+    .await?;
+    assert_eq!(
+        version_body, None,
+        "maintenance read another tenant's scene body outside a tenant transaction"
+    );
+    let comment_body: Option<String> =
+        sqlx::query_scalar("SELECT body FROM prism_comments WHERE tenant_id = $1 AND id = $2")
+            .bind(owner.tenant.as_uuid())
+            .bind(root_id)
+            .fetch_optional(other.maint.raw_pool())
+            .await?;
+    assert_eq!(
+        comment_body, None,
+        "maintenance read another tenant's comment outside a tenant transaction"
+    );
+
+    // Positive control: the same reads work once the transaction is scoped to the owning tenant.
+    let mut tx = other.maint.begin_tenant(owner.tenant, None).await?;
+    let readable_version: Option<String> = sqlx::query_scalar(
+        "SELECT body_content FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = 1",
+    )
+    .bind(owner.tenant.as_uuid())
+    .bind(prism_id)
+    .fetch_optional(tx.conn())
+    .await?;
+    let readable_comment: Option<String> =
+        sqlx::query_scalar("SELECT body FROM prism_comments WHERE tenant_id = $1 AND id = $2")
+            .bind(owner.tenant.as_uuid())
+            .bind(root_id)
+            .fetch_optional(tx.conn())
+            .await?;
+    tx.commit().await?;
+    assert_eq!(readable_version.as_deref(), Some(body.to_string().as_str()));
+    assert_eq!(readable_comment.as_deref(), Some("keep it upright"));
+    Ok(())
+}
