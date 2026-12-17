@@ -180,3 +180,58 @@
 .mx > .mx__problem {
   margin-left: 46px;
 }
+
+.mx__audio {
+  min-width: 0;
+  max-width: 220px;
+}
+
+/* Recent finished exports: rows on the same inset, set apart by one hairline, no card. */
+.mx__history {
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rai-hair);
+}
+.mx__sub {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--rai-text-secondary);
+}
+.mx__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+.mx__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 0;
+}
+.mx__item + .mx__item {
+  border-top: 1px solid var(--rai-hair);
+}
+.mx__itemText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.mx__itemName {
+  font-size: 12.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.mx__itemText .mx__hint,
+.mx__itemFail {
+  overflow-wrap: anywhere;
+}
+.mx__itemFail {
+  font-size: 11.5px;
+  color: var(--rai-danger);
+}

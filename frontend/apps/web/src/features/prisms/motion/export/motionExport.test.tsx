@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { MotionExportDto } from "@rantai/api-client";
+import type { ChatAttachmentDto, MotionExportDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { type SeenRequest, errorEnvelope, json, mockApi } from "../../../../lib/testing";
-import { memoryStorage } from "../testScenes";
-import { MotionExportView } from "./MotionExportPanel";
+import { MotionExportView, uploadAudio } from "./MotionExportPanel";
+import { createAudioStore } from "./audioStore";
 import { expiryLabel, percentOf } from "./exportModel";
 import { createExportStore } from "./exportStore";
 
@@ -40,24 +40,57 @@ function job(patch: Partial<MotionExportDto> = {}): MotionExportDto {
   };
 }
 
+function audioFile(id: string, filename: string, patch: Partial<ChatAttachmentDto> = {}) {
+  return {
+    id,
+    filename,
+    mimeType: "audio/mpeg",
+    kind: "audio",
+    byteSize: 2_097_152,
+    pageCount: 0,
+    contentUrl: `/v1/files/${id}/content`,
+    createdAt: "2026-12-16T08:00:00.000Z",
+    ...patch,
+  } satisfies ChatAttachmentDto;
+}
+
+const AUDIO_A = "0190b2c4-0000-7000-8000-0000000000c1";
+const AUDIO_B = "0190b2c4-0000-7000-8000-0000000000c2";
+
 interface Script {
   create?: (req: SeenRequest) => Response;
   polls?: MotionExportDto[];
   cancel?: () => Response;
   download?: () => Response;
+  /** The server's export list; an empty page by default. */
+  list?: (req: SeenRequest) => Response;
+  files?: (req: SeenRequest) => Response;
+  upload?: (req: SeenRequest) => Response;
 }
 
-function harness(script: Script = {}, storage = memoryStorage()) {
+function harness(script: Script = {}) {
   const polls = [...(script.polls ?? [])];
   let current = job();
   const { api, seen } = mockApi((req) => {
     if (req.method === "POST" && req.path === `/v1/prisms/${PRISM}/versions/3/exports`) {
       return script.create ? script.create(req) : json(current, 202);
     }
+    if (req.method === "GET" && req.path.startsWith(`/v1/prisms/${PRISM}/exports?`)) {
+      return script.list ? script.list(req) : json({ data: [], nextCursor: null });
+    }
+    if (req.method === "GET" && req.path.startsWith("/v1/files?")) {
+      return script.files ? script.files(req) : json({ data: [], nextCursor: null });
+    }
+    if (req.method === "POST" && req.path === "/v1/files") {
+      return script.upload ? script.upload(req) : errorEnvelope(400, "invalid_request", "Bad");
+    }
     if (req.method === "GET" && req.path === `/v1/prisms/${PRISM}/exports/${JOB}`) {
       const next = polls.shift();
       if (next) current = next;
       return json(current);
+    }
+    if (req.method === "DELETE" && req.path.startsWith("/v1/files/")) {
+      return new Response(null, { status: 204 });
     }
     if (req.method === "DELETE")
       return script.cancel ? script.cancel() : new Response(null, { status: 204 });
@@ -89,16 +122,19 @@ function harness(script: Script = {}, storage = memoryStorage()) {
         if (i >= 0) timers.splice(i, 1);
       };
     },
-    storage,
     save: (blob, name) => saved.push({ size: blob.size, name }),
     visible: () => visible,
     now: () => NOW,
     announce: (m) => said.push(m),
   }));
+  const audio = createAudioStore(api);
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+  };
   const tick = async () => {
     const t = timers.shift();
     t?.run();
-    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    await flush();
   };
   const html = (version = 3) =>
     renderToStaticMarkup(
@@ -106,17 +142,19 @@ function harness(script: Script = {}, storage = memoryStorage()) {
         view={store.getSnapshot()}
         store={store}
         version={version}
-        audioOptions={[]}
+        audio={audio.getSnapshot()}
+        audioStore={audio}
         now={NOW}
       />,
     );
   return {
     store,
+    audio,
     seen,
     timers,
     saved,
     said,
-    storage,
+    flush,
     tick,
     html,
     hide: () => {
@@ -133,8 +171,6 @@ describe("MP4 export", () => {
     expect(html).toContain("720p proof");
     expect(html).toContain("1080p");
     expect(html).toContain("Export v3");
-    // Without licensed audio to offer, no empty audio control is shown.
-    expect(html).not.toContain("Audio");
   });
 
   test("starts one job with an idempotency key, follows its stages and frames, then downloads", async () => {
@@ -159,7 +195,6 @@ describe("MP4 export", () => {
     const create = h.seen.find((r) => r.method === "POST");
     expect(create?.body).toEqual({ format: "mp4", profile: "delivery1080" });
     expect(create?.headers.get("Idempotency-Key")).toBeTruthy();
-    expect(h.storage.data.get(`rantai.motion-export:${PRISM}`)).toBe(JOB);
     expect(h.html()).toContain("Waiting to start");
 
     await h.tick();
@@ -178,7 +213,7 @@ describe("MP4 export", () => {
     expect(html).toContain(`Download it ${expiryLabel("2026-12-24T08:00:00.000Z")}.`);
     expect(h.said).toContain("MP4 of v3 is ready to download.");
 
-    await h.store.download();
+    await h.store.download(JOB);
     const dl = h.seen.find((r) => r.path.endsWith("/download"));
     expect(dl?.path).toBe(`/v1/prisms/${PRISM}/exports/${JOB}/download`);
     expect(h.saved).toEqual([{ size: 4, name: "sola-v3.mp4" }]);
@@ -282,8 +317,12 @@ describe("MP4 export", () => {
     expect(html).toContain("3 attempts");
     expect(html).not.toContain("Download MP4");
     h.store.clear();
-    expect(h.storage.data.has(`rantai.motion-export:${PRISM}`)).toBe(false);
-    expect(h.html()).toContain("Export v3");
+    // The failed job stays listed as failed, never as a file to download.
+    expect(h.store.getSnapshot().recent.map((j) => j.status)).toEqual(["failed"]);
+    const after = h.html();
+    expect(after).toContain("Export v3");
+    expect(after).toContain("Failed. The file couldn&#x27;t be made on our side.");
+    expect(after).not.toContain("Download");
   });
 
   test("an isolated renderer that is down says Unavailable, try later", async () => {
@@ -326,25 +365,175 @@ describe("MP4 export", () => {
     await gone.store.start(3);
     await gone.tick();
     off();
-    await gone.store.download();
+    await gone.store.download(JOB);
     expect(gone.saved).toEqual([]);
     expect(gone.html()).toContain("This file is no longer available. Export again.");
   });
 
-  test("a reload resumes the job from its id; a background tab polls less often", async () => {
-    const storage = memoryStorage();
-    storage.data.set(`rantai.motion-export:${PRISM}`, JOB);
-    const h = harness(
-      { polls: [job({ status: "running", stage: "rendering", completedFrames: 90 })] },
-      storage,
-    );
+  test("a reload resumes the running job the server lists and shows recent files", async () => {
+    const listed = [
+      job({ status: "running", stage: "rendering", completedFrames: 90 }),
+      job({
+        id: "0190b2c4-0000-7000-8000-0000000000b2",
+        version: 2,
+        profile: "proof720",
+        status: "succeeded",
+        hasAudio: true,
+        outputBytes: 1_048_576,
+        outputDurationMs: 12_000,
+        expiresAt: "2026-12-24T08:00:00.000Z",
+        retryAfterMs: null,
+      }),
+      job({
+        id: "0190b2c4-0000-7000-8000-0000000000b3",
+        version: 2,
+        status: "failed",
+        retryAfterMs: null,
+        error: { code: "timeout", message: "x", requestId: "r", details: null },
+      }),
+      job({
+        id: "0190b2c4-0000-7000-8000-0000000000b4",
+        version: 1,
+        status: "succeeded",
+        expiresAt: "2026-12-10T08:00:00.000Z",
+        retryAfterMs: null,
+      }),
+    ];
+    const h = harness({
+      list: () => json({ data: listed, nextCursor: null }),
+      polls: [job({ status: "running", stage: "encoding", completedFrames: 360 })],
+    });
+    expect(h.html()).toContain("Loading recent exports…");
     h.hide();
     const off = h.store.attach();
-    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
-    expect(h.store.getSnapshot().job?.completedFrames).toBe(90);
+    await h.flush();
+    const list = h.seen.find((r) => r.path.startsWith(`/v1/prisms/${PRISM}/exports?`));
+    expect(list?.path).toBe(`/v1/prisms/${PRISM}/exports?limit=6`);
+    // The running job is followed again, at the slower background pace.
+    expect(h.store.getSnapshot().job?.id).toBe(JOB);
     expect(h.timers.map((t) => t.ms)).toEqual([4000]);
+    const html = h.html();
+    expect(html).toContain("90 / 360 frames");
+    expect(html).toContain("Recent");
+    expect(html).toContain("v2 · 720p proof");
+    expect(html).toContain("12.0 s · 1.0 MB · with audio");
+    expect(html).toContain('aria-label="Download v2 · 720p proof MP4"');
+    expect(html).toContain("Failed. The render took too long and was stopped.");
+    expect(html).toContain("Expired. Export again to get a new file.");
+    expect(html.match(/>Download</g)).toHaveLength(1);
+    await h.tick();
+    expect(h.html()).toContain('aria-current="step">Encoding MP4');
+
+    await h.store.download("0190b2c4-0000-7000-8000-0000000000b2");
+    expect(
+      h.seen.some((r) => r.path.endsWith("/exports/0190b2c4-0000-7000-8000-0000000000b2/download")),
+    ).toBe(true);
+    await h.store.download("0190b2c4-0000-7000-8000-0000000000b4");
+    expect(h.store.getSnapshot().problem).toEqual({ kind: "expired" });
     off();
     expect(h.timers).toHaveLength(0);
+  });
+
+  test("the recent list says when it is empty and when it could not load", async () => {
+    let fail = true;
+    const h = harness({
+      list: () =>
+        fail ? errorEnvelope(500, "internal", "x") : json({ data: [], nextCursor: null }),
+    });
+    const off = h.store.attach();
+    await h.flush();
+    expect(h.store.getSnapshot().job).toBeNull();
+    expect(h.html()).toContain("Couldn&#x27;t load recent exports.");
+    fail = false;
+    await h.store.reloadHistory();
+    const html = h.html();
+    expect(html).toContain("No finished exports yet.");
+    expect(html).not.toContain("Couldn&#x27;t load");
+    off();
+  });
+
+  test("no audio is the default; a picked file is sent as audioFileId", async () => {
+    const h = harness({
+      files: (req) =>
+        req.path.includes("cursor=")
+          ? json({ data: [audioFile(AUDIO_B, "loop.wav")], nextCursor: null })
+          : json({ data: [audioFile(AUDIO_A, "bed.mp3")], nextCursor: AUDIO_A }),
+    });
+    expect(h.html()).toContain("Loading audio…");
+    await h.audio.load();
+    expect(h.seen.find((r) => r.path.startsWith("/v1/files?"))?.path).toBe(
+      "/v1/files?kind=audio&limit=20",
+    );
+    expect(h.store.getSnapshot().audioFileId).toBeNull();
+    expect(h.html()).toMatch(/aria-label="Audio"[^>]*>[\s\S]*?No audio/);
+    await h.audio.loadMore();
+    expect(h.seen.at(-1)?.path).toBe(`/v1/files?kind=audio&limit=20&cursor=${AUDIO_A}`);
+    expect(h.audio.getSnapshot().files.map((f) => f.filename)).toEqual(["bed.mp3", "loop.wav"]);
+
+    h.store.setAudio(AUDIO_B);
+    expect(h.html()).toContain("loop.wav");
+    await h.store.start(3);
+    const create = h.seen.find((r) => r.method === "POST");
+    expect(create?.body).toEqual({ format: "mp4", profile: "proof720", audioFileId: AUDIO_B });
+  });
+
+  test("a picked file that is gone is named, dropped and not exported silently", async () => {
+    const h = harness({ create: () => errorEnvelope(404, "not_found", "Not found") });
+    h.store.setAudio(AUDIO_A);
+    await h.store.start(3);
+    expect(h.store.getSnapshot().job).toBeNull();
+    expect(h.store.getSnapshot().audioFileId).toBeNull();
+    expect(h.html()).toContain("The picked audio is no longer available.");
+    h.store.setAudio(AUDIO_B);
+    expect(h.store.getSnapshot().problem).toBeNull();
+  });
+
+  test("an accepted upload becomes the audio; a refused one says why", async () => {
+    const small = (name: string, type = "audio/mpeg") => ({
+      name,
+      size: 3,
+      type,
+      arrayBuffer: async () => new Uint8Array([73, 68, 51]).buffer,
+    });
+    let reply = () => errorEnvelope(400, "invalid_request", "The request is invalid.");
+    const h = harness({ upload: () => reply() });
+    await h.audio.load();
+    expect(h.html()).toContain(
+      "No audio uploaded yet. WAV, MP3, AAC or M4A, up to 15 MB and 60 s.",
+    );
+
+    // Over the cap: refused before a byte is sent.
+    await uploadAudio(h.audio, h.store, { ...small("long.wav"), size: 15 * 1024 * 1024 + 1 });
+    expect(h.seen.some((r) => r.method === "POST" && r.path === "/v1/files")).toBe(false);
+    expect(h.html()).toMatch(/role="alert">long\.wav is over 15 MB\./);
+
+    await uploadAudio(h.audio, h.store, small("song.mp3"));
+    const sent = h.seen.find((r) => r.method === "POST" && r.path === "/v1/files");
+    expect(sent?.body).toEqual({
+      filename: "song.mp3",
+      mimeType: "audio/mpeg",
+      dataBase64: "SUQz",
+    });
+    expect(h.store.getSnapshot().audioFileId).toBeNull();
+    expect(h.html()).toContain(
+      "song.mp3 can&#x27;t be used. Audio must be WAV, MP3, AAC or M4A, up to 15 MB and 60 s.",
+    );
+
+    reply = () => json(audioFile(AUDIO_B, "photo.png", { kind: "image" }), 201);
+    await uploadAudio(h.audio, h.store, small("photo.png", "image/png"));
+    expect(h.seen.some((r) => r.method === "DELETE" && r.path === `/v1/files/${AUDIO_B}`)).toBe(
+      true,
+    );
+    expect(h.store.getSnapshot().audioFileId).toBeNull();
+    expect(h.html()).toContain("photo.png isn&#x27;t audio.");
+
+    reply = () => json(audioFile(AUDIO_A, "bed.mp3"), 201);
+    const said: string[] = [];
+    await uploadAudio(h.audio, h.store, small("bed.mp3"), (m) => said.push(m));
+    expect(h.store.getSnapshot().audioFileId).toBe(AUDIO_A);
+    expect(h.audio.getSnapshot().refusal).toBeNull();
+    expect(said).toEqual(["bed.mp3 added as the audio."]);
+    expect(h.html()).not.toContain('role="alert"');
   });
 
   test("progress is whole rendered frames", () => {

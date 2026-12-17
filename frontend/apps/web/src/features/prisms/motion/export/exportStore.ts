@@ -1,6 +1,7 @@
 // One Prism's MP4 export: start a job for a saved version, follow it at the server's pace, cancel
 // it and download the file through the authenticated API. The store outlives the popover that
-// shows it, so closing the menu never loses a running job; a reload resumes from the job id.
+// shows it, so closing the menu never loses a running job. The server's export list is the only
+// record: a reload resumes whatever it reports as running and shows the recent finished files.
 
 import {
   ApiRequestError,
@@ -9,20 +10,21 @@ import {
   type RantaiApi,
 } from "@rantai/api-client";
 import { newKey } from "../composer";
-import type { DraftStore } from "../composer";
 import { isActive, isExpired } from "./exportModel";
 
 type ExportApi = Pick<
   RantaiApi,
-  "createMotionExport" | "getMotionExport" | "cancelMotionExport" | "downloadMotionExport"
+  | "createMotionExport"
+  | "getMotionExport"
+  | "cancelMotionExport"
+  | "downloadMotionExport"
+  | "listMotionExports"
 >;
 
 export interface ExportDeps {
   api: ExportApi;
   prismId: string;
   schedule: (run: () => void, ms: number) => () => void;
-  /** Where the job id is kept so a reload resumes it; the server stays the source of truth. */
-  storage: DraftStore | null;
   /** Hands the downloaded file to the browser. */
   save: (blob: Blob, filename: string) => void;
   /** A background tab polls less often. */
@@ -36,15 +38,22 @@ export type ExportProblem =
   | { kind: "denied" }
   | { kind: "invalid" }
   | { kind: "expired" }
+  | { kind: "audio" }
   | { kind: "busy" }
   | { kind: "offline" };
 
 export interface ExportView {
   profile: MotionExportProfile;
   audioFileId: string | null;
+  /** The job this tab follows: one it started, or the running one the server's list reported. */
   job: MotionExportDto | null;
-  busy: "starting" | "cancelling" | "downloading" | null;
+  busy: "starting" | "cancelling" | null;
+  /** The job whose file is being fetched. */
+  downloading: string | null;
   problem: ExportProblem | null;
+  /** Finished exports from the server's list, newest first; never the followed `job`. */
+  recent: readonly MotionExportDto[];
+  history: "idle" | "loading" | "ready" | "error";
 }
 
 export interface ExportStore {
@@ -55,7 +64,9 @@ export interface ExportStore {
   setAudio: (fileId: string | null) => void;
   start: (version: number) => Promise<void>;
   cancel: () => Promise<void>;
-  download: () => Promise<void>;
+  download: (jobId: string) => Promise<void>;
+  /** Asks the server's list again after it failed to load. */
+  reloadHistory: () => Promise<void>;
   /** Clears a finished job so another export can start. */
   clear: () => void;
 }
@@ -63,7 +74,8 @@ export interface ExportStore {
 const POLL_MIN = 1000;
 const POLL_MAX = 15_000;
 const HIDDEN_FACTOR = 4;
-const slot = (prismId: string) => `rantai.motion-export:${prismId}`;
+/** Recent finished files shown under the panel. */
+export const RECENT = 5;
 
 function problemOf(err: unknown, now: number): ExportProblem {
   if (!(err instanceof ApiRequestError)) return { kind: "offline" };
@@ -76,35 +88,32 @@ function problemOf(err: unknown, now: number): ExportProblem {
   return { kind: "offline" };
 }
 
+/** Finished jobs worth listing: the caller's cancelled requests never come back from the server. */
+const finished = (jobs: readonly MotionExportDto[], except: string | undefined) =>
+  jobs.filter((j) => !isActive(j) && j.status !== "cancelled" && j.id !== except).slice(0, RECENT);
+
 export function createExportStore(depsOf: () => ExportDeps): ExportStore {
   let view: ExportView = {
     profile: "proof720",
     audioFileId: null,
     job: null,
     busy: null,
+    downloading: null,
     problem: null,
+    recent: [],
+    history: "idle",
   };
   const listeners = new Set<() => void>();
   let attached = 0;
   let stopPoll: (() => void) | null = null;
   let stopQuota: (() => void) | null = null;
   let misses = 0;
-  let resumed = false;
   /** One key per logical request, reused only to retry that same request after a lost reply. */
   let pending: { body: string; key: string } | null = null;
 
   const set = (patch: Partial<ExportView>) => {
     view = { ...view, ...patch };
     for (const l of listeners) l();
-  };
-  const remember = (jobId: string | null) => {
-    const { storage, prismId } = depsOf();
-    try {
-      if (jobId) storage?.setItem(slot(prismId), jobId);
-      else storage?.removeItem(slot(prismId));
-    } catch {
-      // Storage can be full or blocked; the job still runs, only resuming after reload is lost.
-    }
   };
   const stopPolling = () => {
     stopPoll?.();
@@ -135,8 +144,7 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
     } catch (err) {
       const problem = problemOf(err, d.now());
       if (problem.kind === "expired" || problem.kind === "denied") {
-        // A job that is gone or no longer ours is forgotten, not retried.
-        remember(null);
+        // A job that is gone or no longer ours is dropped, not retried.
         stopPolling();
         set({ job: null, problem: problem.kind === "denied" ? problem : null });
         return;
@@ -174,17 +182,23 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
     );
   };
 
-  const resume = () => {
-    if (resumed) return;
-    resumed = true;
-    const { storage, prismId } = depsOf();
-    let id: string | null = null;
+  const loadHistory = async () => {
+    const d = depsOf();
+    set({ history: "loading" });
     try {
-      id = storage?.getItem(slot(prismId)) ?? null;
+      // One more than shown: at most one of the caller's jobs runs at a time (per-editor quota).
+      const page = await d.api.listMotionExports(d.prismId, { limit: RECENT + 1 });
+      const running = page.data.find((j) => isActive(j)) ?? null;
+      // A job this tab already follows (started while the list loaded) wins over the list's copy.
+      if (!view.job && running) {
+        misses = 0;
+        set({ job: running });
+        poll(running.retryAfterMs ?? POLL_MIN);
+      }
+      set({ recent: finished(page.data, view.job?.id), history: "ready" });
     } catch {
-      id = null;
+      set({ history: "error" });
     }
-    if (id && !view.job) void fetchJob(id);
   };
 
   return {
@@ -195,7 +209,8 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
     },
     attach: () => {
       attached += 1;
-      resume();
+      // Reopening the menu asks again after a failed load.
+      if (view.history === "idle" || view.history === "error") void loadHistory();
       if (attached === 1 && isActive(view.job)) poll(view.job?.retryAfterMs ?? POLL_MIN);
       return () => {
         attached -= 1;
@@ -203,7 +218,8 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
       };
     },
     setProfile: (profile) => set({ profile }),
-    setAudio: (audioFileId) => set({ audioFileId }),
+    setAudio: (audioFileId) =>
+      set({ audioFileId, problem: view.problem?.kind === "audio" ? null : view.problem }),
     start: async (version) => {
       if (view.busy || isActive(view.job) || view.problem?.kind === "quota") return;
       const d = depsOf();
@@ -219,12 +235,16 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
         const job = await d.api.createMotionExport(d.prismId, version, body, pending.key);
         pending = null;
         misses = 0;
-        remember(job.id);
-        set({ busy: null });
+        set({ busy: null, recent: view.recent.filter((j) => j.id !== job.id) });
         d.announce(`Exporting v${version}.`);
         settle(job, { ...job, status: "queued" });
       } catch (err) {
         const problem = problemOf(err, d.now());
+        if (problem.kind === "expired" && body.audioFileId) {
+          // The version on screen exists, so a miss with audio picked is that file: expired or gone.
+          set({ busy: null, problem: { kind: "audio" }, audioFileId: null });
+          return;
+        }
         set({ busy: null, problem });
         if (problem.kind === "quota") quotaUntil(problem.until);
       }
@@ -246,27 +266,30 @@ export function createExportStore(depsOf: () => ExportDeps): ExportStore {
       set({ busy: null });
       await fetchJob(job.id);
     },
-    download: async () => {
-      const job = view.job;
-      if (!job || job.status !== "succeeded" || view.busy) return;
+    download: async (jobId) => {
+      const job = [view.job, ...view.recent].find((j) => j?.id === jobId);
+      if (!job || job.status !== "succeeded" || view.downloading) return;
       const d = depsOf();
       if (isExpired(job, d.now())) {
         set({ problem: { kind: "expired" } });
         return;
       }
-      set({ busy: "downloading", problem: null });
+      set({ downloading: job.id, problem: null });
       try {
         const file = await d.api.downloadMotionExport(d.prismId, job.id);
         d.save(file.blob, file.filename);
-        set({ busy: null });
+        set({ downloading: null });
       } catch (err) {
-        set({ busy: null, problem: problemOf(err, d.now()) });
+        set({ downloading: null, problem: problemOf(err, d.now()) });
       }
     },
+    reloadHistory: () => loadHistory(),
     clear: () => {
-      if (isActive(view.job)) return;
-      remember(null);
-      set({ job: null, problem: null });
+      const job = view.job;
+      if (isActive(job)) return;
+      // The finished job joins the list it would come back in after a reload.
+      const recent = job ? finished([job, ...view.recent], undefined) : view.recent;
+      set({ job: null, problem: null, recent });
     },
   };
 }

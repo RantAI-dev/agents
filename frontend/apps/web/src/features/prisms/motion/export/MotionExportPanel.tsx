@@ -1,10 +1,13 @@
 import type { MotionExportDto, MotionExportProfile, RantaiApi } from "@rantai/api-client";
-import { Button, Segmented, SelectMenu } from "@rantai/ui";
+import { Button, Segmented } from "@rantai/ui";
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import type { UploadableFile } from "../../../workspace/attachments";
 import { downloadBlob } from "../../canvasFiles";
 import { CanvasGlyph } from "../../canvasGlyphs";
-import { browserStore } from "../composer";
 import { timers } from "../motionReview";
+import { ExportAudio } from "./ExportAudio";
+import { ExportHistory } from "./ExportHistory";
+import { type AudioStore, type AudioView, createAudioStore } from "./audioStore";
 import "./motionExport.css";
 import {
   PROFILES,
@@ -27,28 +30,18 @@ import {
   exportStoreFor,
 } from "./exportStore";
 
-export interface AudioOption {
-  id: string;
-  label: string;
-}
-
 export interface MotionExportPanelProps {
   api: RantaiApi;
   prismId: string;
   /** The saved version on screen: the one a new export renders. */
   version: number;
-  /** Licensed audio the person may lay under the film; the control hides without any. */
-  audioOptions?: readonly AudioOption[] | undefined;
 }
-
-const storage = browserStore();
 
 function useMotionExport(api: RantaiApi, prismId: string, announce: (m: string) => void) {
   const store = exportStoreFor({
     api,
     prismId,
     schedule: timers,
-    storage,
     save: (blob, filename) => downloadBlob(filename, blob),
     visible: () => typeof document === "undefined" || document.visibilityState !== "hidden",
     now: () => Date.now(),
@@ -61,16 +54,39 @@ function useMotionExport(api: RantaiApi, prismId: string, announce: (m: string) 
   };
 }
 
+/** Uploads an audio file and, once the server accepts it as audio, makes it the export's bed. */
+export async function uploadAudio(
+  audioStore: AudioStore,
+  store: Pick<ExportStore, "setAudio">,
+  file: UploadableFile,
+  announce?: (message: string) => void,
+) {
+  const picked = await audioStore.upload(file);
+  if (!picked) return;
+  store.setAudio(picked.id);
+  announce?.(`${picked.filename} added as the audio.`);
+}
+
 /** Export of a saved version as MP4, in the Share menu's Export tab. */
-export function MotionExportPanel({ api, prismId, version, audioOptions }: MotionExportPanelProps) {
+export function MotionExportPanel({ api, prismId, version }: MotionExportPanelProps) {
   const [said, setSaid] = useState("");
   const { store, view } = useMotionExport(api, prismId, setSaid);
+  // The caller's audio uploads are asked for each time the menu opens, so a new upload shows.
+  const [audioStore] = useState(() => createAudioStore(api));
+  const audio = useSyncExternalStore(
+    audioStore.subscribe,
+    audioStore.getSnapshot,
+    audioStore.getSnapshot,
+  );
+  useEffect(() => void audioStore.load(), [audioStore]);
   return (
     <MotionExportView
       view={view}
       store={store}
       version={version}
-      audioOptions={audioOptions ?? []}
+      audio={audio}
+      audioStore={audioStore}
+      announce={setSaid}
       said={said}
       now={Date.now()}
     />
@@ -81,14 +97,18 @@ export function MotionExportView({
   view,
   store,
   version,
-  audioOptions,
+  audio,
+  audioStore,
+  announce,
   said = "",
   now,
 }: {
   view: ExportView;
   store: ExportStore;
   version: number;
-  audioOptions: readonly AudioOption[];
+  audio: AudioView;
+  audioStore: AudioStore;
+  announce?: (message: string) => void;
   said?: string;
   now: number;
 }) {
@@ -118,9 +138,17 @@ export function MotionExportView({
       ) : job?.status === "failed" || job?.status === "cancelled" ? (
         <Ended job={job} store={store} busy={view.busy !== null} />
       ) : (
-        <Choose view={view} store={store} version={version} audioOptions={audioOptions} />
+        <Choose
+          view={view}
+          store={store}
+          version={version}
+          audio={audio}
+          audioStore={audioStore}
+          announce={announce}
+        />
       )}
       <ProblemNote problem={view.problem} now={now} />
+      <ExportHistory view={view} store={store} now={now} />
       <output className="sr-only" aria-live="polite">
         {said}
       </output>
@@ -132,15 +160,20 @@ function Choose({
   view,
   store,
   version,
-  audioOptions,
+  audio,
+  audioStore,
+  announce,
 }: {
   view: ExportView;
   store: ExportStore;
   version: number;
-  audioOptions: readonly AudioOption[];
+  audio: AudioView;
+  audioStore: AudioStore;
+  announce: ((message: string) => void) | undefined;
 }) {
   const hint = PROFILES.find((p) => p.value === view.profile)?.hint;
-  const blocked = view.problem?.kind === "quota";
+  const blocked = view.problem?.kind === "quota" || audio.uploading !== null;
+
   return (
     <div className="mx__body">
       <div className="mx__row">
@@ -152,22 +185,14 @@ function Choose({
         />
         <span className="mx__hint">{hint}</span>
       </div>
-      {audioOptions.length > 0 ? (
-        <div className="mx__field">
-          <span className="mx__label" aria-hidden="true">
-            Audio
-          </span>
-          <SelectMenu
-            ariaLabel="Audio bed"
-            value={view.audioFileId ?? ""}
-            options={[
-              { value: "", label: "None" },
-              ...audioOptions.map((a) => ({ value: a.id, label: a.label })),
-            ]}
-            onChange={(value) => store.setAudio(value || null)}
-          />
-        </div>
-      ) : null}
+      <ExportAudio
+        audio={audio}
+        value={view.audioFileId}
+        onChange={store.setAudio}
+        onUpload={(file) => void uploadAudio(audioStore, store, file, announce)}
+        onRetry={() => void audioStore.load()}
+        onMore={() => void audioStore.loadMore()}
+      />
       <div className="mx__acts">
         <Button
           variant="primary"
@@ -261,11 +286,11 @@ function Ready({
           <Button
             variant="primary"
             size="sm"
-            disabled={view.busy !== null}
+            disabled={view.downloading !== null}
             icon={<CanvasGlyph name="download" size={13} />}
-            onClick={() => void store.download()}
+            onClick={() => void store.download(job.id)}
           >
-            {view.busy === "downloading" ? "Downloading…" : "Download MP4"}
+            {view.downloading === job.id ? "Downloading…" : "Download MP4"}
           </Button>
         )}
         <Button variant={expired ? "primary" : "ghost"} size="sm" onClick={store.clear}>
@@ -334,6 +359,8 @@ function problemText(problem: ExportProblem, now: number): string {
       return "This export can't change now. It may have just finished.";
     case "invalid":
       return "This export can't be made from this version.";
+    case "audio":
+      return "The picked audio is no longer available. Pick another or export without it.";
     case "offline":
       return "Couldn't reach the server. Try again.";
   }
