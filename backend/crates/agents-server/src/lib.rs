@@ -311,7 +311,10 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .route(
             "/s/invite/{token}/comments",
             axum::routing::get(routes_prisms_billing::prism_comments::list_invite_comments)
-                .post(routes_prisms_billing::prism_comments::create_invite_comment),
+                .post(routes_prisms_billing::prism_comments::create_invite_comment)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    routes_prisms_billing::motion_body::MOTION_JSON_BODY_LIMIT,
+                )),
         )
         .route(
             "/s/invite/{token}/motion/stills/{assetId}",

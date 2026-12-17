@@ -132,9 +132,13 @@ async fn duplicate_prism(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<DuplicatePrismRequest>,
+    payload: Result<Json<DuplicatePrismRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
+    let body = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
@@ -219,7 +223,27 @@ async fn duplicate_prism(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
 
-        super::prism_save_helpers::validate_motion_body(kind, &body_content)?;
+        let admitted_grants = if kind == PrismKind::Motion {
+            let admitted = super::motion_admission::admit_new_motion_prism(
+                tx.conn(),
+                principal.tenant_id.as_uuid(),
+                principal.user_id.as_uuid(),
+                &body_content,
+                Some((source_id, target_version)),
+            )
+            .await?;
+            super::motion_admission::require_eligible_version(
+                tx.conn(),
+                principal.tenant_id.as_uuid(),
+                source_id,
+                target_version,
+            )
+            .await?;
+            admitted.file_grants
+        } else {
+            super::prism_save_helpers::validate_motion_body(kind, &body_content)?;
+            Vec::new()
+        };
         let new_id = Uuid::now_v7();
         let (default_entry, content_type) = match kind {
             PrismKind::Html => ("index.html", "text/html"),
@@ -289,6 +313,17 @@ async fn duplicate_prism(
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if kind == PrismKind::Motion {
+            agents_worker::motion::store_version_file_grants(
+                tx.conn(),
+                principal.tenant_id.as_uuid(),
+                new_id,
+                1,
+                &admitted_grants,
+            )
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        }
 
         RbacStore::upsert_resource_grant(
             &mut tx,
@@ -594,9 +629,13 @@ async fn save_chat_prism(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<SaveChatPrismRequest>,
+    payload: Result<Json<SaveChatPrismRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
+    let body = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
     let result: Result<Response, ApiError> = async {
         if body.ordinal < 0 {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
@@ -800,9 +839,6 @@ async fn save_chat_prism(
                 base.known_prisms = Some(known);
             }
         }
-        if !artifact.incomplete && !artifact.body.trim().is_empty() {
-            super::prism_save_helpers::validate_motion_body(artifact.kind, &artifact.body)?;
-        }
         let outcome = save_answer_artifact(
             &mut tx,
             &principal,
@@ -931,4 +967,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(duplicate_prism))
         .routes(routes!(get_chat_prism_registry))
         .routes(routes!(save_chat_prism))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            super::motion_body::MOTION_JSON_BODY_LIMIT,
+        ))
 }

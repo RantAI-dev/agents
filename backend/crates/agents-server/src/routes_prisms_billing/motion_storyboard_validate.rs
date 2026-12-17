@@ -1,7 +1,8 @@
 //! Typed storyboard validation shared by the chat-turn save and the edit route (§3).
 //!
 //! Every failure is a `400 invalid_request` with one `FieldError` per bad field. Asset references
-//! must name approved tenant chat attachments; the model never chooses rights or ownership.
+//! must name approved chat attachments the acting user may use; the model never chooses rights or
+//! ownership.
 
 use std::collections::BTreeSet;
 
@@ -44,6 +45,7 @@ fn valid_text(value: &str, max_chars: usize) -> bool {
 pub(crate) async fn validate_storyboard_content(
     conn: &mut PgConnection,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     title: &str,
     shots: &[MotionStoryboardShot],
     audio: &MotionStoryboardAudio,
@@ -199,10 +201,11 @@ pub(crate) async fn validate_storyboard_content(
         .collect();
     if !unique_ids.is_empty() {
         let found: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, kind FROM chat_attachments WHERE tenant_id = $1 AND id = ANY($2)",
+            "SELECT id, kind FROM chat_attachments WHERE tenant_id = $1 AND id = ANY($2) AND user_id = $3 AND NOT is_incognito AND (expires_at IS NULL OR expires_at > now())",
         )
         .bind(tenant_id)
         .bind(&unique_ids)
+        .bind(actor_user_id)
         .fetch_all(&mut *conn)
         .await
         .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
@@ -218,6 +221,11 @@ pub(crate) async fn validate_storyboard_content(
                     field,
                     "invalid_value",
                     "The audio file must be an audio upload.",
+                )),
+                Some(kind) if field != "/audio/fileId" && kind != "image" => errors.push(invalid(
+                    field,
+                    "invalid_value",
+                    "A shot asset must be an image upload.",
                 )),
                 Some(_) => {}
             }

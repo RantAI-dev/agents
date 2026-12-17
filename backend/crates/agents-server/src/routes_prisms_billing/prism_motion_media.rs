@@ -60,6 +60,12 @@ async fn load_still_sha(
     if !scene.assets.iter().any(|asset| asset.id == asset_id) {
         return Ok(None);
     }
+    agents_worker::motion::revalidate_version_files(conn, tenant, prism_id, version, &scene)
+        .await
+        .map_err(|err| match err {
+            agents_worker::motion::MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
+            agents_worker::motion::MotionFileError::Internal => internal(),
+        })?;
     let sha: Option<String> = sqlx::query_scalar(
         "SELECT sha256 FROM prism_motion_stills \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 AND asset_id = $4",
@@ -80,8 +86,8 @@ async fn load_poster_sha(
     prism_id: Uuid,
     version: i32,
 ) -> Result<Option<String>, ApiError> {
-    let row: Option<(String,)> = sqlx::query_as(
-        "SELECT p.kind FROM prisms p \
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT p.kind, v.body_content FROM prisms p \
          JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
            AND v.version = $3 \
          WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
@@ -92,12 +98,20 @@ async fn load_poster_sha(
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| internal())?;
-    let Some((kind,)) = row else {
+    let Some((kind, body)) = row else {
         return Ok(None);
     };
     if kind != "motion" {
         return Ok(None);
     }
+    let scene = validate_scene(body.as_bytes(), ValidateOptions { max_schema: 2 })
+        .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
+    agents_worker::motion::revalidate_version_files(conn, tenant, prism_id, version, &scene)
+        .await
+        .map_err(|err| match err {
+            agents_worker::motion::MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
+            agents_worker::motion::MotionFileError::Internal => internal(),
+        })?;
     let sha: Option<String> = sqlx::query_scalar(
         "SELECT poster_sha256 FROM prism_motion_artifacts \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 AND state = 'ready'",
@@ -344,6 +358,18 @@ async fn get_motion_proposal_still(
         if !scene.assets.iter().any(|asset| asset.id == asset_id) {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
+        agents_worker::motion::revalidate_proposal_files(
+            tx.conn(),
+            tenant,
+            id,
+            proposal_id,
+            &scene,
+        )
+        .await
+        .map_err(|err| match err {
+            agents_worker::motion::MotionFileError::NotFound => ApiError::new(ErrorCode::NotFound),
+            agents_worker::motion::MotionFileError::Internal => internal(),
+        })?;
         let sha: Option<String> = sqlx::query_scalar(
             "SELECT sha256 FROM prism_motion_proposal_stills \
              WHERE tenant_id = $1 AND prism_id = $2 AND proposal_id = $3 AND asset_id = $4",

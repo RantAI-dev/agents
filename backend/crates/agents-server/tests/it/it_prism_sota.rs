@@ -670,7 +670,9 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
         .await?;
     assert_eq!(guest_cmt_res.status(), StatusCode::CREATED);
     let guest_cmt: PrismCommentDto = parse(guest_cmt_res).await?;
-    assert_eq!(guest_cmt.author_label, invite_email);
+    assert!(!guest_cmt.author_label.contains('@'));
+    assert_eq!(guest_cmt.author_label, "Guest 1");
+    assert_eq!(guest_cmt.author_email, None);
     assert!(guest_cmt.author_user_id.is_none());
 
     let guest_list_res = app

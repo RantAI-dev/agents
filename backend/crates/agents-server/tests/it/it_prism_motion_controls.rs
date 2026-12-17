@@ -780,3 +780,245 @@ async fn motion_export_switch_gates_jobs_and_leaves_queued_worker_jobs() -> Test
     }
     Ok(())
 }
+
+async fn seed_controls_prism(
+    fx: &Fx,
+    tenant: agents_kernel::TenantId,
+    owner: agents_kernel::UserId,
+    body: &Value,
+) -> crate::motion_controls_support::TestResult<Uuid> {
+    let prism_id = Uuid::now_v7();
+    let body_text = body.to_string();
+    let content_sha = sha256_hex(body_text.as_bytes());
+    let mut tx = fx.pool.begin_tenant(tenant, Some(owner)).await?;
+    sqlx::query(
+        "INSERT INTO prisms \
+           (id, tenant_id, owner_user_id, kind, title, latest_version, created_at, updated_at) \
+         VALUES ($1, $2, $3, 'motion', 'Controls Film', 1, now(), now())",
+    )
+    .bind(prism_id)
+    .bind(tenant.as_uuid())
+    .bind(owner.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO prism_versions \
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
+            design_snapshot_json, entry_file, language, saved_by_person, validation_status, origin) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, NULL, 'motion.json', NULL, true, 'ok', 'person')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(prism_id)
+    .bind(format!(
+        "tenants/{tenant}/prisms/{prism_id}/versions/1/manifest.json"
+    ))
+    .bind(&content_sha)
+    .bind(&body_text)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO resource_grants \
+           (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, access_level) \
+         VALUES ($1, $2, 'prism', $3, 'user', $4, 'admin')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(prism_id)
+    .bind(owner.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(prism_id)
+}
+
+#[tokio::test]
+async fn motion_authoring_switch_gates_raw_operations_duplicate_storyboard_put_and_bases()
+-> TestResult<()> {
+    let Some(fx) = enter(
+        "motion_authoring_switch_gates_raw_operations_duplicate_storyboard_put_and_bases",
+        "MOTION_AUTHORING",
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let scene = scene_multi();
+    let scene_text = scene.to_string();
+    let prism_a = seed_controls_prism(&fx, fx.tenant_a, fx.owner_a, &scene).await?;
+    let prism_b = seed_controls_prism(&fx, fx.tenant_b, fx.owner_b, &scene).await?;
+    let (chat_a, board_a) = fx.seed_storyboard(fx.tenant_a, fx.owner_a).await?;
+    let (chat_b, board_b) = fx.seed_storyboard(fx.tenant_b, fx.owner_b).await?;
+
+    // Storyboard PUT is gated for tenant A and accepted for tenant B.
+    let board_body = json!({
+        "expectedRevision": 1,
+        "title": "Edited storyboard",
+        "shots": [{
+            "id": "reveal", "copy": "Edited copy.", "durationFrames": 90,
+            "assetRefs": [], "notes": "edited"
+        }],
+        "audio": {"choice": "none", "fileId": null, "title": null, "license": null},
+        "assumptions": []
+    });
+    let (status, value, _) = fx
+        .call(
+            Method::PUT,
+            &format!("/v1/chats/{chat_a}/motion/storyboards/{board_a}"),
+            Some(&fx.tok_a),
+            Some(board_body.clone()),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, value, _) = fx
+        .call(
+            Method::PUT,
+            &format!("/v1/chats/{chat_b}/motion/storyboards/{board_b}"),
+            Some(&fx.tok_b),
+            Some(board_body),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("revision").and_then(Value::as_i64), Some(2));
+
+    // Raw version append: A is disabled and writes nothing; B writes v2.
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_a}/versions"),
+            Some(&fx.tok_a),
+            Some(json!({"expectedBaseVersion": 1, "bodyContent": scene_text})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, value, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/prisms/{prism_a}"),
+            Some(&fx.tok_a),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        value
+            .get("versions")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/versions"),
+            Some(&fx.tok_b),
+            Some(json!({"expectedBaseVersion": 1, "bodyContent": scene_text})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("version").and_then(Value::as_i64), Some(2));
+
+    // Direct operations: A disabled; B writes v3 from the current base.
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_a}/versions"),
+            Some(&fx.tok_a),
+            Some(json!({"expectedBaseVersion": 1, "operations": [rotation_op()]})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/versions"),
+            Some(&fx.tok_b),
+            Some(json!({"expectedBaseVersion": 2, "operations": [rotation_op()]})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("version").and_then(Value::as_i64), Some(3));
+
+    // Omitted and stale bases are typed failures and leave the head unchanged.
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/versions"),
+            Some(&fx.tok_b),
+            Some(json!({"bodyContent": scene_text})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert_eq!(error_code(&value), "invalid_request");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/versions"),
+            Some(&fx.tok_b),
+            Some(json!({"expectedBaseVersion": 1, "bodyContent": scene_text})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(error_code(&value), "prism_conflict");
+    assert_eq!(
+        value
+            .pointer("/error/details/latestVersion")
+            .and_then(Value::as_i64),
+        Some(3)
+    );
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/versions"),
+            Some(&fx.tok_b),
+            Some(json!({"expectedBaseVersion": 2, "operations": [rotation_op()]})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(error_code(&value), "prism_conflict");
+    assert_eq!(
+        value
+            .pointer("/error/details/latestVersion")
+            .and_then(Value::as_i64),
+        Some(3)
+    );
+
+    // Duplicate is a Motion writer too: A disabled, B succeeds.
+    let before_b = fx.motion_prism_count(fx.tenant_b).await?;
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_a}/duplicate"),
+            Some(&fx.tok_a),
+            Some(json!({})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert_eq!(error_code(&value), "motion_disabled");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_b}/duplicate"),
+            Some(&fx.tok_b),
+            Some(json!({})),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(fx.motion_prism_count(fx.tenant_b).await?, before_b + 1);
+    Ok(())
+}

@@ -2,12 +2,14 @@
 //! placement mapping, isolated poster/still production and edit proposal generation (§5, §6, §7.5,
 //! §7.6, §8).
 
+mod admission;
 mod artifacts;
 mod due;
 mod export;
 mod export_claim;
 mod export_cleanup;
 mod export_verify;
+mod files;
 mod mapping;
 mod model_call;
 mod pilot;
@@ -32,6 +34,10 @@ use std::sync::OnceLock;
 
 use agents_motion::Fonts;
 
+pub use admission::{
+    AdmittedMotionWrite, MotionWriteRequest, MotionWriteTarget, admit_motion_write,
+    authorize_motion_replacement, authorize_storyboard_file, require_eligible_motion_version,
+};
 pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
     render_motion_artifacts, render_motion_proposal_artifacts,
@@ -51,11 +57,18 @@ pub use export_cleanup::{
     sweep_motion_export_cleanup_tenant,
 };
 pub use export_verify::VerifiedReport;
+pub use files::{
+    AuthorizedMotionFile, FrozenMotionFile, MotionFileError, MotionFileUse,
+    authorize_chat_attachment, authorize_file_for_actor, authorize_replacement_asset,
+    load_version_file_grants, normalize_sha256, resolve_scene_file_grants,
+    revalidate_proposal_files, revalidate_version_files, store_version_file_grants,
+};
 pub use mapping::map_motion_placements;
 pub use model_call::ProposalLlmConfig;
 pub use pilot::{
-    PILOT_BUCKET_COUNT, PilotDimension, PilotMetric, PilotSample, PilotScorecardRow, bucket_index,
-    percentile_from_buckets, record_export_pilot_histograms, scorecard_rows,
+    LATENCY_EDGES_MS, PILOT_BUCKET_COUNT, PilotDimension, PilotMetric, PilotSample,
+    PilotScorecardRow, RSS_EDGES_BYTES, SLOW_FRAME_MS, bucket_index, percentile_from_buckets,
+    record_export_pilot_histograms, scorecard_rows,
 };
 pub use proposal_assets::check_in_conn;
 pub use proposal_generate::{

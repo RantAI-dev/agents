@@ -13,7 +13,8 @@ use super::dto::{CreatePrismCommentRequest, PrismCommentsQuery, PrismCommentsRes
 use super::idempotency;
 use super::prism_comment_motion::{load_version_film, validate_motion_anchor};
 use super::prism_comment_store::{
-    comment_dto, fetch_comment, fetch_placements, fetch_roots, sanitize_for_invite,
+    comment_dto, fetch_comment, fetch_placements, fetch_roots, project_invite_records,
+    sanitize_invite_placement,
 };
 use super::prism_comment_support::{
     assemble_page, clean_body, comment_scope, insert_exact_placement, invalid, page_limit,
@@ -146,9 +147,13 @@ pub(crate) async fn create_invite_comment(
     State(state): State<AppState>,
     Path(token): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<CreatePrismCommentRequest>,
+    payload: Result<Json<CreatePrismCommentRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
+    let req = match super::super::routes_prisms_billing::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
     if !valid_invite_token_shape(&token) {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
@@ -186,6 +191,17 @@ pub(crate) async fn create_invite_comment(
             prism_id,
         )
         .await?;
+        let prism_kind: String = sqlx::query_scalar(
+            "SELECT kind FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(tenant)
+        .bind(prism_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        let is_motion_prism = prism_kind == "motion";
         if req.version.is_some_and(|version| version != invite_version) {
             return Err(invalid());
         }
@@ -225,6 +241,9 @@ pub(crate) async fn create_invite_comment(
             let Some((root_version, root_kind, root_anchor, root_revision)) = root else {
                 return Err(ApiError::new(ErrorCode::NotFound));
             };
+            if is_motion_prism && root_kind != "motion" {
+                return Err(invalid());
+            }
             if let Some(kind) = explicit_kind
                 && parse_anchor_kind(Some(kind))? != root_kind
             {
@@ -299,8 +318,18 @@ pub(crate) async fn create_invite_comment(
                 Some(invite_version),
             )
             .await?;
-            let placements = grouped.remove(&parent_id).unwrap_or_default();
-            let dto = comment_dto(sanitize_for_invite(record, &invite_email), placements);
+            let placements: Vec<_> = grouped
+                .remove(&parent_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(sanitize_invite_placement)
+                .collect();
+            let projected = project_invite_records(tx.conn(), tenant, vec![record], &invite_email)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(internal)?;
+            let dto = comment_dto(projected, placements);
             let body_value = serde_json::to_value(&dto).map_err(|_| internal())?;
             if let Some(scope) = &scope {
                 idempotency::store(tx.conn(), tenant, scope, 201, &body_value).await?;
@@ -309,7 +338,13 @@ pub(crate) async fn create_invite_comment(
             return Ok((StatusCode::CREATED, Json(body_value)).into_response());
         }
 
-        let motion = parsed_kind == "motion";
+        if is_motion_prism && parsed_kind != "motion" {
+            return Err(invalid());
+        }
+        if !is_motion_prism && parsed_kind == "motion" {
+            return Err(invalid());
+        }
+        let motion = is_motion_prism;
         let (anchor_kind, anchor, scope) = if motion {
             let key = idem_key.ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
             let film =
@@ -373,8 +408,18 @@ pub(crate) async fn create_invite_comment(
             Some(invite_version),
         )
         .await?;
-        let placements = grouped.remove(&comment_id).unwrap_or_default();
-        let dto = comment_dto(sanitize_for_invite(record, &invite_email), placements);
+        let placements: Vec<_> = grouped
+            .remove(&comment_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(sanitize_invite_placement)
+            .collect();
+        let projected = project_invite_records(tx.conn(), tenant, vec![record], &invite_email)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(internal)?;
+        let dto = comment_dto(projected, placements);
         let body_value = serde_json::to_value(&dto).map_err(|_| internal())?;
         if let Some(scope) = &scope {
             idempotency::store(tx.conn(), tenant, scope, 201, &body_value).await?;

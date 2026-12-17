@@ -49,8 +49,10 @@ pub(crate) async fn invite_motion_scene(
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT p.title, p.kind, v.body_content \
+        // Prism titles are mutable and not versioned, so the invite exposes a neutral,
+        // version-safe title rather than the current workspace title.
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT p.kind, v.body_content \
              FROM prisms p \
              JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
                AND v.version = $3 \
@@ -63,14 +65,14 @@ pub(crate) async fn invite_motion_scene(
         .await
         .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
-        let Some((title, kind, body)) = row else {
+        let Some((kind, body)) = row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         if kind != "motion" {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
         let mut response = Json(InviteMotionDto {
-            title,
+            title: "Motion review".to_owned(),
             version,
             body,
             invited_email: email,

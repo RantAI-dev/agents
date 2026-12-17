@@ -793,39 +793,34 @@ async fn saving_an_answer_through_the_endpoint_repairs_once_and_replay_costs_not
 }
 
 #[tokio::test]
-async fn invalid_motion_scene_in_a_turn_is_saved_invalid_unpublished_and_repair_fails() -> TestResult
-{
+async fn invalid_motion_scene_in_a_turn_is_not_stored_and_repair_never_runs() -> TestResult {
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
     let chat = fx.chat(&fx.tok_owner, false).await?;
     fx.stub.enqueue(&motion_tag("film", &motion_scene(60)))?;
-    // The one automatic repair reply is still invalid, so no corrected version is stored.
+    // The repair reply is never requested because no invalid Motion version is stored.
     fx.stub.enqueue("not a motion scene")?;
     fx.turn(chat, json!({ "content": "make a film" })).await?;
 
     let reg = fx.registry(chat).await?;
-    let prism: Uuid = serde_json::from_value(
-        reg.pointer("/occurrences/0/prismId")
-            .cloned()
-            .ok_or("prism id missing")?,
-    )?;
-    let occ = fx.wait_repair(chat, "failed").await?;
+    let occurrences = reg
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
     assert_eq!(
-        occ.get("validationStatus").and_then(Value::as_str),
-        Some("invalid"),
-        "{occ}"
+        occurrences, 0,
+        "an invalid Motion AI draft must not become a stored version: {reg}"
     );
-    let detail = fx.wait_version(prism, 1, "invalid").await?;
-    let full = fx.detail_json(prism).await?;
-    assert_eq!(
-        full.pointer("/prism/publishedVersion")
-            .and_then(Value::as_i64),
-        None,
-        "{full}"
-    );
-    assert_eq!(detail.get("version").and_then(Value::as_i64), Some(1));
-    assert_eq!(fx.versions(prism).await?.len(), 1);
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let motion_prisms: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM prisms WHERE tenant_id = $1 AND kind = 'motion'",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(motion_prisms, 0, "no Motion Prism row is created");
     Ok(())
 }
 

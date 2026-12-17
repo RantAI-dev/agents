@@ -15,6 +15,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::idempotency;
 use super::motion_storyboard_dto::{
     CreateMotionStoryboardDraftRequest, MotionStoryboardAudio, MotionStoryboardDto,
     MotionStoryboardPage, MotionStoryboardQuery, MotionStoryboardShot,
@@ -248,9 +249,13 @@ async fn update_motion_storyboard(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<UpdateMotionStoryboardRequest>,
+    payload: Result<Json<UpdateMotionStoryboardRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
+    let body = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         if body.expected_revision <= 0 {
@@ -259,8 +264,16 @@ async fn update_motion_storyboard(
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_owned_chat(tx.conn(), tenant, principal.user_id.as_uuid(), chat_id).await?;
+        super::motion_admission::admit_storyboard_revision(
+            tx.conn(),
+            tenant,
+            chat_id,
+            storyboard_id,
+            body.expected_revision,
+        )
+        .await?;
         let Some(row) =
-            load_storyboard(tx.conn(), tenant, chat_id, storyboard_id, true).await?
+            load_storyboard(tx.conn(), tenant, chat_id, storyboard_id, false).await?
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
@@ -274,6 +287,7 @@ async fn update_motion_storyboard(
         validate_storyboard_content(
             tx.conn(),
             tenant,
+            principal.user_id.as_uuid(),
             &body.title,
             &body.shots,
             &body.audio,
@@ -351,22 +365,48 @@ async fn create_motion_storyboard_draft(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<CreateMotionStoryboardDraftRequest>,
+    payload: Result<
+        Json<CreateMotionStoryboardDraftRequest>,
+        axum::extract::rejection::JsonRejection,
+    >,
 ) -> Response {
     let req_id = request_id::current();
+    let body = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        super::motion_gate::require_motion_capability(
-            agents_worker::motion::MotionCapability::Authoring,
-            principal.tenant_id,
-        )?;
-        if body.expected_revision <= 0 {
-            return Err(invalid());
-        }
+        let idem_key = idempotency::optional_key(&headers)?;
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_owned_chat(tx.conn(), tenant, principal.user_id.as_uuid(), chat_id).await?;
-        let Some(row) = load_storyboard(tx.conn(), tenant, chat_id, storyboard_id, true).await?
+        let scope_key = match idem_key {
+            Some(key) => {
+                let payload = json!({ "expectedRevision": body.expected_revision });
+                let scope = idempotency::Scope {
+                    actor: format!("user:{}", principal.user_id.as_uuid()),
+                    action: "prism.motion.storyboard.draft",
+                    resource: format!("chat:{chat_id}:storyboard:{storyboard_id}"),
+                    key,
+                    request_sha256: idempotency::request_hash(&payload)?,
+                };
+                if let Some(replay) = idempotency::begin(tx.conn(), tenant, &scope).await? {
+                    return Ok(idempotency::replay_response(replay));
+                }
+                Some(scope)
+            }
+            None => None,
+        };
+        super::motion_admission::admit_storyboard_revision(
+            tx.conn(),
+            tenant,
+            chat_id,
+            storyboard_id,
+            body.expected_revision,
+        )
+        .await?;
+        let Some(row) = load_storyboard(tx.conn(), tenant, chat_id, storyboard_id, false).await?
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
@@ -420,6 +460,10 @@ async fn create_motion_storyboard_draft(
             .await?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         let dto = storyboard_dto(&current)?;
+        if let Some(scope) = &scope_key {
+            let body_value = serde_json::to_value(&dto).map_err(|_| internal())?;
+            idempotency::store(tx.conn(), tenant, scope, 202, &body_value).await?;
+        }
         tx.commit().await.map_err(|_| internal())?;
         if let Some(claim) = claim {
             super::motion_storyboard_generate::spawn_draft(
@@ -441,4 +485,7 @@ pub(crate) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_motion_storyboard))
         .routes(routes!(update_motion_storyboard))
         .routes(routes!(create_motion_storyboard_draft))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            super::motion_body::MOTION_JSON_BODY_LIMIT,
+        ))
 }

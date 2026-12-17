@@ -128,8 +128,12 @@ async fn create_prism_comment(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(req): Json<CreatePrismCommentRequest>,
+    payload: Result<Json<CreatePrismCommentRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let req = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&request_id::current()),
+    };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let body = clean_body(&req.body)?;
@@ -155,7 +159,7 @@ async fn create_prism_comment(
         let tenant = principal.tenant_id.as_uuid();
         let prism_row: Option<(String, Option<i32>)> = sqlx::query_as(
             "SELECT kind, prism_current_version(tenant_id, id) \
-             FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+             FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE",
         )
         .bind(tenant)
         .bind(id)
@@ -165,11 +169,15 @@ async fn create_prism_comment(
         let Some((prism_kind, published)) = prism_row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        if prism_kind == "motion" {
+        let is_motion_prism = prism_kind == "motion";
+        if is_motion_prism {
             super::motion_gate::require_motion_capability(
                 agents_worker::motion::MotionCapability::Review,
                 principal.tenant_id,
             )?;
+        }
+        if !is_motion_prism && parsed_kind == "motion" {
+            return Err(invalid());
         }
 
         if let Some(parent_id) = req.parent_id {
@@ -205,6 +213,9 @@ async fn create_prism_comment(
                 return Err(ApiError::new(ErrorCode::NotFound));
             };
             if req.version.is_some_and(|version| version != root_version) {
+                return Err(invalid());
+            }
+            if is_motion_prism && root_kind != "motion" {
                 return Err(invalid());
             }
             if let Some(kind) = explicit_kind
@@ -311,16 +322,16 @@ async fn create_prism_comment(
             return Ok((StatusCode::CREATED, Json(body_value)).into_response());
         }
 
-        let motion = parsed_kind == "motion";
+        if is_motion_prism && parsed_kind != "motion" {
+            return Err(invalid());
+        }
+        let motion = is_motion_prism;
         let (version, anchor_kind, anchor, scope) = if motion {
             let version = req.version.ok_or_else(invalid)?;
             if version <= 0 {
                 return Err(invalid());
             }
             let key = idem_key.ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
-            if prism_kind != "motion" {
-                return Err(invalid());
-            }
             let film = load_version_film(&state, tx.conn(), tenant, id, version).await?;
             let canonical = validate_motion_anchor(&film, &raw_anchor)?;
             let payload = json!({
@@ -437,8 +448,12 @@ async fn update_prism_comment(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(req): Json<UpdatePrismCommentRequest>,
+    payload: Result<Json<UpdatePrismCommentRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let req = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&request_id::current()),
+    };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let next_body = match req.body.as_deref() {
@@ -761,8 +776,12 @@ async fn put_prism_comment_placement(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(req): Json<PutPrismCommentPlacementRequest>,
+    payload: Result<Json<PutPrismCommentPlacementRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let req = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&request_id::current()),
+    };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let raw_anchor = req.anchor.ok_or_else(invalid)?;
@@ -938,4 +957,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_prism_comments, create_prism_comment))
         .routes(routes!(update_prism_comment, delete_prism_comment))
         .routes(routes!(put_prism_comment_placement))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            super::motion_body::MOTION_JSON_BODY_LIMIT,
+        ))
 }

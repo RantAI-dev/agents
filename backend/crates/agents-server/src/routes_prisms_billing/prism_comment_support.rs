@@ -11,7 +11,8 @@ use uuid::Uuid;
 use super::dto::{PrismCommentDto, PrismCommentPlacementDto};
 use super::idempotency;
 use super::prism_comment_store::{
-    CommentRecord, comment_dto, fetch_comment, fetch_placements, fetch_replies, sanitize_for_invite,
+    CommentRecord, comment_dto, fetch_comment, fetch_placements, fetch_replies,
+    project_invite_records, sanitize_invite_placement,
 };
 
 pub(crate) const MAX_COMMENT_BODY: usize = 4000;
@@ -129,29 +130,36 @@ pub(crate) async fn assemble_page(
 ) -> Result<Vec<PrismCommentDto>, ApiError> {
     let root_ids: Vec<Uuid> = roots.iter().map(|record| record.id).collect();
     let replies = fetch_replies(conn, tenant_id, prism_id, &root_ids, only_version).await?;
+    let mut placements =
+        fetch_placements(conn, tenant_id, prism_id, &root_ids, only_version).await?;
+    let (roots, replies) = if let Some(email) = invite_email {
+        let mut all = roots.clone();
+        all.extend(replies.clone());
+        let mut projected = project_invite_records(conn, tenant_id, all, email).await?;
+        let projected_replies = projected.split_off(roots.len());
+        (projected, projected_replies)
+    } else {
+        (roots, replies)
+    };
     let mut by_root: HashMap<Uuid, Vec<CommentRecord>> = HashMap::new();
     for reply in replies {
         if let Some(parent) = reply.parent_id {
             by_root.entry(parent).or_default().push(reply);
         }
     }
-    let mut placements =
-        fetch_placements(conn, tenant_id, prism_id, &root_ids, only_version).await?;
     let mut data = Vec::new();
     for root in roots {
         let root_id = root.id;
-        let root_placements = placements.remove(&root_id).unwrap_or_default();
-        let root = match invite_email {
-            Some(email) => sanitize_for_invite(root, email),
-            None => root,
-        };
+        let mut root_placements = placements.remove(&root_id).unwrap_or_default();
+        if invite_email.is_some() {
+            root_placements = root_placements
+                .into_iter()
+                .map(sanitize_invite_placement)
+                .collect();
+        }
         data.push(comment_dto(root, root_placements.clone()));
         if let Some(children) = by_root.remove(&root_id) {
             for child in children {
-                let child = match invite_email {
-                    Some(email) => sanitize_for_invite(child, email),
-                    None => child,
-                };
                 data.push(comment_dto(child, root_placements.clone()));
             }
         }

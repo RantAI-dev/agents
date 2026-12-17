@@ -417,7 +417,10 @@ async fn motion_post_commit_renders_poster_and_normalized_still() -> Result<(), 
         .call(
             Method::POST,
             &format!("/v1/prisms/{prism_id}/versions"),
-            Some(json!({ "bodyContent": scene(&hash, png.len(), true).to_string() })),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "bodyContent": scene(&hash, png.len(), true).to_string()
+            })),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");

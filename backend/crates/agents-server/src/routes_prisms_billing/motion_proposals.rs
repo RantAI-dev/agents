@@ -105,8 +105,12 @@ async fn create_motion_proposal(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(req): Json<CreateMotionProposalRequest>,
+    payload: Result<Json<CreateMotionProposalRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let req = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&request_id::current()),
+    };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         super::motion_gate::require_motion_capability(
@@ -154,6 +158,13 @@ async fn create_motion_proposal(
             return Err(ApiError::new(ErrorCode::PrismConflict)
                 .details(json!({ "latestVersion": latest_version })));
         }
+        super::motion_admission::require_eligible_version(
+            tx.conn(),
+            tenant,
+            id,
+            req.expected_base_version,
+        )
+        .await?;
         let base: Option<(String, String, Option<Value>, Option<String>)> = sqlx::query_as(
             "SELECT body_content, content_sha256, design_snapshot_json, model \
              FROM prism_versions \
@@ -492,8 +503,12 @@ async fn accept_motion_proposal(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(req): Json<AcceptMotionProposalRequest>,
+    payload: Result<Json<AcceptMotionProposalRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let req = match super::motion_body::parse_json(payload) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&request_id::current()),
+    };
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         super::motion_gate::require_motion_capability(
@@ -551,6 +566,13 @@ async fn accept_motion_proposal(
             return Err(ApiError::new(ErrorCode::PrismConflict)
                 .details(json!({ "latestVersion": latest_version })));
         }
+        super::motion_admission::require_eligible_version(
+            tx.conn(),
+            tenant,
+            id,
+            req.expected_base_version,
+        )
+        .await?;
         let proposal: Option<AcceptedProposalRow> = sqlx::query_as(
             "SELECT base_version, state, scope, allow_duration_change, allow_asset_replacement, \
                     allow_reparenting, selected_threads_json, operations_json, outcomes_json, \
@@ -714,12 +736,17 @@ async fn accept_motion_proposal(
                 .message("This proposal has no changes to accept."));
         }
         let op_values: Vec<Value> = raw_ops.iter().map(strip_derived_fields).collect();
-        agents_worker::motion::check_in_conn(tx.conn(), tenant, &op_values)
-            .await
-            .map_err(|_| {
-                ApiError::new(ErrorCode::Conflict)
-                    .message("An approved asset is no longer available. Request a new proposal.")
-            })?;
+        agents_worker::motion::check_in_conn(
+            tx.conn(),
+            tenant,
+            principal.user_id.as_uuid(),
+            &op_values,
+        )
+        .await
+        .map_err(|_| {
+            ApiError::new(ErrorCode::Conflict)
+                .message("An approved asset is no longer available. Request a new proposal.")
+        })?;
         let flags = ProposalFlags {
             allow_duration_change: proposal.allow_duration_change,
             allow_asset_replacement: proposal.allow_asset_replacement,
@@ -769,6 +796,17 @@ async fn accept_motion_proposal(
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("The preview has not passed its visual check. Refresh the proposal."));
         }
+        let admitted_grants = super::motion_admission::admit_existing_motion_prism(
+            tx.conn(),
+            tenant,
+            principal.user_id.as_uuid(),
+            id,
+            Some(req.expected_base_version),
+            &stored_body,
+            Some((id, proposal.base_version)),
+        )
+        .await?
+        .file_grants;
         let Some(new_version) = latest_version.checked_add(1) else {
             return Err(internal());
         };
@@ -816,6 +854,15 @@ async fn accept_motion_proposal(
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Conflict))?;
+        agents_worker::motion::store_version_file_grants(
+            tx.conn(),
+            tenant,
+            id,
+            new_version,
+            &admitted_grants,
+        )
+        .await
+        .map_err(|_| internal())?;
         let updated_prism = sqlx::query(
             "UPDATE prisms SET latest_version = $1, updated_at = now() \
              WHERE tenant_id = $2 AND id = $3 AND latest_version < $1",
@@ -924,4 +971,7 @@ pub(crate) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_motion_proposal, get_motion_proposal))
         .routes(routes!(delete_motion_proposal))
         .routes(routes!(accept_motion_proposal))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            super::motion_body::MOTION_JSON_BODY_LIMIT,
+        ))
 }
