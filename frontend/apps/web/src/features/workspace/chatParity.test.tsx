@@ -138,6 +138,7 @@ describe("account profile", () => {
     tenantName: "Acme",
     userId: "u",
     workType: "",
+    motion: { authoring: true, review: true, proposals: true, export: true },
   };
 
   test("maps /v1/me onto the sidebar account", () => {
