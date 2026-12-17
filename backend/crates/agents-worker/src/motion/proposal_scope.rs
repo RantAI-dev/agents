@@ -359,7 +359,7 @@ pub fn build_context(
             "background": scene.background,
         },
         "instruction": instruction,
-        "designTokens": design_snapshot,
+        "designTokens": agents_sandbox::project_design_tokens(design_snapshot),
         "selectedThreads": thread_entries,
         "shots": shots,
         "assets": assets,

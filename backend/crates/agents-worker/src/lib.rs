@@ -153,45 +153,77 @@ async fn sweep_motion(pool: &agents_db::DbPool) {
     let mut ticker = ticker(MOTION_SWEEP_INTERVAL);
     loop {
         ticker.tick().await;
+        // Placement mapping does not depend on object storage and must recover even when storage
+        // is missing.
+        match motion::sweep_motion_mapping(pool, motion::DEFAULT_BATCH_LIMIT).await {
+            Ok(report) if report.mapped == 0 => {}
+            Ok(report) => tracing::info!(mapped = report.mapped, "swept motion mapping work"),
+            Err(error) => tracing::error!(error = %error, "motion mapping sweep failed"),
+        }
         match &store {
-            Ok(store) => match motion::sweep_motion(pool, store, motion::DEFAULT_BATCH_LIMIT).await
-            {
-                Ok(report)
-                    if report.rendered + report.skipped + report.failed + report.mapped == 0 => {}
-                Ok(report) => tracing::info!(
-                    rendered = report.rendered,
-                    skipped = report.skipped,
-                    failed = report.failed,
-                    mapped = report.mapped,
-                    proposal_rendered = report.proposal_rendered,
-                    proposal_failed = report.proposal_failed,
-                    "swept motion recovery work"
-                ),
-                Err(error) => tracing::error!(error = %error, "motion recovery sweep failed"),
-            },
+            Ok(store) => {
+                match motion::sweep_motion(pool, store, motion::DEFAULT_BATCH_LIMIT).await {
+                    Ok(report)
+                        if report.rendered
+                            + report.skipped
+                            + report.failed
+                            + report.mapped
+                            + report.proposal_rendered
+                            + report.proposal_failed
+                            + report.proposal_ready
+                            == 0 => {}
+                    Ok(report) => tracing::info!(
+                        rendered = report.rendered,
+                        skipped = report.skipped,
+                        failed = report.failed,
+                        mapped = report.mapped,
+                        proposal_rendered = report.proposal_rendered,
+                        proposal_failed = report.proposal_failed,
+                        proposal_ready = report.proposal_ready,
+                        "swept motion recovery work"
+                    ),
+                    Err(error) => {
+                        tracing::error!(error = %error, "motion recovery sweep failed");
+                    }
+                }
+                match motion::sweep_motion_storyboards_with_store(
+                    pool,
+                    store,
+                    &llm,
+                    motion::DEFAULT_BATCH_LIMIT,
+                )
+                .await
+                {
+                    Ok(report) if report.recovered + report.failed + report.skipped == 0 => {}
+                    Ok(report) => tracing::info!(
+                        recovered = report.recovered,
+                        failed = report.failed,
+                        skipped = report.skipped,
+                        "swept motion storyboard recovery work"
+                    ),
+                    Err(error) => {
+                        tracing::error!(error = %error, "motion storyboard sweep failed");
+                    }
+                }
+            }
             Err(error) => {
-                tracing::error!(error = %error, "motion artifacts cannot recover without storage");
+                tracing::error!(
+                    error = %error,
+                    "motion artifacts and storyboard drafts wait for object storage"
+                );
             }
         }
         match motion::sweep_motion_proposals(pool, &llm, motion::DEFAULT_BATCH_LIMIT).await {
-            Ok(report) if report.recovered + report.failed + report.skipped == 0 => {}
+            Ok(report)
+                if report.recovered + report.failed + report.skipped + report.expired == 0 => {}
             Ok(report) => tracing::info!(
                 recovered = report.recovered,
                 failed = report.failed,
                 skipped = report.skipped,
+                expired = report.expired,
                 "swept motion proposal recovery work"
             ),
             Err(error) => tracing::error!(error = %error, "motion proposal sweep failed"),
-        }
-        match motion::sweep_motion_storyboards(pool, &llm, motion::DEFAULT_BATCH_LIMIT).await {
-            Ok(report) if report.recovered + report.failed + report.skipped == 0 => {}
-            Ok(report) => tracing::info!(
-                recovered = report.recovered,
-                failed = report.failed,
-                skipped = report.skipped,
-                "swept motion storyboard recovery work"
-            ),
-            Err(error) => tracing::error!(error = %error, "motion storyboard sweep failed"),
         }
     }
 }

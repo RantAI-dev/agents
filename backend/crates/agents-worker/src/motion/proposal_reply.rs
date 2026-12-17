@@ -1,6 +1,6 @@
 //! Model reply parsing and validation for Motion edit proposals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
@@ -119,7 +119,10 @@ pub(super) async fn validate_reply(
     let reply: ModelReply = serde_json::from_value(reply_value)
         .map_err(|_| motion_invalid("The model reply did not match the proposal schema."))?;
     let outcomes = validate_outcomes(reply.outcomes, context.selected)?;
-    if outcomes.iter().any(|outcome| outcome.result == "conflict") {
+    if outcomes.iter().any(|outcome| outcome.result == "conflict")
+        || reply.operations.is_empty()
+        || !outcomes.iter().any(|outcome| outcome.result == "addressed")
+    {
         return Ok(ReplyValidation::NeedsInput { outcomes });
     }
     check_operation_shapes(&reply.operations, context.flags)?;
@@ -140,6 +143,19 @@ pub(super) async fn validate_reply(
         context.source_sha256,
         context.selected,
     )?;
+    let supported: BTreeSet<Uuid> = candidate.affected_root_ids.iter().copied().collect();
+    if supported.is_empty() {
+        return Ok(ReplyValidation::NeedsInput { outcomes });
+    }
+    if outcomes
+        .iter()
+        .any(|outcome| outcome.result == "addressed" && !supported.contains(&outcome.root_id))
+    {
+        return Err(CandidateError {
+            error_code: "conflict",
+            diagnostics: vec!["conflict: an addressed outcome has no supported change.".to_owned()],
+        });
+    }
     Ok(ReplyValidation::Ready {
         candidate,
         outcomes,

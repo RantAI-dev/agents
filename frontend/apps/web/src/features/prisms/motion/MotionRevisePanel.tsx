@@ -315,7 +315,7 @@ function Result({ review }: { review: MotionReview }) {
   const changes = changeViews(p, scene);
   const delta = durationDelta(p.durationDeltaFrames, scene?.fps ?? 30);
   const compare = revise.compare;
-  const invalid = compare !== null && !compare.after.ok;
+  const invalid = compare === null || !compare.after.ok;
   const next = compare?.nextVersion ?? review.latest + 1;
   const blocked = revise.problem?.kind === "newer" || revise.problem?.kind === "changed";
   return (

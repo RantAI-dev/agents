@@ -146,8 +146,27 @@ async fn motion_prism_count(fx: &Fx) -> Result<i64, Box<dyn Error>> {
     Ok(count)
 }
 
+async fn enter_render_child(name: &str) -> Result<bool, Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!("storyboard-render-{}", Uuid::now_v7()));
+    let script = crate::common::fake_motion_renderer(&dir)?;
+    let envs = vec![
+        ("MOTION_RENDER_BIN", script.to_string_lossy().into_owned()),
+        ("MOTION_RENDER_SKIP_SELFTEST", "1".to_owned()),
+        ("MOTION_RENDER_TIMEOUT_MS", "30000".to_owned()),
+    ];
+    let child = crate::common::enter_child_with_env(name, "STORYBOARD_RENDER_CHILD", &envs).await?;
+    if !child {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(child)
+}
+
 #[tokio::test]
 async fn storyboard_create_edit_occ_access_and_create_draft_v1() -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "storyboard_create_edit_occ_access_and_create_draft_v1";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
@@ -330,6 +349,10 @@ async fn storyboard_create_edit_occ_access_and_create_draft_v1() -> Result<(), B
 
 #[tokio::test]
 async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "concurrent_create_draft_calls_create_one_v1";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
@@ -411,15 +434,15 @@ async fn concurrent_create_draft_calls_create_one_v1() -> Result<(), Box<dyn Err
     Ok(())
 }
 
-fn scene_with_asset() -> Value {
+fn scene_with_asset(hash: &str, bytes: usize) -> Value {
     json!({
         "schema": 1, "width": 1920, "height": 1080, "fps": 30,
         "durationFrames": 90, "background": "#ffd382", "seed": 819,
         "assets": [{
             "id": "pack",
             "fileId": "00000000-0000-4000-8000-000000000001",
-            "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "mime": "image/png", "bytes": 20480, "width": 800, "height": 1200
+            "hash": hash,
+            "mime": "image/png", "bytes": bytes, "width": 2, "height": 2
         }],
         "scenes": [{
             "id": "reveal", "name": "Reveal", "startFrame": 0, "durationFrames": 90,
@@ -467,7 +490,21 @@ async fn proposal_candidate_stills_enforce_auth_cache_and_membership() -> Result
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
-    let prism_id = fx.create_motion_prism(&scene_with_asset()).await?;
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=")?;
+    let sha = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&png);
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+        }
+        out
+    };
+    let prism_id = fx
+        .create_motion_prism(&scene_with_asset(&format!("sha256:{sha}"), png.len()))
+        .await?;
     let anchor = layer_anchor(
         "reveal",
         "photo",
@@ -478,6 +515,13 @@ async fn proposal_candidate_stills_enforce_auth_cache_and_membership() -> Result
         0,
     );
     let root = fx.add_root(prism_id, &anchor, "Keep it still.").await?;
+    fx.seed_attachment_bytes(
+        Uuid::parse_str("00000000-0000-4000-8000-000000000001")?,
+        "source.png",
+        "image/png",
+        &png,
+    )
+    .await?;
     fx.stub.enqueue(&motion_reply(
         vec![rotation_op()],
         vec![(root.id, "addressed", "Kept it still.")],
@@ -722,6 +766,10 @@ async fn motion_prism_conflicts_include_latest_version_details() -> Result<(), B
 #[tokio::test]
 async fn stale_storyboard_build_claim_is_recovered_by_the_worker_sweep()
 -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "stale_storyboard_build_claim_is_recovered_by_the_worker_sweep";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
@@ -860,6 +908,198 @@ async fn storyboard_sweep_due_tenants_only_returns_tenants_with_due_work()
     assert!(
         !tenants.contains(&idle),
         "idle tenant was returned: {tenants:?}"
+    );
+    Ok(())
+}
+
+async fn seed_storyboard_with_shot_asset(
+    fx: &Fx,
+    file_id: Option<Uuid>,
+    design_snapshot: Option<Value>,
+) -> Result<Uuid, Box<dyn Error>> {
+    let chat_id = fx.create_chat("Seeded storyboard chat").await?;
+    let message_id = Uuid::now_v7();
+    let storyboard_id = Uuid::now_v7();
+    let old = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let asset_refs = file_id.into_iter().map(|id| json!(id)).collect::<Vec<_>>();
+    let shots = json!([
+        {
+            "id": "reveal",
+            "copy": "Bright by nature.",
+            "durationFrames": 90,
+            "assetRefs": asset_refs,
+            "notes": "opening"
+        },
+        {
+            "id": "second",
+            "copy": "Finish on the pack.",
+            "durationFrames": 90,
+            "assetRefs": [],
+            "notes": "end"
+        }
+    ]);
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query(
+        "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content) \
+         VALUES ($1, $2, $3, 1, 'user', '{}'::jsonb)",
+    )
+    .bind(message_id)
+    .bind(fx.tenant_a.as_uuid())
+    .bind(chat_id)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO prism_motion_storyboards \
+           (id, tenant_id, chat_id, message_id, ordinal, owner_user_id, title, shots_json, \
+            audio_json, assumptions_json, design_snapshot_json, model, state, attempts, \
+            claimed_at, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, 0, $5, 'Seeded draft', $6, $7, '[]'::jsonb, $8, \
+                 'stub-model', 'building', 1, $9, now(), $9)",
+    )
+    .bind(storyboard_id)
+    .bind(fx.tenant_a.as_uuid())
+    .bind(chat_id)
+    .bind(message_id)
+    .bind(fx.owner.as_uuid())
+    .bind(&shots)
+    .bind(json!({"choice": "none", "fileId": null, "title": null, "license": null}))
+    .bind(&design_snapshot)
+    .bind(old)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(storyboard_id)
+}
+
+#[tokio::test]
+async fn storyboard_revoked_file_before_dispatch_sends_no_request_and_no_version()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let file_id = Uuid::now_v7();
+    let png = b"\x89PNG\r\n\x1a\nfake";
+    fx.seed_attachment_bytes(file_id, "source.png", "image/png", png)
+        .await?;
+    let storyboard_id = seed_storyboard_with_shot_asset(&fx, Some(file_id), None).await?;
+    // Revoke by expiring the attachment after storyboard creation.
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query(
+        "UPDATE chat_attachments SET expires_at = now() - INTERVAL '1 hour' \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(file_id)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let config = fx.stub.llm_config();
+    let report =
+        agents_worker::motion::sweep_motion_storyboards_tenant(&fx.pool, &config, fx.tenant_a, 50)
+            .await?;
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(
+        fx.stub.bodies().len(),
+        0,
+        "model was called after file revocation"
+    );
+    assert_eq!(motion_prism_count(&fx).await?, 0);
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let (state, error): (String, Option<String>) = sqlx::query_as(
+        "SELECT state, error_code FROM prism_motion_storyboards \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(storyboard_id)
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(state, "failed");
+    assert_eq!(error.as_deref(), Some("not_found"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn storyboard_dispatch_masks_filename_and_projects_design_tokens()
+-> Result<(), Box<dyn Error>> {
+    const NAME: &str = "storyboard_dispatch_masks_filename_and_projects_design_tokens";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let file_id = Uuid::now_v7();
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=")?;
+    fx.seed_attachment_bytes(file_id, "client-secret@example.com.png", "image/png", &png)
+        .await?;
+    let snapshot = json!({
+        "id": "SECRET_STORYBOARD_ID",
+        "name": "Story Brand",
+        "rulesMarkdown": "SECRET_STORYBOARD_RULE",
+        "hidden": "SECRET_STORYBOARD_FIELD",
+        "tokensJson": {
+            "color": {"primary": "#654321", "secretKey": "SECRET_STORYBOARD_COLOR"},
+            "typography": {"bodyFont": "Brand Sans"}
+        }
+    });
+    let _storyboard_id =
+        seed_storyboard_with_shot_asset(&fx, Some(file_id), Some(snapshot)).await?;
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let config = fx.stub.llm_config();
+    let report =
+        agents_worker::motion::sweep_motion_storyboards_tenant(&fx.pool, &config, fx.tenant_a, 50)
+            .await?;
+    assert_eq!(report.recovered, 1, "{report:?}");
+    assert_eq!(motion_prism_count(&fx).await?, 1);
+    assert_eq!(fx.stub.bodies().len(), 1, "one draft model call");
+    let body = fx.stub.body(0);
+    assert!(body.contains("Story Brand"), "design name missing: {body}");
+    assert!(body.contains("#654321"), "design color missing: {body}");
+    assert!(
+        body.contains("[EMAIL_"),
+        "filename email was not masked: {body}"
+    );
+    for secret in [
+        "client-secret@example.com",
+        "SECRET_STORYBOARD_ID",
+        "SECRET_STORYBOARD_RULE",
+        "SECRET_STORYBOARD_FIELD",
+        "SECRET_STORYBOARD_COLOR",
+    ] {
+        assert!(
+            !body.contains(secret),
+            "storyboard request leaked {secret}: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn storyboard_unavailable_renderer_creates_no_version() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let _storyboard_id = seed_storyboard_with_shot_asset(&fx, None, None).await?;
+    fx.stub.enqueue(&scene_multi().to_string())?;
+    let config = fx.stub.llm_config();
+    let report =
+        agents_worker::motion::sweep_motion_storyboards_tenant(&fx.pool, &config, fx.tenant_a, 50)
+            .await?;
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(report.recovered, 0, "{report:?}");
+    assert_eq!(
+        fx.stub.bodies().len(),
+        1,
+        "model runs before visual verification"
+    );
+    assert_eq!(
+        motion_prism_count(&fx).await?,
+        0,
+        "an unverified draft created a Prism version"
     );
     Ok(())
 }

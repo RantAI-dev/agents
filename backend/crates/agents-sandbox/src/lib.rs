@@ -27,7 +27,7 @@ pub use deck::{
     DeckDocument, DeckSlide, SlideLayoutKind, deck_raw_diagnostics, split_columns, split_metric,
     split_metrics, validate_deck,
 };
-pub use design_tokens::{ResolvedDesignPalette, unknown_token_paths};
+pub use design_tokens::{ResolvedDesignPalette, project_design_tokens, unknown_token_paths};
 pub use executor::{
     BuiltPreview, CodeLanguage, CodeRunResult, DockerSandboxExecutor, SandboxBackendMode,
     SandboxExecError, SandboxOutputFile, SandboxRuntimeConfig, SandboxRuntimeStatus,

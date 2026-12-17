@@ -3,7 +3,7 @@
 use agents_kernel::{ApiError, format_iso_utc};
 use agents_worker::motion::{RETRY_AFTER_MS, StoredSelectedThread};
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::motion_proposal_dto::{
@@ -31,6 +31,7 @@ pub(super) struct ProposalRow {
     pub(super) diagnostics_json: Value,
     pub(super) accepted_version: Option<i32>,
     pub(super) expires_at: DateTime<Utc>,
+    pub(super) expired_now: bool,
     pub(super) created_at: DateTime<Utc>,
     pub(super) updated_at: DateTime<Utc>,
 }
@@ -38,8 +39,40 @@ pub(super) struct ProposalRow {
 const PROPOSAL_SELECT: &str = "SELECT id, base_version, state, scope, allow_duration_change, \
     allow_asset_replacement, allow_reparenting, selected_threads_json, affected_scope_json, \
     operations_json, outcomes_json, candidate_digest, candidate_body, duration_delta_frames, \
-    error_code, diagnostics_json, accepted_version, expires_at, created_at, updated_at \
+    error_code, diagnostics_json, accepted_version, expires_at, expires_at <= now() AS expired_now, \
+    created_at, updated_at \
     FROM prism_motion_proposals";
+
+/// States that may still expire. Terminal outcomes are immutable and accepted history is kept.
+pub(super) const EXPIRABLE_STATES: &str = "('queued', 'generating', 'validating', 'ready')";
+
+/// Performs the one conditional expiry transition, using the database clock and accepted guard.
+/// Returns whether this call won the transition.
+pub(super) async fn expire_proposal_if_due(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+    proposal_id: Uuid,
+) -> Result<bool, ApiError> {
+    let updated = sqlx::query(&format!(
+        "UPDATE prism_motion_proposals \
+         SET state = 'expired', operations_json = '[]'::jsonb, candidate_digest = NULL, \
+             candidate_body = NULL, duration_delta_frames = 0, \
+             diagnostics_json = '[\"Proposal expired.\"]'::jsonb, updated_at = now() \
+         WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
+           AND accepted_version IS NULL AND expires_at <= now() \
+           AND state IN {EXPIRABLE_STATES}"
+    ))
+    .bind(tenant_id)
+    .bind(prism_id)
+    .bind(proposal_id)
+    .execute(conn)
+    .await
+    .map_err(|_| internal())?
+    .rows_affected()
+        == 1;
+    Ok(updated)
+}
 
 pub(super) fn proposal_dto(row: ProposalRow) -> Result<MotionProposalDto, ApiError> {
     let selected: Vec<StoredSelectedThread> =
@@ -107,31 +140,28 @@ pub(super) async fn load_proposal(
 pub(super) async fn expire_if_needed(
     conn: &mut sqlx::PgConnection,
     tenant_id: Uuid,
+    prism_id: Uuid,
+    proposal_id: Uuid,
     row: &mut ProposalRow,
 ) -> Result<(), ApiError> {
-    if row.expires_at > Utc::now() || row.state == "accepted" || row.state == "discarded" {
+    let expirable = matches!(
+        row.state.as_str(),
+        "queued" | "generating" | "validating" | "ready"
+    );
+    if !expirable || (!row.expired_now && row.state != "expired") {
         return Ok(());
     }
-    if row.state == "expired" {
+    let changed = expire_proposal_if_due(conn, tenant_id, prism_id, proposal_id).await?;
+    if changed {
+        if let Some(fresh) = load_proposal(conn, tenant_id, prism_id, proposal_id).await? {
+            *row = fresh;
+        }
         return Ok(());
     }
-    sqlx::query(
-        "UPDATE prism_motion_proposals \
-         SET state = 'expired', operations_json = '[]'::jsonb, candidate_digest = NULL, \
-             candidate_body = NULL, duration_delta_frames = 0, \
-             diagnostics_json = '[\"Proposal expired.\"]'::jsonb, updated_at = now() \
-         WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant_id)
-    .bind(row.id)
-    .execute(conn)
-    .await
-    .map_err(|_| internal())?;
-    row.state = "expired".to_owned();
-    row.operations_json = json!([]);
-    row.candidate_digest = None;
-    row.candidate_body = None;
-    row.duration_delta_frames = 0;
-    row.diagnostics_json = json!(["Proposal expired."]);
+    // Another transaction may have won the transition (accept, discard, refresh). Refetch the
+    // winner so a stale read can never reverse it.
+    if let Some(fresh) = load_proposal(conn, tenant_id, prism_id, proposal_id).await? {
+        *row = fresh;
+    }
     Ok(())
 }

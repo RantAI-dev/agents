@@ -1,21 +1,25 @@
 //! Create draft generation for Motion storyboards: one bounded model call turns the confirmed
 //! storyboard into validated schema-1 scene JSON and creates Motion v1 (§3).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use agents_db::DbPool;
 use agents_db::rbac::{AccessLevel, PrincipalKind, RbacStore};
 use agents_kernel::{PrismId, TenantId, UserId};
 use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
 use agents_prompts::{PromptId, prompt};
+use agents_storage::ObjectStore;
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::model_call::ProposalLlmConfig;
 use super::motion_max_schema;
+use super::storyboard_dispatch::{
+    AssetMeta, SnapshotError, StoryboardDispatch, load_storyboard_snapshot, normalize_hash,
+};
+use super::storyboard_media::{StoryboardMediaProof, prepare_storyboard_media, revalidate_assets};
 use crate::usage::UsagePurpose;
 
 #[derive(Debug, Clone, Copy)]
@@ -37,29 +41,6 @@ type GenResult<T> = Result<T, &'static str>;
 const BUILD_SYSTEM_PROMPT: &str = prompt(PromptId::PrismMotionStoryboardBuild).text;
 const BUILD_FAILED_DIAGNOSTIC: &str = "The storyboard draft could not be built.";
 
-#[derive(Debug, sqlx::FromRow)]
-struct StoryboardWork {
-    owner_user_id: Uuid,
-    title: String,
-    shots_json: Value,
-    audio_json: Value,
-    assumptions_json: Value,
-    design_system_id: Option<Uuid>,
-    design_snapshot_json: Option<Value>,
-    model: Option<String>,
-    state: String,
-    attempts: i32,
-    claimed_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug)]
-struct AssetMeta {
-    filename: String,
-    mime: String,
-    bytes: i64,
-    sha256: String,
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
@@ -67,86 +48,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
     }
     out
-}
-
-fn normalize_hash(raw: &str) -> Option<String> {
-    let value = raw.trim().strip_prefix("sha256:").unwrap_or(raw.trim());
-    (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| value.to_ascii_lowercase())
-}
-
-fn storyboard_file_ids(shots: &Value, audio: &Value) -> BTreeSet<Uuid> {
-    let mut out = BTreeSet::new();
-    if let Some(items) = shots.as_array() {
-        for shot in items {
-            if let Some(refs) = shot.get("assetRefs").and_then(Value::as_array) {
-                for value in refs {
-                    if let Some(id) = value.as_str().and_then(|text| Uuid::parse_str(text).ok()) {
-                        out.insert(id);
-                    }
-                }
-            }
-        }
-    }
-    if audio.get("choice").and_then(Value::as_str) == Some("licensed")
-        && let Some(id) = audio
-            .get("fileId")
-            .and_then(Value::as_str)
-            .and_then(|text| Uuid::parse_str(text).ok())
-    {
-        out.insert(id);
-    }
-    out
-}
-
-async fn load_asset_meta(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    ids: &BTreeSet<Uuid>,
-) -> Result<BTreeMap<Uuid, AssetMeta>, &'static str> {
-    let wanted: Vec<Uuid> = ids.iter().copied().collect();
-    let rows: Vec<(Uuid, String, String, i64, String)> = sqlx::query_as(
-        "SELECT id, filename, mime_type, byte_size, sha256 FROM chat_attachments \
-         WHERE tenant_id = $1 AND id = ANY($2)",
-    )
-    .bind(tenant_id)
-    .bind(&wanted)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|_| "internal")?;
-    if rows.len() != wanted.len() {
-        return Err("not_found");
-    }
-    Ok(rows
-        .into_iter()
-        .map(|(id, filename, mime, bytes, sha256)| {
-            (
-                id,
-                AssetMeta {
-                    filename,
-                    mime,
-                    bytes,
-                    sha256,
-                },
-            )
-        })
-        .collect())
-}
-
-fn approved_assets_prompt(meta: &BTreeMap<Uuid, AssetMeta>) -> Vec<Value> {
-    meta.iter()
-        .map(|(id, asset)| {
-            let hash =
-                normalize_hash(&asset.sha256).unwrap_or_else(|| asset.sha256.trim().to_owned());
-            json!({
-                "fileId": id,
-                "filename": asset.filename,
-                "mime": asset.mime,
-                "bytes": asset.bytes,
-                "hash": format!("sha256:{hash}"),
-            })
-        })
-        .collect()
 }
 
 fn check_scene_assets(
@@ -180,10 +81,32 @@ pub async fn generate_motion_storyboard_claimed(
     storyboard_id: Uuid,
     claim: StoryboardClaim,
 ) -> GenResult<StoryboardRunOutcome> {
+    let store = ObjectStore::from_env().unwrap_or_default();
+    generate_motion_storyboard_claimed_with_store(
+        &store,
+        pool,
+        llm,
+        tenant,
+        user,
+        storyboard_id,
+        claim,
+    )
+    .await
+}
+
+pub async fn generate_motion_storyboard_claimed_with_store(
+    store: &ObjectStore,
+    pool: &DbPool,
+    llm: &ProposalLlmConfig,
+    tenant: TenantId,
+    user: UserId,
+    storyboard_id: Uuid,
+    claim: StoryboardClaim,
+) -> GenResult<StoryboardRunOutcome> {
     if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).authoring {
         return Ok(StoryboardRunOutcome::Skipped);
     }
-    match generate_claimed(pool, llm, tenant, user, storyboard_id, claim).await {
+    match generate_claimed(store, pool, llm, tenant, user, storyboard_id, claim).await {
         Ok(outcome) => Ok(outcome),
         Err(code) => {
             tracing::warn!(
@@ -208,7 +131,8 @@ pub async fn generate_motion_storyboard_claimed(
 }
 
 /// Reclaims a stale building claim and runs it again (worker recovery sweep).
-pub(crate) async fn recover_motion_storyboard(
+pub(crate) async fn recover_motion_storyboard_with_store(
+    store: &ObjectStore,
     pool: &DbPool,
     llm: &ProposalLlmConfig,
     tenant: TenantId,
@@ -242,7 +166,8 @@ pub(crate) async fn recover_motion_storyboard(
     let Some((attempts, claimed_at)) = claim else {
         return Ok(StoryboardRunOutcome::Skipped);
     };
-    generate_motion_storyboard_claimed(
+    generate_motion_storyboard_claimed_with_store(
+        store,
         pool,
         llm,
         tenant,
@@ -254,31 +179,6 @@ pub(crate) async fn recover_motion_storyboard(
         },
     )
     .await
-}
-
-async fn load_work(
-    pool: &DbPool,
-    tenant: TenantId,
-    user: UserId,
-    storyboard_id: Uuid,
-) -> Result<Option<StoryboardWork>, &'static str> {
-    let mut tx = pool
-        .begin_tenant(tenant, Some(user))
-        .await
-        .map_err(|_| "internal")?;
-    let work: Option<StoryboardWork> = sqlx::query_as(
-        "SELECT owner_user_id, title, shots_json, audio_json, assumptions_json, \
-                design_system_id, design_snapshot_json, model, state, attempts, claimed_at \
-         FROM prism_motion_storyboards \
-         WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(tenant.as_uuid())
-    .bind(storyboard_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| "internal")?;
-    tx.commit().await.map_err(|_| "internal")?;
-    Ok(work)
 }
 
 async fn mark_failed(
@@ -311,6 +211,7 @@ async fn mark_failed(
 }
 
 async fn generate_claimed(
+    store: &ObjectStore,
     pool: &DbPool,
     llm: &ProposalLlmConfig,
     tenant: TenantId,
@@ -318,50 +219,19 @@ async fn generate_claimed(
     storyboard_id: Uuid,
     claim: StoryboardClaim,
 ) -> GenResult<StoryboardRunOutcome> {
-    let Some(work) = load_work(pool, tenant, user, storyboard_id).await? else {
-        return Ok(StoryboardRunOutcome::Skipped);
-    };
-    if work.state != "building"
-        || work.attempts != claim.attempts
-        || work.claimed_at != Some(claim.claimed_at)
-        || work.owner_user_id != user.as_uuid()
-    {
-        return Ok(StoryboardRunOutcome::Skipped);
-    }
-    let file_ids = storyboard_file_ids(&work.shots_json, &work.audio_json);
-    let mut tx = pool
-        .begin_tenant(tenant, Some(user))
-        .await
-        .map_err(|_| "internal")?;
-    let asset_meta = match load_asset_meta(tx.conn(), tenant.as_uuid(), &file_ids).await {
-        Ok(meta) => meta,
-        Err(code) => {
-            tx.commit().await.map_err(|_| "internal")?;
-            let diagnostic = if code == "not_found" {
-                "An approved asset is no longer available."
-            } else {
-                BUILD_FAILED_DIAGNOSTIC
-            };
+    let snapshot = match load_storyboard_snapshot(pool, tenant, user, storyboard_id, claim).await {
+        Ok(snapshot) => snapshot,
+        Err(SnapshotError::Stale { code, diagnostic }) => {
             mark_failed(pool, tenant, user, storyboard_id, claim, code, diagnostic).await;
             return Ok(StoryboardRunOutcome::Failed);
         }
+        Err(SnapshotError::Internal) => return Err("internal"),
     };
-    tx.commit().await.map_err(|_| "internal")?;
-    let context = json!({
-        "storyboard": {
-            "title": work.title,
-            "shots": work.shots_json,
-            "audio": work.audio_json,
-            "assumptions": work.assumptions_json,
-        },
-        "design": work.design_snapshot_json,
-        "approvedAssets": approved_assets_prompt(&asset_meta),
-    });
-    let context_text = serde_json::to_string(&context).map_err(|_| "internal")?;
     let user_prompt = format!(
-        "Build the Motion scene for this confirmed storyboard.\n\n<storyboard_context>\n{context_text}\n</storyboard_context>"
+        "Build the Motion scene for this confirmed storyboard.\n\n<storyboard_context>\n{}\n</storyboard_context>",
+        snapshot.context_text
     );
-    let model = work.model.clone().unwrap_or_default();
+    let model = snapshot.model.clone().unwrap_or_default();
     let reply_value = match super::model_call::call_json_model(
         pool,
         llm,
@@ -411,7 +281,7 @@ async fn generate_claimed(
             return Ok(StoryboardRunOutcome::Failed);
         }
     };
-    if let Err(code) = check_scene_assets(&scene, &asset_meta) {
+    if let Err(code) = check_scene_assets(&scene, &snapshot.assets) {
         mark_failed(
             pool,
             tenant,
@@ -424,22 +294,66 @@ async fn generate_claimed(
         .await;
         return Ok(StoryboardRunOutcome::Failed);
     }
+    let media = match prepare_storyboard_media(
+        pool,
+        store,
+        tenant,
+        user,
+        storyboard_id,
+        claim.attempts,
+        &body,
+        &scene,
+        &snapshot.assets,
+        snapshot.design_snapshot_json.as_ref(),
+    )
+    .await
+    {
+        Ok(media) => media,
+        Err(code) => {
+            let diagnostic = match code {
+                "sandbox_unavailable" => "The preview renderer is unavailable.",
+                "asset_unavailable" => "An approved asset is no longer available.",
+                _ => BUILD_FAILED_DIAGNOSTIC,
+            };
+            mark_failed(pool, tenant, user, storyboard_id, claim, code, diagnostic).await;
+            return Ok(StoryboardRunOutcome::Failed);
+        }
+    };
+    if let Err(code) = revalidate_assets(pool, tenant, user, &scene, &snapshot.assets).await {
+        mark_failed(
+            pool,
+            tenant,
+            user,
+            storyboard_id,
+            claim,
+            if code == "asset_unavailable" {
+                "not_found"
+            } else {
+                code
+            },
+            "An approved asset is no longer available.",
+        )
+        .await;
+        return Ok(StoryboardRunOutcome::Failed);
+    }
     finish_ready(
         pool,
         tenant,
         user,
         storyboard_id,
         claim,
-        &work,
+        &snapshot,
         &model,
         &body,
+        &scene,
+        &media,
     )
     .await
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "final write needs the claimed storyboard identity, fence, work row and scene body"
+    reason = "final write needs the claimed storyboard identity, fence, snapshot, scene body and parsed scene"
 )]
 async fn finish_ready(
     pool: &DbPool,
@@ -447,9 +361,11 @@ async fn finish_ready(
     user: UserId,
     storyboard_id: Uuid,
     claim: StoryboardClaim,
-    work: &StoryboardWork,
+    snapshot: &StoryboardDispatch,
     model: &str,
     body: &str,
+    scene: &agents_motion::schema::Scene,
+    media: &StoryboardMediaProof,
 ) -> GenResult<StoryboardRunOutcome> {
     let tenant_uuid = tenant.as_uuid();
     let mut tx = pool
@@ -489,7 +405,7 @@ async fn finish_ready(
         }],
     )
     .map_err(|_| "internal")?;
-    let title: String = work.title.trim().chars().take(200).collect();
+    let title: String = snapshot.title.trim().chars().take(200).collect();
     sqlx::query(
         "INSERT INTO prisms \
            (id, tenant_id, owner_user_id, kind, title, design_system_id, latest_version, \
@@ -498,9 +414,9 @@ async fn finish_ready(
     )
     .bind(prism_id)
     .bind(tenant_uuid)
-    .bind(work.owner_user_id)
+    .bind(snapshot.owner_user_id)
     .bind(title)
-    .bind(work.design_system_id)
+    .bind(snapshot.design_system_id)
     .bind(created)
     .execute(tx.conn())
     .await
@@ -519,7 +435,7 @@ async fn finish_ready(
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
     .bind(body)
-    .bind(work.design_snapshot_json.as_ref())
+    .bind(snapshot.design_snapshot_json.as_ref())
     .bind(&entry_file)
     .bind(created)
     .bind(model)
@@ -531,11 +447,50 @@ async fn finish_ready(
         "prism",
         prism_id,
         PrincipalKind::User,
-        work.owner_user_id,
+        snapshot.owner_user_id,
         AccessLevel::Admin,
     )
     .await
     .map_err(|_| "internal")?;
+    sqlx::query(
+        "INSERT INTO prism_motion_artifacts \
+           (tenant_id, prism_id, version, state, source_sha256, build_key, poster_sha256, \
+            poster_width, poster_height, engine_fingerprint, attempts, claimed_at, \
+            created_at, updated_at) \
+         VALUES ($1, $2, 1, 'ready', $3, $4, $5, $6, $7, $8, 1, now(), now(), now())",
+    )
+    .bind(tenant_uuid)
+    .bind(prism_id)
+    .bind(&manifest.content_sha256)
+    .bind(&media.build_key)
+    .bind(&media.poster_sha256)
+    .bind(i64::from(media.poster_width))
+    .bind(i64::from(media.poster_height))
+    .bind(agents_motion::ENGINE_FINGERPRINT)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| "internal")?;
+    for (asset_id, source_sha, sha, width, height, byte_size) in &media.still_rows {
+        let _ = (width, height);
+        sqlx::query(
+            "INSERT INTO prism_motion_stills \
+               (tenant_id, prism_id, version, asset_id, source_sha256, sha256, width, height, \
+                byte_size, updated_at) \
+             VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, now())",
+        )
+        .bind(tenant_uuid)
+        .bind(prism_id)
+        .bind(asset_id)
+        .bind(source_sha)
+        .bind(sha)
+        .bind(width)
+        .bind(height)
+        .bind(byte_size)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| "internal")?;
+    }
+    let _ = scene;
     let updated = sqlx::query(
         "UPDATE prism_motion_storyboards \
          SET state = 'ready', created_prism_id = $3, created_version = 1, \

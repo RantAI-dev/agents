@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::{Value, json};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -22,7 +22,9 @@ use super::motion_proposal_dto::{
     MotionProposalDto, MotionProposalOutcomeDto, MotionProposalThreadRef,
 };
 use super::motion_proposal_generate::{RETRY_AFTER_MS, spawn_generation};
-use super::motion_proposal_store::{expire_if_needed, load_proposal, proposal_dto};
+use super::motion_proposal_store::{
+    EXPIRABLE_STATES, expire_if_needed, expire_proposal_if_due, load_proposal, proposal_dto,
+};
 use super::prism_save::content_type_for;
 use super::prism_save_helpers::motion_max_schema;
 use super::shared::{authenticate, tenant_tx};
@@ -30,9 +32,9 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
 use agents_worker::motion::{
-    MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, PROPOSAL_TTL_HOURS, ProposalFlags,
+    MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, MotionSwitches, PROPOSAL_TTL_HOURS, ProposalFlags,
     StoredSelectedThread, build_context, build_scope_plan, load_selected_threads, normalize_scope,
-    prepare_candidate,
+    prepare_candidate, promote_verified_proposal, proposal_visual_proof_in_conn,
 };
 
 fn invalid() -> ApiError {
@@ -328,9 +330,20 @@ async fn get_motion_proposal(
         let Some(mut row) = load_proposal(tx.conn(), tenant, id, proposal_id).await? else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        expire_if_needed(tx.conn(), tenant, &mut row).await?;
-        let schedule_stills =
-            matches!(row.state.as_str(), "ready" | "accepted") && row.candidate_body.is_some();
+        expire_if_needed(tx.conn(), tenant, id, proposal_id, &mut row).await?;
+        if row.state == "validating"
+            && row.candidate_body.is_some()
+            && promote_verified_proposal(tx.conn(), tenant, id, proposal_id)
+                .await
+                .map_err(|_| internal())?
+        {
+            row = load_proposal(tx.conn(), tenant, id, proposal_id)
+                .await?
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        }
+        let schedule_stills = matches!(row.state.as_str(), "validating" | "ready" | "accepted")
+            && row.candidate_body.is_some()
+            && MotionSwitches::from_env(tenant).proposals;
         let dto = proposal_dto(row)?;
         tx.commit().await.map_err(|_| internal())?;
         if schedule_stills {
@@ -365,8 +378,8 @@ async fn delete_motion_proposal(
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_proposal_editor(&mut tx, principal.user_id, id).await?;
-        let state_value: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM prism_motion_proposals \
+        let state_value: Option<(String, bool)> = sqlx::query_as(
+            "SELECT state, expires_at <= now() FROM prism_motion_proposals \
              WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 FOR UPDATE",
         )
         .bind(tenant)
@@ -375,42 +388,55 @@ async fn delete_motion_proposal(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let Some(state_value) = state_value else {
+        let Some((state_value, expired_now)) = state_value else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         if state_value == "accepted" {
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("Accepted proposals are history and cannot be deleted."));
         }
-        if state_value != "discarded" {
-            sqlx::query(
+        if expired_now {
+            // Expiry is a terminal transition; a discard request never rewrites it.
+            let _ = expire_proposal_if_due(tx.conn(), tenant, id, proposal_id).await?;
+        } else if state_value == "discarded" {
+            // Idempotent.
+        } else if matches!(
+            state_value.as_str(),
+            "queued" | "generating" | "validating" | "ready"
+        ) {
+            let updated = sqlx::query(&format!(
                 "UPDATE prism_motion_proposals \
                  SET state = 'discarded', operations_json = '[]'::jsonb, \
                      candidate_digest = NULL, candidate_body = NULL, \
                      duration_delta_frames = 0, updated_at = now() \
-                 WHERE tenant_id = $1 AND prism_id = $2 AND id = $3",
-            )
+                 WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
+                   AND accepted_version IS NULL AND expires_at > now() \
+                   AND state IN {EXPIRABLE_STATES}"
+            ))
             .bind(tenant)
             .bind(id)
             .bind(proposal_id)
             .execute(tx.conn())
             .await
-            .map_err(|_| internal())?;
-            AuditStore::record(
-                &mut tx,
-                &AuditRecordInput {
-                    actor_user_id: Some(principal.user_id),
-                    ip_addr: None,
-                    request_id: request_id::current(),
-                    action: "prism.motion.proposal.discarded".to_owned(),
-                    resource_kind: "prism".to_owned(),
-                    resource_id: Some(id),
-                    outcome: AuditOutcome::Allowed,
-                    metadata: json!({ "proposalId": proposal_id }),
-                },
-            )
-            .await
-            .map_err(|_| internal())?;
+            .map_err(|_| internal())?
+            .rows_affected();
+            if updated == 1 {
+                AuditStore::record(
+                    &mut tx,
+                    &AuditRecordInput {
+                        actor_user_id: Some(principal.user_id),
+                        ip_addr: None,
+                        request_id: request_id::current(),
+                        action: "prism.motion.proposal.discarded".to_owned(),
+                        resource_kind: "prism".to_owned(),
+                        resource_id: Some(id),
+                        outcome: AuditOutcome::Allowed,
+                        metadata: json!({ "proposalId": proposal_id }),
+                    },
+                )
+                .await
+                .map_err(|_| internal())?;
+            }
         }
         tx.commit().await.map_err(|_| internal())?;
         Ok(StatusCode::NO_CONTENT.into_response())
@@ -432,7 +458,7 @@ struct AcceptedProposalRow {
     outcomes_json: Value,
     candidate_digest: Option<String>,
     candidate_body: Option<String>,
-    expires_at: DateTime<Utc>,
+    expired_now: bool,
     model: Option<String>,
 }
 
@@ -528,7 +554,8 @@ async fn accept_motion_proposal(
         let proposal: Option<AcceptedProposalRow> = sqlx::query_as(
             "SELECT base_version, state, scope, allow_duration_change, allow_asset_replacement, \
                     allow_reparenting, selected_threads_json, operations_json, outcomes_json, \
-                    candidate_digest, candidate_body, expires_at, model \
+                    candidate_digest, candidate_body, expires_at <= now() AS expired_now, \
+                    model \
              FROM prism_motion_proposals \
              WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 FOR UPDATE",
         )
@@ -546,19 +573,14 @@ async fn accept_motion_proposal(
                 ApiError::new(ErrorCode::Conflict).message("This proposal was already accepted.")
             );
         }
-        if proposal.expires_at <= Utc::now() {
-            let _ = sqlx::query(
-                "UPDATE prism_motion_proposals \
-                 SET state = 'expired', operations_json = '[]'::jsonb, candidate_digest = NULL, \
-                     candidate_body = NULL, duration_delta_frames = 0, \
-                     diagnostics_json = '[\"Proposal expired.\"]'::jsonb, updated_at = now() \
-                 WHERE tenant_id = $1 AND prism_id = $2 AND id = $3",
-            )
-            .bind(tenant)
-            .bind(id)
-            .bind(proposal_id)
-            .execute(tx.conn())
-            .await;
+        if proposal.state == "expired"
+            || (proposal.expired_now
+                && matches!(
+                    proposal.state.as_str(),
+                    "queued" | "generating" | "validating" | "ready"
+                ))
+        {
+            let _ = expire_proposal_if_due(tx.conn(), tenant, id, proposal_id).await?;
             tx.commit().await.map_err(|_| internal())?;
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("This proposal expired. Request a new proposal."));
@@ -724,6 +746,28 @@ async fn accept_motion_proposal(
         {
             return Err(ApiError::new(ErrorCode::Conflict)
                 .message("The candidate digest does not match. Refresh the proposal."));
+        }
+        let supported: BTreeSet<Uuid> = candidate.affected_root_ids.iter().copied().collect();
+        if req
+            .resolve_root_ids
+            .iter()
+            .any(|root| !supported.contains(root))
+        {
+            return Err(invalid());
+        }
+        if !proposal_visual_proof_in_conn(
+            tx.conn(),
+            tenant,
+            id,
+            proposal_id,
+            &candidate.candidate_digest,
+            &candidate.candidate_body,
+        )
+        .await
+        .map_err(|_| internal())?
+        {
+            return Err(ApiError::new(ErrorCode::Conflict)
+                .message("The preview has not passed its visual check. Refresh the proposal."));
         }
         let Some(new_version) = latest_version.checked_add(1) else {
             return Err(internal());

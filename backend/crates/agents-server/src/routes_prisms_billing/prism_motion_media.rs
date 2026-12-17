@@ -357,12 +357,14 @@ async fn get_motion_proposal_still(
         .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
         let Some(sha) = sha else {
-            super::prism_motion_post::schedule_proposal_artifacts(
-                state.clone(),
-                tenant,
-                id,
-                proposal_id,
-            );
+            if agents_worker::motion::MotionSwitches::from_env(tenant).proposals {
+                super::prism_motion_post::schedule_proposal_artifacts(
+                    state.clone(),
+                    tenant,
+                    id,
+                    proposal_id,
+                );
+            }
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         let key = motion_still_object_key(&tenant.to_string(), &sha);

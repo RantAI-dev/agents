@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::packaged_fonts;
+use super::proposal_impact::{derive_impact, validate_impact_scope, verify_draw_hashes};
 use super::proposal_scope::{ScopePlan, StoredSelectedThread};
 
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +27,7 @@ pub struct PreparedCandidate {
     pub duration_delta_frames: i32,
     pub affected_scope: Value,
     pub candidate_digest: String,
+    pub affected_root_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,9 +153,14 @@ fn require_approval(name: &str, flags: ProposalFlags) -> Result<(), CandidateErr
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "operation scope resolution needs the plan, base scene, flags and operation identity"
+)]
 fn roots_for_operation(
     plan: &ScopePlan,
     base_scene: &Scene,
+    flags: ProposalFlags,
     name: &str,
     index: usize,
     scene_id: Option<&str>,
@@ -209,9 +216,22 @@ fn roots_for_operation(
             let matched: Vec<Uuid> = plan
                 .threads
                 .iter()
-                .filter(|thread| thread.scene_id == scene_id)
+                .filter(|thread| {
+                    thread.scene_id == scene_id
+                        && (name != "setTransition"
+                            || thread.all_layers
+                            || flags.allow_duration_change)
+                })
                 .map(|thread| thread.root_id)
                 .collect();
+            if matched.is_empty() && name == "setTransition" {
+                return Err(fail(
+                    "conflict",
+                    format!(
+                        "conflict: operation {index} changes a transition without explicit shot or ripple scope."
+                    ),
+                ));
+            }
             if matched.is_empty() {
                 return Err(fail(
                     "conflict",
@@ -503,6 +523,7 @@ pub fn prepare_candidate(
         let (roots, scenes) = roots_for_operation(
             plan,
             base_scene,
+            flags,
             op.op(),
             affected.operation,
             affected.scene_id.as_deref(),
@@ -538,6 +559,21 @@ pub fn prepare_candidate(
         operations_json.push(Value::Object(out));
     }
     semantic_diff_in_scope(base_scene, &applied.scene, plan, flags)?;
+    let impact = derive_impact(base_scene, &applied.scene);
+    validate_impact_scope(base_scene, &applied.scene, plan, flags, &impact)?;
+    verify_draw_hashes(base_scene, &applied.scene, plan, &impact, packaged_fonts())?;
+    for (shot_id, layers) in &impact.layers {
+        affected_scenes.insert(shot_id.clone());
+        for layer in layers {
+            affected_layers.insert(layer.clone());
+        }
+    }
+    for shot_id in &impact.changed_transitions {
+        affected_scenes.insert(shot_id.clone());
+    }
+    for shot_id in &impact.cross_shot_shots {
+        affected_scenes.insert(shot_id.clone());
+    }
     let candidate_body = serde_json::to_string(&applied.scene)
         .map_err(|_| fail("motion_invalid", "invalid candidate"))?;
     let digest = candidate_digest(prism_id, base_version, source_sha256, &ops, selected)
@@ -552,8 +588,271 @@ pub fn prepare_candidate(
             "scenes": affected_scenes.into_iter().collect::<Vec<_>>(),
             "layers": affected_layers.into_iter().collect::<Vec<_>>(),
             "frames": affected_frames,
-            "rootIds": affected_roots.into_iter().collect::<Vec<_>>(),
+            "rootIds": affected_roots.iter().copied().collect::<Vec<_>>(),
         }),
         candidate_digest: digest,
+        affected_root_ids: affected_roots.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests use fixed fixtures and explicit failure assertions"
+)]
+mod tests {
+    use agents_motion::{Fonts, validate_scene};
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::motion::proposal_scope::{StoredSelectedThread, build_scope_plan};
+
+    fn scene_two_shots(with_mask: bool) -> Scene {
+        let card = if with_mask {
+            json!({
+                "id": "card", "type": "shape", "name": "Card", "z": 2,
+                "inFrame": 0, "outFrameExclusive": 30, "box": [100, 100, 200, 200],
+                "shape": "rect", "fill": "#ff8a00",
+                "mask": {"layer": "mask_src", "mode": "alpha"}
+            })
+        } else {
+            json!({
+                "id": "card", "type": "shape", "name": "Card", "z": 2,
+                "inFrame": 0, "outFrameExclusive": 30, "box": [100, 100, 200, 200],
+                "shape": "rect", "fill": "#ff8a00"
+            })
+        };
+        let value = json!({
+            "schema": 2, "width": 1920, "height": 1080, "fps": 30,
+            "durationFrames": 90, "background": "#ffd382", "seed": 819, "assets": [],
+            "scenes": [{
+                "id": "intro", "name": "Intro", "startFrame": 0, "durationFrames": 60,
+                "layers": [
+                    {"id": "bg", "type": "shape", "name": "BG", "z": 0,
+                     "inFrame": 0, "outFrameExclusive": 60, "box": [0, 0, 1920, 1080],
+                     "shape": "rect", "fill": "#ffffff", "selectable": false},
+                    {"id": "mask_src", "type": "shape", "name": "Mask", "z": 1,
+                     "inFrame": 0, "outFrameExclusive": 30, "box": [100, 100, 200, 200],
+                     "shape": "ellipse", "fill": "#000000"},
+                    card
+                ]
+            }, {
+                "id": "outro", "name": "Outro", "startFrame": 60, "durationFrames": 30,
+                "transition": {"type": "fade", "durationFrames": 10},
+                "layers": [{
+                    "id": "end", "type": "shape", "name": "End", "z": 0,
+                    "inFrame": 0, "outFrameExclusive": 30, "box": [100, 100, 200, 200],
+                    "shape": "rect", "fill": "#ff8a00"
+                }]
+            }]
+        });
+        validate_scene(
+            serde_json::to_vec(&value).unwrap_or_default().as_slice(),
+            agents_motion::ValidateOptions { max_schema: 2 },
+        )
+        .unwrap_or_else(|err| panic!("invalid fixture: {}", err.code()))
+    }
+
+    fn thread(scene_id: &str, target_type: &str, layer_id: Option<&str>) -> StoredSelectedThread {
+        let mut target = serde_json::Map::new();
+        target.insert("type".to_owned(), json!(target_type));
+        if let Some(id) = layer_id {
+            target.insert("layerId".to_owned(), json!(id));
+        }
+        StoredSelectedThread {
+            root_id: Uuid::now_v7(),
+            thread_revision: 1,
+            placement_revision: 1,
+            mapping_state: "exact".to_owned(),
+            anchor: json!({
+                "sceneId": scene_id,
+                "startFrame": 0,
+                "endFrameExclusive": 1,
+                "referenceFrame": 0,
+                "target": Value::Object(target)
+            }),
+            note: String::new(),
+            replies: Vec::new(),
+        }
+    }
+
+    fn flags() -> ProposalFlags {
+        ProposalFlags {
+            allow_duration_change: false,
+            allow_asset_replacement: false,
+            allow_reparenting: false,
+        }
+    }
+
+    fn prepare(
+        base: &Scene,
+        selected: &[StoredSelectedThread],
+        op: Value,
+    ) -> Result<PreparedCandidate, CandidateError> {
+        let plan = build_scope_plan(base, selected, "target_in_scene")
+            .map_err(|_| fail("conflict", "plan"))?;
+        prepare_candidate(
+            base,
+            &[op],
+            &plan,
+            flags(),
+            Uuid::now_v7(),
+            1,
+            "source",
+            selected,
+        )
+    }
+
+    #[test]
+    fn in_layer_control_passes_and_mask_or_transition_scope_is_enforced() {
+        let base = scene_two_shots(false);
+        let layer_thread = thread("intro", "layer", Some("card"));
+        let point_thread = thread("intro", "point", None);
+
+        // Valid in-layer control: the selected layer stays inside its own interval.
+        let ok = prepare(
+            &base,
+            std::slice::from_ref(&layer_thread),
+            json!({"op": "replaceKeys", "sceneId": "intro", "layerId": "card",
+                   "property": "rotation",
+                   "keys": [{"frame": 0, "value": 5, "ease": "hold"}]}),
+        )
+        .unwrap_or_else(|err| panic!("in-layer control failed: {err:?}"));
+        assert_eq!(ok.affected_root_ids, vec![layer_thread.root_id]);
+
+        // A new mask source changes an unrelated layer's visibility; layer scope must refuse.
+        let mask_op = json!({"op": "setMask", "sceneId": "intro", "layerId": "card",
+                             "mask": {"layer": "mask_src", "mode": "alpha"}});
+        let denied = prepare(&base, std::slice::from_ref(&layer_thread), mask_op.clone())
+            .err()
+            .unwrap_or_else(|| panic!("layer scope accepted a new mask source"));
+        assert_eq!(denied.error_code, "conflict");
+        assert!(denied.diagnostics[0].contains("mask"), "{denied:?}");
+        // Explicit shot scope (point/frame thread) authorizes the mask.
+        prepare(&base, &[point_thread], mask_op)
+            .unwrap_or_else(|err| panic!("shot-scope mask denied: {err:?}"));
+
+        // A transition on a selected shot requires shot/ripple scope, not a layer thread.
+        let outro_layer = thread("outro", "layer", Some("end"));
+        let transition_op = json!({"op": "setTransition", "sceneId": "outro",
+                                   "transition": {"type": "slide", "direction": "left",
+                                                  "durationFrames": 8}});
+        let denied = prepare(
+            &base,
+            std::slice::from_ref(&outro_layer),
+            transition_op.clone(),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("selected-shot transition accepted a layer-only thread"));
+        assert_eq!(denied.error_code, "conflict");
+        let outro_point = thread("outro", "point", None);
+        prepare(&base, &[outro_point], transition_op)
+            .unwrap_or_else(|err| panic!("shot-scope transition denied: {err:?}"));
+
+        // An outgoing shot's last-frame change feeds the next transition and requires shot or
+        // ripple scope across that boundary.
+        let last_frame_op = json!({"op": "replaceKeys", "sceneId": "intro", "layerId": "bg",
+                                   "property": "opacity",
+                                   "keys": [{"frame": 0, "value": 1, "ease": "hold"},
+                                            {"frame": 59, "value": 0, "ease": "hold"}]});
+        let bg_thread = thread("intro", "layer", Some("bg"));
+        let denied = prepare(
+            &base,
+            std::slice::from_ref(&bg_thread),
+            last_frame_op.clone(),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("outgoing last-frame cross-shot change was accepted"));
+        assert_eq!(denied.error_code, "conflict", "{denied:?}");
+        // Positive control: explicit shot scope on both sides of the transition.
+        let outro_point = thread("outro", "point", None);
+        prepare(
+            &base,
+            &[thread("intro", "point", None), outro_point],
+            last_frame_op,
+        )
+        .unwrap_or_else(|err| panic!("shot-scope cross-shot change denied: {err:?}"));
+    }
+
+    #[test]
+    fn draw_hashes_outside_scope_are_compared_for_every_frame() {
+        use crate::motion::proposal_impact::GraphImpact;
+        use std::collections::{BTreeMap, BTreeSet};
+        let base = scene_two_shots(false);
+        let mut candidate = base.clone();
+        if let Some(layer) = candidate
+            .scenes
+            .first_mut()
+            .and_then(|shot| shot.layers.get_mut(0))
+        {
+            layer.fill = Some(agents_motion::schema::Paint::Color("#000000".to_owned()));
+        }
+        let plan = build_scope_plan(
+            &base,
+            &[thread("outro", "layer", Some("end"))],
+            "target_in_scene",
+        )
+        .unwrap_or_else(|_| panic!("plan"));
+        let empty = GraphImpact {
+            layers: BTreeMap::new(),
+            frames: BTreeMap::new(),
+            new_mask_sources: BTreeSet::new(),
+            changed_transitions: BTreeSet::new(),
+            cross_shot_shots: BTreeSet::new(),
+        };
+        let denied = verify_draw_hashes(&base, &candidate, &plan, &empty, &Fonts::packaged())
+            .err()
+            .unwrap_or_else(|| panic!("unrelated draw hash change was accepted"));
+        assert_eq!(denied.error_code, "conflict");
+        // Positive control: identical frames compare equal.
+        verify_draw_hashes(&base, &base, &plan, &empty, &Fonts::packaged())
+            .unwrap_or_else(|err| panic!("identical draw hashes rejected: {err:?}"));
+    }
+
+    #[test]
+    fn mask_source_and_group_children_are_transitively_affected() {
+        let base = scene_two_shots(true);
+        let impact = derive_impact(&base, &base);
+        assert!(impact.layers.is_empty());
+        // A changed mask source changes its masked consumer even though the consumer's struct
+        // is untouched.
+        let mut source_changed = base.clone();
+        if let Some(source) = source_changed
+            .scenes
+            .first_mut()
+            .and_then(|shot| shot.layers.get_mut(1))
+        {
+            source.fill = Some(agents_motion::schema::Paint::Color("#111111".to_owned()));
+        }
+        let source_impact = derive_impact(&base, &source_changed);
+        let source_layers = source_impact
+            .layers
+            .get("intro")
+            .cloned()
+            .unwrap_or_default();
+        assert!(source_layers.contains("mask_src"));
+        assert!(
+            source_layers.contains("card"),
+            "mask consumer was not transitively affected: {source_layers:?}"
+        );
+        let mut cand = base.clone();
+        if let Some(layer) = cand
+            .scenes
+            .first_mut()
+            .and_then(|shot| shot.layers.get_mut(2))
+        {
+            layer.mask = None;
+        }
+        let impact = derive_impact(&base, &cand);
+        let layers = impact.layers.get("intro").cloned().unwrap_or_default();
+        assert!(layers.contains("card"));
+        assert!(
+            layers.contains("mask_src"),
+            "removing a mask reveals its source: {layers:?}"
+        );
+    }
 }

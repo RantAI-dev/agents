@@ -42,6 +42,7 @@ mod it_prism_invite_scope;
 mod it_prism_motion_access;
 mod it_prism_motion_anchors;
 mod it_prism_motion_artifacts;
+mod it_prism_motion_audit;
 mod it_prism_motion_comments;
 mod it_prism_motion_controls;
 mod it_prism_motion_exports;

@@ -421,3 +421,169 @@ async fn accept_races_a_reply_without_losing_the_note() -> Result<(), Box<dyn Er
     assert_eq!(reply_count, 1, "the racing reply is kept: {comments:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn accept_and_get_race_at_expiry_never_reverses_acceptance() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (prism_id, root_id, proposal_id, digest, candidate) =
+        proposal_parts(&fx, "Expiry race").await?;
+    let fx = Arc::new(fx);
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query(
+        "UPDATE prism_motion_proposals \
+         SET expires_at = now() + INTERVAL '1500 milliseconds' \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(proposal_id)
+    .execute(tx.conn())
+    .await?;
+    // Hold the selected root row so acceptance locks the proposal, checks its live deadline,
+    // and then waits before committing.
+    sqlx::query("SELECT id FROM prism_comments WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(fx.tenant_a.as_uuid())
+        .bind(root_id)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    // Keep a second lock transaction open on the root row.
+    let mut blocker = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query("SELECT id FROM prism_comments WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(fx.tenant_a.as_uuid())
+        .bind(root_id)
+        .execute(blocker.conn())
+        .await?;
+
+    let accept_path = format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}/accept");
+    let get_path = format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}");
+    let accept_body = json!({
+        "expectedBaseVersion": 1,
+        "candidateDigest": digest,
+        "resolveRootIds": [root_id]
+    });
+    let accept_fx = Arc::clone(&fx);
+    let accept_key = format!("race-accept-{}", Uuid::now_v7());
+    let accept_path_task = accept_path.clone();
+    let accept_task = tokio::spawn(async move {
+        accept_fx
+            .call(
+                Method::POST,
+                &accept_path_task,
+                Some(&accept_fx.tok_owner),
+                Some(accept_body),
+                Some(&accept_key),
+            )
+            .await
+            .map_err(|error| error.to_string())
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    // Let the deadline pass while acceptance still holds its proposal lock.
+    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+    let get_fx = Arc::clone(&fx);
+    let get_task = tokio::spawn(async move {
+        get_fx
+            .call(Method::GET, &get_path, Some(&get_fx.tok_owner), None, None)
+            .await
+            .map_err(|error| error.to_string())
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    blocker.rollback().await?;
+
+    let (accept_status, accept_value) = accept_task
+        .await
+        .map_err(|error| -> Box<dyn Error> { Box::new(error) })?
+        .map_err(|error| -> Box<dyn Error> { error.into() })?;
+    assert_eq!(accept_status, StatusCode::CREATED, "{accept_value}");
+    assert_eq!(accept_value.get("version").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        accept_value.get("bodyContent").and_then(Value::as_str),
+        Some(candidate.as_str())
+    );
+    let (get_status, get_value) = get_task
+        .await
+        .map_err(|error| -> Box<dyn Error> { Box::new(error) })?
+        .map_err(|error| -> Box<dyn Error> { error.into() })?;
+    assert_eq!(get_status, StatusCode::OK, "{get_value}");
+    assert_eq!(
+        get_value.get("state").and_then(Value::as_str),
+        Some("accepted"),
+        "GET reversed an acceptance at expiry: {get_value}"
+    );
+    assert_eq!(
+        get_value.get("acceptedVersion").and_then(Value::as_i64),
+        Some(2)
+    );
+    assert!(
+        get_value
+            .get("operations")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty()),
+        "accepted operations were cleared by the racing GET: {get_value}"
+    );
+    assert_eq!(fx.versions(prism_id).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_unaccepted_expiry_is_terminal_and_accept_creates_no_version()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let (prism_id, root_id, proposal_id, digest, _) =
+        proposal_parts(&fx, "Ordinary expiry").await?;
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query(
+        "UPDATE prism_motion_proposals SET expires_at = now() - INTERVAL '1 hour' \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(proposal_id)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let path = format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}");
+    let (status, expired) = fx
+        .call(Method::GET, &path, Some(&fx.tok_owner), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{expired}");
+    assert_eq!(
+        expired.get("state").and_then(Value::as_str),
+        Some("expired")
+    );
+    assert!(
+        expired
+            .get("operations")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    );
+    assert!(expired.get("candidateDigest").is_some_and(Value::is_null));
+    assert!(expired.get("candidateBody").is_some_and(Value::is_null));
+    let (status, denied) = fx
+        .call(
+            Method::POST,
+            &format!("{path}/accept"),
+            Some(&fx.tok_owner),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "candidateDigest": digest,
+                "resolveRootIds": [root_id]
+            })),
+            Some(&format!("accept-expired-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+    assert_eq!(fx.versions(prism_id).await?.len(), 1);
+    // Discard cannot rewrite a terminal expired candidate.
+    let (status, _) = fx
+        .call(Method::DELETE, &path, Some(&fx.tok_owner), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, still) = fx
+        .call(Method::GET, &path, Some(&fx.tok_owner), None, None)
+        .await?;
+    assert_eq!(still.get("state").and_then(Value::as_str), Some("expired"));
+    Ok(())
+}

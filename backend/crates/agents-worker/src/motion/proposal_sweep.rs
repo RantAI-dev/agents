@@ -22,6 +22,7 @@ pub struct ProposalSweepReport {
     pub recovered: u64,
     pub failed: u64,
     pub skipped: u64,
+    pub expired: u64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -49,6 +50,7 @@ pub async fn sweep_motion_proposals(
                 total.recovered += report.recovered;
                 total.failed += report.failed;
                 total.skipped += report.skipped;
+                total.expired += report.expired;
             }
             Err(error) => {
                 tracing::error!(tenant_id = %tenant, error = %error, "proposal sweep failed for a tenant");
@@ -68,10 +70,16 @@ pub async fn sweep_motion_proposals_tenant(
     tenant: TenantId,
     batch_limit: usize,
 ) -> Result<ProposalSweepReport, WorkerError> {
-    if batch_limit == 0 || !super::switches::MotionSwitches::from_env(tenant.as_uuid()).proposals {
+    if batch_limit == 0 {
         return Ok(ProposalSweepReport::default());
     }
-    let mut report = ProposalSweepReport::default();
+    let mut report = ProposalSweepReport {
+        expired: expire_abandoned(pool, tenant, batch_limit).await?,
+        ..Default::default()
+    };
+    if !super::switches::MotionSwitches::from_env(tenant.as_uuid()).proposals {
+        return Ok(report);
+    }
     let candidates = candidates(pool, tenant, batch_limit).await?;
     for candidate in candidates {
         let user = UserId::from_uuid(candidate.owner_user_id);
@@ -92,9 +100,17 @@ pub async fn sweep_motion_proposals_tenant(
         )
         .await
         {
-            Ok(ProposalRunOutcome::Ready | ProposalRunOutcome::NeedsInput) => report.recovered += 1,
+            Ok(
+                ProposalRunOutcome::Validating
+                | ProposalRunOutcome::Ready
+                | ProposalRunOutcome::NeedsInput,
+            ) => report.recovered += 1,
             Ok(ProposalRunOutcome::Failed) => report.failed += 1,
-            Ok(ProposalRunOutcome::Skipped | ProposalRunOutcome::Superseded) => {
+            Ok(
+                ProposalRunOutcome::Skipped
+                | ProposalRunOutcome::Superseded
+                | ProposalRunOutcome::Stale,
+            ) => {
                 report.skipped += 1;
             }
             Err(error) => {
@@ -110,6 +126,47 @@ pub async fn sweep_motion_proposals_tenant(
         }
     }
     Ok(report)
+}
+
+/// Expires abandoned nonterminal proposals using the database clock and accepted guard.
+async fn expire_abandoned(
+    pool: &DbPool,
+    tenant: TenantId,
+    limit: usize,
+) -> Result<u64, WorkerError> {
+    let tenant_uuid = tenant.as_uuid();
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let due: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT prism_id, id FROM prism_motion_proposals \
+         WHERE tenant_id = $1 AND expires_at <= now() AND accepted_version IS NULL \
+           AND state IN ('queued', 'generating', 'validating', 'ready') \
+         ORDER BY expires_at ASC, id ASC LIMIT $2",
+    )
+    .bind(tenant_uuid)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(tx.conn())
+    .await?;
+    let mut expired = 0_u64;
+    for (prism_id, proposal_id) in due {
+        let updated = sqlx::query(
+            "UPDATE prism_motion_proposals \
+             SET state = 'expired', operations_json = '[]'::jsonb, candidate_digest = NULL, \
+                 candidate_body = NULL, duration_delta_frames = 0, \
+                 diagnostics_json = '[\"Proposal expired.\"]'::jsonb, updated_at = now() \
+             WHERE tenant_id = $1 AND prism_id = $2 AND id = $3 \
+               AND accepted_version IS NULL AND expires_at <= now() \
+               AND state IN ('queued', 'generating', 'validating', 'ready')",
+        )
+        .bind(tenant_uuid)
+        .bind(prism_id)
+        .bind(proposal_id)
+        .execute(tx.conn())
+        .await?
+        .rows_affected();
+        expired += updated;
+    }
+    tx.commit().await?;
+    Ok(expired)
 }
 
 async fn candidates(
