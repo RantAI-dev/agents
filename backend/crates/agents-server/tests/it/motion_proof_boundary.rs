@@ -112,16 +112,17 @@ async fn enter_child(
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
     }
     let exe = std::env::current_exe()?;
-    let output = tokio::process::Command::new(exe)
+    let mut command = tokio::process::Command::new(exe);
+    command
         .args([test_name, "--nocapture"])
         .env("MOTION_PROOF_TEST_CHILD", test_name)
         .env("MOTION_PROOF_TEST_DIR", &dir)
         .env("MOTION_RENDER_BIN", &script)
         .env("MOTION_RENDER_SKIP_SELFTEST", "1")
         .env("MOTION_RENDER_TIMEOUT_MS", "15000")
-        .env("TMPDIR", dir.join("tmp"))
-        .output()
-        .await?;
+        .env("TMPDIR", dir.join("tmp"));
+    crate::common::motion_pilots_on(&mut command);
+    let output = command.output().await?;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         output.status.success(),

@@ -742,8 +742,12 @@ async fn authorized_replay_survives_pause_but_not_revocation() -> Result<(), Box
         std::env::temp_dir().join(format!("reaudit-replay-state-{}.json", Uuid::now_v7()));
     std::fs::write(&state_path, serde_json::to_vec(&state)?)?;
     let exe = std::env::current_exe()?;
+    let full_name = std::thread::current()
+        .name()
+        .ok_or("replay test thread is unnamed")?
+        .to_owned();
     let output = tokio::process::Command::new(exe)
-        .args([NAME, "--nocapture"])
+        .args([full_name.as_str(), "--exact", "--nocapture"])
         .env("REAUDIT_REPLAY_CHILD", NAME)
         .env("REAUDIT_REPLAY_STATE", &state_path)
         .env("MOTION_AUTHORING", "off")
