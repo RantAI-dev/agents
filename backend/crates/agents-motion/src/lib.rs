@@ -18,6 +18,8 @@ pub mod ease;
 pub mod error;
 pub mod eval;
 pub mod fonts;
+#[cfg(feature = "render-cli")]
+pub mod frame_pool;
 pub mod geometry;
 pub mod operation_schema;
 pub mod ops;
