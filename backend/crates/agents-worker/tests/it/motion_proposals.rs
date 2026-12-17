@@ -4,7 +4,7 @@
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use agents_worker::motion::{
-    PROPOSAL_ATTEMPT_CAP, ProposalLlmConfig, sweep_motion_proposals_tenant,
+    PROPOSAL_ATTEMPT_CAP, ProposalLlmConfig, proposal_tenants, sweep_motion_proposals_tenant,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
@@ -212,5 +212,56 @@ async fn maintenance_sweep_reclaims_stale_proposal_and_leaves_fresh_claim() -> R
     assert_eq!(exhausted.attempts, PROPOSAL_ATTEMPT_CAP);
     assert_eq!(exhausted.error_code.as_deref(), Some("unavailable"));
     assert_eq!(fx.load(fresh_id).await?.state, "generating");
+    Ok(())
+}
+
+#[tokio::test]
+async fn proposal_sweep_due_tenants_only_returns_tenants_with_due_work() -> Result<(), BoxError> {
+    let Some(due) = Fx::new("due-proposal").await? else {
+        return Ok(());
+    };
+    let Some(live) = Fx::new("due-proposal-live").await? else {
+        return Ok(());
+    };
+    let Some(future) = Fx::new("due-proposal-future").await? else {
+        return Ok(());
+    };
+    let Some(idle) = Fx::new("due-proposal-idle").await? else {
+        return Ok(());
+    };
+    let old = Utc::now() - Duration::minutes(10);
+    let now = Utc::now();
+
+    let due_prism = due.create_prism(&scene()).await?;
+    due.seed_proposal(due_prism, "generating", 1, Some(old), old)
+        .await?;
+
+    let live_prism = live.create_prism(&scene()).await?;
+    live.seed_proposal(live_prism, "generating", 1, Some(now), now)
+        .await?;
+
+    // Queued work is only due after its retry/lease window, not immediately.
+    let future_prism = future.create_prism(&scene()).await?;
+    future
+        .seed_proposal(future_prism, "queued", 0, None, now)
+        .await?;
+
+    let tenants = proposal_tenants(&due.maint).await?;
+    assert!(
+        tenants.contains(&due.tenant),
+        "due tenant missing: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&live.tenant),
+        "live lease tenant was returned: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&future.tenant),
+        "not-yet-due queued tenant was returned: {tenants:?}"
+    );
+    assert!(
+        !tenants.contains(&idle.tenant),
+        "idle tenant was returned: {tenants:?}"
+    );
     Ok(())
 }

@@ -12,6 +12,7 @@ use super::artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
     render_motion_artifacts, render_motion_proposal_artifacts,
 };
+use super::due::motion_tenants;
 use super::mapping::map_motion_placements;
 use crate::WorkerError;
 
@@ -29,7 +30,7 @@ pub struct MotionSweepReport {
     pub proposal_failed: u64,
 }
 
-/// Sweeps all tenants; one tenant's failure is logged and does not stop the others.
+/// Sweeps the tenants with due work; one tenant's failure is logged and does not stop the others.
 ///
 /// # Errors
 /// Returns a database error when the tenant list cannot be read.
@@ -38,12 +39,10 @@ pub async fn sweep_motion(
     store: &ObjectStore,
     batch_limit: usize,
 ) -> Result<MotionSweepReport, WorkerError> {
-    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tenants")
-        .fetch_all(pool.raw_pool())
-        .await?;
+    let tenants = motion_tenants(pool).await?;
     let mut total = MotionSweepReport::default();
     for tenant in tenants {
-        match sweep_motion_tenant(pool, store, TenantId::from_uuid(tenant), batch_limit).await {
+        match sweep_motion_tenant(pool, store, tenant, batch_limit).await {
             Ok(report) => {
                 total.rendered += report.rendered;
                 total.skipped += report.skipped;

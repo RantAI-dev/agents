@@ -6,8 +6,8 @@
 use agents_db::DbPool;
 use agents_kernel::TenantId;
 use agents_storage::ObjectStore;
-use uuid::Uuid;
 
+use super::due::export_cleanup_tenants;
 use crate::WorkerError;
 
 /// Rows marked per tenant and sweep so one large history cannot outlast the statement timeout.
@@ -93,14 +93,10 @@ pub async fn sweep_motion_export_cleanup(
     if batch_limit == 0 {
         return Ok(ExportCleanupReport::default());
     }
-    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tenants ORDER BY id")
-        .fetch_all(pool.raw_pool())
-        .await?;
+    let tenants = export_cleanup_tenants(pool).await?;
     let mut total = ExportCleanupReport::default();
     for tenant in tenants {
-        match sweep_motion_export_cleanup_tenant(pool, TenantId::from_uuid(tenant), batch_limit)
-            .await
-        {
+        match sweep_motion_export_cleanup_tenant(pool, tenant, batch_limit).await {
             Ok(report) => total.expired += report.expired,
             Err(error) => {
                 tracing::error!(
