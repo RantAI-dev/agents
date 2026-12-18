@@ -89,6 +89,16 @@ impl Stub {
                         let _ = stream.write_all(response.as_bytes()).await;
                         return;
                     }
+                    // The detached automatic repair would otherwise race the next turn for a
+                    // queued reply; refusing it keeps each queued reply bound to its turn.
+                    if body.contains("You repair one Prism artifact") {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                            )
+                            .await;
+                        return;
+                    }
                     if let Ok(mut seen) = c.lock() {
                         seen.push(body.clone());
                     }
