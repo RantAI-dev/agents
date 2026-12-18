@@ -75,14 +75,6 @@ pub struct AdminUpdateImageModelRequest {
     pub is_enabled: Option<bool>,
     #[serde(default)]
     pub is_default: Option<bool>,
-    #[serde(default)]
-    pub fallback_order: Option<i32>,
-    #[serde(default)]
-    pub per_job_credit_cap: Option<i64>,
-    #[serde(default)]
-    pub monthly_credit_cap: Option<i64>,
-    #[serde(default)]
-    pub default_settings: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -91,10 +83,55 @@ pub struct AdminImageModelDto {
     pub key: String,
     pub is_enabled: bool,
     pub is_default: bool,
-    pub fallback_order: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdminImageGenerationSettingsUpdateRequest {
+    /// `None` keeps the stored cap; an explicit `null` clears it (no cap).
+    #[serde(default, with = "crate::routes_workspace::common::double_option")]
+    pub per_job_credit_cap: Option<Option<i64>>,
+    /// `None` keeps the stored cap; an explicit `null` clears it (no cap).
+    #[serde(default, with = "crate::routes_workspace::common::double_option")]
+    pub monthly_credit_cap: Option<Option<i64>>,
+    /// `None` keeps stored settings; an explicit `null` resets them to `{}`.
+    #[serde(default, with = "crate::routes_workspace::common::double_option")]
+    pub default_settings: Option<Option<Value>>,
+    /// Ordered workspace fallback keys; `null` or `[]` clears the order.
+    #[serde(default, with = "crate::routes_workspace::common::double_option")]
+    pub fallback_order: Option<Option<Vec<String>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdminImageGenerationSettingsDto {
     pub per_job_credit_cap: Option<i64>,
     pub monthly_credit_cap: Option<i64>,
     pub default_settings: Value,
+    pub fallback_order: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclineReason {
+    UseExisting,
+    Skip,
+}
+
+impl DeclineReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UseExisting => "use_existing",
+            Self::Skip => "skip",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeclineImageGenerationRequest {
+    pub reason: DeclineReason,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]

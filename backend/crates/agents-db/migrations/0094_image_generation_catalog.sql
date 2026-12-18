@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS image_generation_workspace_settings (
   per_job_credit_cap BIGINT CHECK (per_job_credit_cap IS NULL OR per_job_credit_cap >= 0),
   monthly_credit_cap BIGINT CHECK (monthly_credit_cap IS NULL OR monthly_credit_cap >= 0),
   default_settings_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  fallback_order_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

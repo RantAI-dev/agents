@@ -571,6 +571,85 @@
         ]
       }
     },
+    "/v1/admin/image-generation/settings": {
+      "get": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "admin_get_image_generation_settings",
+        "responses": {
+          "200": {
+            "description": "Workspace image-generation caps, default settings and fallback order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminImageGenerationSettingsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace admin permission required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "admin_put_image_generation_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminImageGenerationSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated workspace image-generation settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminImageGenerationSettingsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cap, settings or fallback order"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace admin permission required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/image-models": {
       "get": {
         "tags": [
@@ -634,7 +713,7 @@
         },
         "responses": {
           "200": {
-            "description": "Updated workspace model settings",
+            "description": "Updated workspace model flags",
             "content": {
               "application/json": {
                 "schema": {
@@ -644,7 +723,7 @@
             }
           },
           "400": {
-            "description": "Invalid settings or caps"
+            "description": "No flag supplied"
           },
           "401": {
             "description": "Authentication required"
@@ -5515,6 +5594,68 @@
             }
           }
         }
+      }
+    },
+    "/v1/image-generation-proposals/{id}/decline": {
+      "post": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "decline_image_generation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Image generation proposal UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeclineImageGenerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Proposal declined; repeating the call returns the same state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageProposalDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid reason or missing Idempotency-Key"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Proposal not found for this caller"
+          },
+          "409": {
+            "description": "Proposal was already approved or idempotency conflict"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/v1/image-generation-proposals/{id}/quotes": {
@@ -14305,31 +14446,19 @@
         },
         "additionalProperties": false
       },
-      "AdminImageModelDto": {
+      "AdminImageGenerationSettingsDto": {
         "type": "object",
         "required": [
-          "key",
-          "isEnabled",
-          "isDefault",
-          "defaultSettings"
+          "defaultSettings",
+          "fallbackOrder"
         ],
         "properties": {
           "defaultSettings": {},
           "fallbackOrder": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int32"
-          },
-          "isDefault": {
-            "type": "boolean"
-          },
-          "isEnabled": {
-            "type": "boolean"
-          },
-          "key": {
-            "type": "string"
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "monthlyCreditCap": {
             "type": [
@@ -14348,17 +14477,64 @@
         },
         "additionalProperties": false
       },
-      "AdminUpdateImageModelRequest": {
+      "AdminImageGenerationSettingsUpdateRequest": {
         "type": "object",
         "properties": {
-          "defaultSettings": {},
+          "defaultSettings": {
+            "description": "`None` keeps stored settings; an explicit `null` resets them to `{}`."
+          },
           "fallbackOrder": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered workspace fallback keys; `null` or `[]` clears the order."
+          },
+          "monthlyCreditCap": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int64",
+            "description": "`None` keeps the stored cap; an explicit `null` clears it (no cap)."
           },
+          "perJobCreditCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`None` keeps the stored cap; an explicit `null` clears it (no cap)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminImageModelDto": {
+        "type": "object",
+        "required": [
+          "key",
+          "isEnabled",
+          "isDefault"
+        ],
+        "properties": {
+          "isDefault": {
+            "type": "boolean"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminUpdateImageModelRequest": {
+        "type": "object",
+        "properties": {
           "isDefault": {
             "type": [
               "boolean",
@@ -14370,20 +14546,6 @@
               "boolean",
               "null"
             ]
-          },
-          "monthlyCreditCap": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          },
-          "perJobCreditCap": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -18234,6 +18396,25 @@
           }
         },
         "additionalProperties": false
+      },
+      "DeclineImageGenerationRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/DeclineReason"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeclineReason": {
+        "type": "string",
+        "enum": [
+          "use_existing",
+          "skip"
+        ]
       },
       "DefaultAgentChoiceDto": {
         "type": "object",

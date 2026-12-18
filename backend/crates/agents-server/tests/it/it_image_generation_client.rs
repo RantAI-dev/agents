@@ -87,7 +87,7 @@ async fn image_proposal_reaches_stream_and_stored_chat_for_owner_only() -> TestR
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let args = json!({
@@ -212,7 +212,7 @@ async fn durable_job_message_links_job_and_proposal_and_dto_exposes_proposal_id(
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(
@@ -305,7 +305,7 @@ async fn requote_validates_persists_supersedes_and_owner_only_tenancy() -> TestR
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, old_quote_id) = propose_with_tool(
@@ -564,7 +564,7 @@ async fn concurrent_requotes_leave_one_live_quote_and_old_quote_conflicts() -> T
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, _quote_id) = propose_with_tool(
@@ -667,32 +667,42 @@ async fn admin_catalog_read_requires_admin_and_isolates_workspace_settings() -> 
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
+    fx.enable_model("tokenhub/hy-image-v3.5", false).await?;
+    let (status, order) = fx
+        .put_image_settings(
+            &fx.owner.token,
+            json!({"fallbackOrder": [
+                "tokenhub/seedream-image-v5.5",
+                "tokenhub/hy-image-v3.5"
+            ]}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{order}");
     let (status, disabled) = fx
         .call_json(
             Method::PUT,
             "/v1/admin/image-models/tokenhub/hy-image-v3.5",
             Some(&fx.owner.token),
-            Some(json!({"isEnabled": false, "fallbackOrder": 3})),
+            Some(json!({"isEnabled": false})),
             None,
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{disabled}");
     let (status, caps) = fx
-        .call_json(
-            Method::PUT,
-            "/v1/admin/image-models/tokenhub/seedream-image-v5.5",
-            Some(&fx.owner.token),
-            Some(json!({
+        .put_image_settings(
+            &fx.owner.token,
+            json!({
                 "perJobCreditCap": 123,
                 "monthlyCreditCap": 456,
                 "defaultSettings": {"size": "1K", "background": "opaque"}
-            })),
-            None,
+            }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{caps}");
+    assert_eq!(caps.get("perJobCreditCap"), Some(&json!(123)));
+    assert_eq!(caps.get("monthlyCreditCap"), Some(&json!(456)));
 
     let (status, denied) = fx
         .call_json(
@@ -757,7 +767,7 @@ async fn admin_catalog_read_requires_admin_and_isolates_workspace_settings() -> 
     assert_eq!(hy.get("isEnabled"), Some(&json!(true)));
     assert_eq!(hy.get("enabled"), Some(&json!(false)));
     assert_eq!(hy.get("isDefault"), Some(&json!(false)));
-    assert_eq!(hy.get("fallbackOrder"), Some(&json!(3)));
+    assert_eq!(hy.get("fallbackOrder"), Some(&json!(2)));
     assert_eq!(owner_list.get("perJobCreditCap"), Some(&json!(123)));
     assert_eq!(owner_list.get("monthlyCreditCap"), Some(&json!(456)));
     assert_eq!(
@@ -805,7 +815,7 @@ async fn job_phase_and_output_route_serve_owner_only_bytes() -> TestResult {
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(

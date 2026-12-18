@@ -418,12 +418,7 @@ impl Fixture {
         Ok((status, value))
     }
 
-    pub(crate) async fn enable_model(
-        &self,
-        key: &str,
-        is_default: bool,
-        fallback_order: i32,
-    ) -> TestResult<()> {
+    pub(crate) async fn enable_model(&self, key: &str, is_default: bool) -> TestResult<()> {
         let (status, value) = self
             .call_json(
                 Method::PUT,
@@ -431,14 +426,45 @@ impl Fixture {
                 Some(&self.owner.token),
                 Some(json!({
                     "isEnabled": true,
-                    "isDefault": is_default,
-                    "fallbackOrder": fallback_order
+                    "isDefault": is_default
                 })),
                 None,
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "enable {key}: {value}");
         Ok(())
+    }
+
+    pub(crate) async fn put_image_settings(
+        &self,
+        token: &str,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        self.call_json(
+            Method::PUT,
+            "/v1/admin/image-generation/settings",
+            Some(token),
+            Some(body),
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn decline_proposal(
+        &self,
+        token: &str,
+        proposal_id: Uuid,
+        reason: &str,
+        key: &str,
+    ) -> TestResult<(StatusCode, Value)> {
+        self.call_json(
+            Method::POST,
+            &format!("/v1/image-generation-proposals/{proposal_id}/decline"),
+            Some(token),
+            Some(json!({ "reason": reason })),
+            Some(key),
+        )
+        .await
     }
 
     pub(crate) async fn create_chat(&self, token: &str) -> TestResult<Uuid> {

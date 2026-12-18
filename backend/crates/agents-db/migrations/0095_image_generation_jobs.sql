@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS image_generation_proposals (
   chat_id UUID NOT NULL,
   tool_call_id TEXT,
   state TEXT NOT NULL DEFAULT 'proposed'
-    CHECK (state IN ('proposed', 'approved', 'consumed', 'expired')),
+    CHECK (state IN ('proposed', 'approved', 'consumed', 'expired', 'declined')),
   purpose TEXT NOT NULL,
   prompt TEXT NOT NULL,
   aspect_ratio TEXT NOT NULL,
@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS image_generation_proposals (
   expires_at TIMESTAMPTZ NOT NULL,
   approved_at TIMESTAMPTZ,
   approved_by_job_id UUID,
+  declined_at TIMESTAMPTZ,
+  declined_reason TEXT CHECK (
+    declined_reason IS NULL OR declined_reason IN ('use_existing', 'skip')
+  ),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),

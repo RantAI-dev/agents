@@ -342,6 +342,9 @@ async fn create_image_generation(
             tx.commit().await.map_err(|_| internal())?;
             return Ok((StatusCode::ACCEPTED, Json(dto)).into_response());
         }
+        if proposal.state == "declined" {
+            return Err(conflict_reason("proposal_declined"));
+        }
         if proposal.state != "proposed" || proposal.expires_at <= Utc::now() {
             return Err(conflict_reason("quote_expired"));
         }
