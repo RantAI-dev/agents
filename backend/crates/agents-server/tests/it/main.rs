@@ -16,6 +16,7 @@ mod it_ai_policy;
 mod it_answer_retraction;
 mod it_assets;
 mod it_assets_followup;
+mod it_assets_vertical_slice;
 mod it_auth_admin;
 mod it_avatars;
 mod it_chat_attachments;

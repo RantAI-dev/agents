@@ -140,7 +140,7 @@ pub(super) async fn create_prism_for_artifact(
         .await
         .map_err(|_| internal())?;
     }
-    crate::routes_assets::pins::resolve_and_pin_version_assets(
+    crate::routes_assets::pins::resolve_and_pin_saved_artifact(
         tx,
         principal,
         &crate::routes_assets::pins::VersionPinRequest {
@@ -154,6 +154,8 @@ pub(super) async fn create_prism_for_artifact(
             selected_handles: base.selected_handles.clone(),
             require_source_access_for_base: false,
         },
+        kind_slug(artifact.kind),
+        &artifact.body,
     )
     .await?;
     RbacStore::upsert_resource_grant(

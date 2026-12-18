@@ -2,13 +2,18 @@
 
 pub(crate) mod access;
 pub(crate) mod approval;
-mod catalog;
+pub(crate) mod catalog;
 mod cursor;
 pub(crate) mod dto;
 mod inventory;
 pub mod pins;
 pub(crate) mod promotion;
 pub(crate) mod registration;
+pub(crate) mod render;
+pub(crate) mod search;
+pub(crate) mod source_refs;
+mod source_refs_react;
+pub(crate) mod turn;
 
 use utoipa_axum::router::OpenApiRouter;
 

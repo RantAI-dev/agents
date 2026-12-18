@@ -172,8 +172,9 @@ async fn prepare(
         let mut read_tx = tenant_tx(&state, &principal).await?;
         let chat = ChatContext::load(
             &mut read_tx,
-            principal.user_id,
+            &principal,
             id,
+            run_id.as_uuid(),
             &load_body,
             route.ai_policy.clone(),
             &policy,

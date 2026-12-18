@@ -361,7 +361,8 @@ async fn insert_turn_asset(
         "INSERT INTO turn_assets \
            (id, tenant_id, chat_id, run_id, actor_user_id, message_id, handle, asset_id, \
             asset_sha256, asset_revision, allowed_use, audience) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, 'chat')",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, 'chat') \
+         ON CONFLICT (tenant_id, run_id, handle) DO NOTHING",
     )
     .bind(Uuid::now_v7())
     .bind(tenant)

@@ -412,12 +412,6 @@ pub(super) async fn store_turn(
         .map_err(|_| ())?;
     }
     if !chat.is_incognito {
-        let base_handle_offset = crate::routes_assets::registration::base_handle_max(
-            &mut tx,
-            chat.prism_turn.edit_target.as_ref(),
-        )
-        .await
-        .map_err(|_| ())?;
         let selections = chat
             .request_context
             .asset_selections
@@ -437,7 +431,6 @@ pub(super) async fn store_turn(
             asset_message_id,
             &attachments,
             selections,
-            base_handle_offset,
         )
         .await
         .map_err(|_| ())?;

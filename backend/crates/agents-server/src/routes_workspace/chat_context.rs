@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_db::ai_policy::TenantAiPolicy;
 use agents_db::rbac::AccessLevel;
@@ -157,14 +158,20 @@ pub(super) struct ChatContext {
 }
 
 impl ChatContext {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per stored turn input needed to build model context"
+    )]
     pub async fn load(
         tx: &mut TenantTx<'_>,
-        user: UserId,
+        principal: &Principal,
         id: Uuid,
+        run_id: Uuid,
         body: &PostMessageRequest,
         ai_policy: TenantAiPolicy,
         rules: &CompiledPolicy,
     ) -> Result<Self, ApiError> {
+        let user = principal.user_id;
         let (project_id, is_incognito, bound_agent): (Option<Uuid>, bool, Option<Uuid>) =
             sqlx::query_as(
                 "SELECT project_id, is_incognito, agent_id FROM chat_sessions
@@ -375,6 +382,28 @@ impl ChatContext {
             refresh_older_sources(tx, id, &mut budget, &mut history).await?;
         }
         let prisms_block = (!prism_sections.is_empty()).then(|| prism_sections.join("\n\n"));
+        let asset_inventory = if is_incognito {
+            Vec::new()
+        } else {
+            let edit = prism_turn
+                .edit_target
+                .as_ref()
+                .map(|target| (target.prism_id, target.chosen_version));
+            crate::routes_assets::turn::prepare_turn(
+                tx,
+                principal,
+                &crate::routes_assets::turn::PrepareTurn {
+                    chat_id: id,
+                    run_id,
+                    project_id,
+                    is_incognito,
+                    edit,
+                    selections: body.asset_selections.as_deref().unwrap_or(&[]),
+                    attachment_ids: body.attachment_ids.as_deref().unwrap_or(&[]),
+                },
+            )
+            .await?
+        };
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
                 if !is_incognito {
@@ -436,6 +465,9 @@ impl ChatContext {
         if has_kb_tools {
             tools.extend(kb_tool_definitions());
         }
+        if !is_incognito {
+            tools.push(crate::routes_assets::search::search_asset_tool_definition());
+        }
         let memory_tools = memory_tool_definitions(user_ctx.policy);
         if !memory_tools.is_empty() {
             tools.extend(memory_tools);
@@ -476,6 +508,12 @@ impl ChatContext {
             today: &today,
         });
         let mut system_prompt = built.text;
+        if let Some(block) = crate::routes_assets::turn::render_inventory_block(&asset_inventory) {
+            if !system_prompt.is_empty() {
+                system_prompt.push_str("\n\n");
+            }
+            system_prompt.push_str(&block);
+        }
         if has_image_models
             && let Some(block) =
                 crate::routes_image_generation::store::load_declined_proposals_context(

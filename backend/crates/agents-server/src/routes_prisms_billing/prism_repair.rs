@@ -27,7 +27,6 @@ use super::prism_save::{content_type_for, entry_file_for, parse_stored_language}
 use super::prism_save_helpers::is_active_tenant_member;
 use super::prism_validate::{
     OccurrenceKey, PendingPrismCheck, ValidationOutcome, VersionValidation, validate_and_store,
-    validate_body,
 };
 use super::prisms::parse_prism_kind;
 use super::shared::{authorize, resource_request, tenant_tx};
@@ -953,12 +952,21 @@ pub(crate) async fn attempt_repair(
         return;
     };
     let candidate = placeholders.restore(&candidate);
-    let checked = validate_body(
+    let asset_pins = crate::routes_assets::render::load_pins_for_principal(
+        state,
+        principal,
+        check.prism_id,
+        check.version,
+    )
+    .await
+    .unwrap_or_default();
+    let checked = super::prism_validate::validate_body_with_assets(
         state,
         &ctx.kind,
         &ctx.title,
         &candidate,
         ctx.design_snapshot.as_ref(),
+        Some(&asset_pins),
     )
     .await;
     if checked.status != "ok" {

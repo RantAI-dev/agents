@@ -771,10 +771,11 @@ pub(crate) async fn run_agentic_llm_loop(
         let calls: Vec<PendingToolCall> = pending.into_values().collect();
         // §4.3 "Limit": a write tool must not start once the answer has been flagged. KB tools
         // only read, so they still run and the turn can still finish with a grounded answer.
-        if calls
-            .iter()
-            .any(|call| !is_kb_tool(&call.name) && call.name != FIND_TOOLS)
-            && watch.stops_writes()
+        if calls.iter().any(|call| {
+            !is_kb_tool(&call.name)
+                && !crate::routes_assets::search::is_asset_tool(&call.name)
+                && call.name != FIND_TOOLS
+        }) && watch.stops_writes()
         {
             break;
         }
@@ -783,6 +784,7 @@ pub(crate) async fn run_agentic_llm_loop(
                 || search.answers(&c.name)
                 || (is_memory_tool(&c.name) && ctx.memory_policy.is_some())
                 || crate::routes_image_generation::tools::is_image_tool(&c.name)
+                || crate::routes_assets::search::is_asset_tool(&c.name)
                 || ctx.mcp_tools.iter().any(|t| t.alias_name == c.name)
                 || ctx.bound_pipelines.iter().any(|p| p.alias_name == c.name)
         });
@@ -880,7 +882,11 @@ pub(crate) async fn run_agentic_llm_loop(
             request.tools.retain(|t| {
                 !t.pointer("/function/name")
                     .and_then(Value::as_str)
-                    .is_some_and(|name| is_kb_tool(name) || is_memory_tool(name))
+                    .is_some_and(|name| {
+                        is_kb_tool(name)
+                            || is_memory_tool(name)
+                            || crate::routes_assets::search::is_asset_tool(name)
+                    })
             });
         }
         if budget.total >= MAX_TOTAL_TOOL_CALLS
