@@ -3,7 +3,6 @@ import type {
   ChatAttachmentDto,
   ChatSessionDto,
   KbDto,
-  PrismRef,
   ProjectDto,
 } from "@rantai/api-client";
 import { useEffect, useReducer, useState } from "react";
@@ -26,7 +25,7 @@ import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
 import { approveToolRequest, denyToolRequest } from "../tools/tools";
 import { ChatThreadView } from "./ChatThreadView";
-import { Composer, type SendExtras } from "./Composer";
+import { Composer } from "./Composer";
 import { ProjectsView, removeProject, upsertProject } from "./ProjectsView";
 import { Sidebar } from "./Sidebar";
 import { useAgentSwitch } from "./SwitchAgent";
@@ -67,7 +66,7 @@ import {
   isWorkspaceViewBlocked,
   loadWorkspaceExtras,
 } from "./workspaceFeatures";
-import type { WorkspaceShellProps } from "./workspaceShellProps";
+import type { ShellSendExtras, WorkspaceShellProps } from "./workspaceShellProps";
 import * as url from "./workspaceUrl";
 export type { WorkspaceShellProps } from "./workspaceShellProps";
 
@@ -205,13 +204,7 @@ export function WorkspaceShell({
     void runChatTurn(api, input, threadDispatch, answer.watch(), onCreated, answer.session());
   };
 
-  const send = (
-    text: string,
-    extras: SendExtras & {
-      prismRefs?: readonly PrismRef[] | undefined;
-      prismsEnabled?: boolean | undefined;
-    } = { prismIds: [] },
-  ) => {
+  const send = (text: string, extras: ShellSendExtras = { prismIds: [] }) => {
     if (thread.streaming || pendingChat) return;
     startTurn({
       chatId: thread.chatId,
@@ -227,6 +220,7 @@ export function WorkspaceShell({
       retryOf: extras.retryOf,
       prismsEnabled: extras.prismsEnabled ?? (Boolean(extras.prismIntent) || prismsEnabled()),
       attachments: extras.attachments ?? [],
+      assetSelections: extras.assetSelections ?? [],
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory && !incognito,
@@ -377,6 +371,7 @@ export function WorkspaceShell({
       model={model}
       onModelChange={chooseModel}
       onSend={prismChat.send}
+      chatId={thread.incognito ? null : thread.chatId}
       editTarget={prismChat.notice}
       onStop={answer.stop}
       api={api}
@@ -505,7 +500,7 @@ export function WorkspaceShell({
               return executed;
             }}
             onDenyTool={(req) => denyToolRequest(api, req)}
-            imageGeneration={imageHandlers(api, thread, send)}
+            imageGeneration={imageHandlers(api, thread, send, activeProject)}
             onScore={answer.scorerIn(thread)}
             onSwitchAgent={agentSwitch.onSwitchAgent}
             offSwitch={(id) => offSwitchFor(off, id, defaultJustChat?.id)}
