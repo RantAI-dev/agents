@@ -904,7 +904,15 @@ async fn job_phase_and_output_route_serve_owner_only_bytes() -> TestResult {
         StubReply::Image(tiny_png(), "image/png".to_owned()),
     ]));
     let image_provider = provider(Arc::clone(&transport));
-    let outcome = process_next_job_for_tenant(&fx.pool, fx.tenant, image_provider.as_ref())
+    let staged =
+        process_next_job_for_tenant(&fx.pool, &fx.store, fx.tenant, image_provider.as_ref())
+            .await?
+            .ok_or("staged outcome")?;
+    assert_eq!(
+        staged,
+        agents_worker::image_generation::ImageJobRunOutcome::Finalizing
+    );
+    let outcome = crate::image_generation_support::settle_generation(&fx, image_provider.as_ref())
         .await?
         .ok_or("job outcome")?;
     assert!(
@@ -926,11 +934,11 @@ async fn job_phase_and_output_route_serve_owner_only_bytes() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK, "{done}");
     assert_eq!(done.get("phase"), Some(&json!("done")));
+    let asset_id: Uuid = serde_json::from_value(done.get("assetId").cloned().ok_or("asset id")?)?;
     assert_eq!(
         done.get("assetThumbnailUrl"),
-        Some(&json!(format!("/v1/image-generations/{job_id}/output")))
+        Some(&json!(format!("/v1/assets/{asset_id}/thumbnail")))
     );
-    let asset_id: Uuid = serde_json::from_value(done.get("assetId").cloned().ok_or("asset id")?)?;
 
     let (status, headers, bytes) = raw_bytes(
         &fx,
@@ -946,8 +954,24 @@ async fn job_phase_and_output_route_serve_owner_only_bytes() -> TestResult {
             .and_then(|value| value.to_str().ok()),
         Some("image/png")
     );
-    assert_eq!(bytes, tiny_png());
+    assert!(bytes.starts_with(b"\x89PNG"), "canonical rendition is PNG");
     assert!(!asset_id.is_nil());
+
+    let (status, headers, thumb) = raw_bytes(
+        &fx,
+        Method::GET,
+        &format!("/v1/assets/{asset_id}/thumbnail"),
+        &fx.owner.token,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("image/png")
+    );
+    assert!(thumb.starts_with(b"\x89PNG"), "thumbnail is PNG");
 
     for token in [&fx.member.token, &fx.outsider.token] {
         let (status, _headers, bytes) = raw_bytes(
@@ -958,7 +982,26 @@ async fn job_phase_and_output_route_serve_owner_only_bytes() -> TestResult {
         )
         .await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "denied output leaked bytes");
-        assert_ne!(bytes, tiny_png(), "denied output leaked image bytes");
+        assert!(
+            !bytes.starts_with(b"\x89PNG"),
+            "denied output leaked image bytes"
+        );
+        let (status, _headers, bytes) = raw_bytes(
+            &fx,
+            Method::GET,
+            &format!("/v1/assets/{asset_id}/thumbnail"),
+            token,
+        )
+        .await?;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "denied thumbnail leaked bytes"
+        );
+        assert!(
+            !bytes.starts_with(b"\x89PNG"),
+            "denied thumbnail leaked image bytes"
+        );
     }
     Ok(())
 }

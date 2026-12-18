@@ -877,6 +877,169 @@ async fn transient_asset_failure_fails_asset_and_job_after_attempt_cap() -> Test
 }
 
 #[tokio::test]
+async fn generated_asset_schema_and_source_table_are_live_and_stub_table_is_gone() -> TestResult {
+    let Some(env) = setup("assets-generated-schema").await? else {
+        return Ok(());
+    };
+    let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+    let stub_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.image_generation_stub_assets') IS NOT NULL")
+            .fetch_one(tx.conn())
+            .await?;
+    assert!(!stub_exists, "the P1 stub asset table must be dropped");
+    let asset_id = Uuid::now_v7();
+    let digest = "a".repeat(64);
+    sqlx::query(
+        "INSERT INTO assets \
+           (id, tenant_id, created_by_user_id, origin_kind, source_kind, source_id, \
+            source_sha256, source_mime, source_byte_size, label, role, status) \
+         VALUES ($1, $2, $3, 'generated', 'generated', $4, $5, 'image/png', 3, \
+                 'Generated background', 'background', 'pending')",
+    )
+    .bind(asset_id)
+    .bind(env.tenant.as_uuid())
+    .bind(env.owner.as_uuid())
+    .bind(Uuid::now_v7())
+    .bind(&digest)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO asset_generated_sources \
+           (tenant_id, asset_id, object_key, mime, byte_size, sha256) \
+         VALUES ($1, $2, $3, 'image/png', 3, $4)",
+    )
+    .bind(env.tenant.as_uuid())
+    .bind(asset_id)
+    .bind(format!(
+        "tenants/{}/image-generations/{}/source",
+        env.tenant.as_uuid(),
+        asset_id
+    ))
+    .bind(&digest)
+    .execute(tx.conn())
+    .await?;
+    let source_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_generated_sources \
+         WHERE tenant_id = $1 AND asset_id = $2",
+    )
+    .bind(env.tenant.as_uuid())
+    .bind(asset_id)
+    .fetch_one(tx.conn())
+    .await?;
+    assert_eq!(source_rows, 1);
+    sqlx::query("DELETE FROM assets WHERE tenant_id = $1 AND id = $2")
+        .bind(env.tenant.as_uuid())
+        .bind(asset_id)
+        .execute(tx.conn())
+        .await?;
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_generated_sources \
+         WHERE tenant_id = $1 AND asset_id = $2",
+    )
+    .bind(env.tenant.as_uuid())
+    .bind(asset_id)
+    .fetch_one(tx.conn())
+    .await?;
+    assert_eq!(remaining, 0, "source rows cascade with their asset");
+    tx.commit().await?;
+    let _ = std::fs::remove_dir_all(&env.storage_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_source_normalizes_under_the_maintenance_role_grants() -> TestResult {
+    let Some(env) = setup("assets-generated-maintenance").await? else {
+        return Ok(());
+    };
+    let asset_id = Uuid::now_v7();
+    let digest = agents_storage::sha256_hex(TINY_PNG);
+    let object_key = format!(
+        "tenants/{}/image-generations/{}/source",
+        env.tenant.as_uuid(),
+        asset_id
+    );
+    env.store
+        .put(&object_key, TINY_PNG, "image/png")
+        .await
+        .map_err(|_| "store put failed")?;
+    {
+        let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+        sqlx::query(
+            "INSERT INTO assets \
+               (id, tenant_id, created_by_user_id, origin_kind, source_kind, source_id, \
+                source_sha256, source_mime, source_byte_size, label, role, status) \
+             VALUES ($1, $2, $3, 'generated', 'generated', $4, $5, 'image/png', $6, \
+                     'Generated background', 'background', 'pending')",
+        )
+        .bind(asset_id)
+        .bind(env.tenant.as_uuid())
+        .bind(env.owner.as_uuid())
+        .bind(Uuid::now_v7())
+        .bind(&digest)
+        .bind(i64::try_from(TINY_PNG.len())?)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO asset_generated_sources \
+               (tenant_id, asset_id, object_key, mime, byte_size, sha256) \
+             VALUES ($1, $2, $3, 'image/png', $4, $5)",
+        )
+        .bind(env.tenant.as_uuid())
+        .bind(asset_id)
+        .bind(&object_key)
+        .bind(i64::try_from(TINY_PNG.len())?)
+        .bind(&digest)
+        .execute(tx.conn())
+        .await?;
+        agents_worker::assets::enqueue_asset_normalization(
+            &mut tx, env.tenant, env.owner, asset_id,
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    assert!(
+        agents_worker::assets::run_next_asset_normalization_job(
+            &env.maint,
+            &env.store,
+            Some(env.tenant),
+        )
+        .await?
+    );
+    let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM assets WHERE tenant_id = $1 AND id = $2")
+            .bind(env.tenant.as_uuid())
+            .bind(asset_id)
+            .fetch_one(tx.conn())
+            .await?;
+    let sources: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_generated_sources \
+         WHERE tenant_id = $1 AND asset_id = $2",
+    )
+    .bind(env.tenant.as_uuid())
+    .bind(asset_id)
+    .fetch_one(tx.conn())
+    .await?;
+    let renditions: Vec<String> = sqlx::query_scalar(
+        "SELECT variant FROM asset_renditions \
+         WHERE tenant_id = $1 AND asset_id = $2 ORDER BY variant",
+    )
+    .bind(env.tenant.as_uuid())
+    .bind(asset_id)
+    .fetch_all(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(status, "ready");
+    assert_eq!(sources, 0, "raw generated source row is cleaned up");
+    assert_eq!(
+        renditions,
+        vec!["canonical".to_owned(), "thumbnail".to_owned()]
+    );
+    let _ = std::fs::remove_dir_all(&env.storage_dir);
+    Ok(())
+}
+
+#[tokio::test]
 async fn permanent_asset_failure_fails_immediately_without_requeue() -> TestResult {
     let Some(env) = setup("assets-permanent-failure").await? else {
         return Ok(());

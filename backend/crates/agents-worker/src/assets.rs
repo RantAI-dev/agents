@@ -6,7 +6,7 @@
 //! while the job runs discards the staged bytes instead of making them deliverable.
 
 use agents_db::DbPool;
-use agents_kernel::{ErrorCode, TenantId};
+use agents_kernel::{ErrorCode, TenantId, UserId};
 use agents_motion::image_normalize::{
     ImageFormat, ImageHeader, NormalizeError, NormalizedImage, inspect_image, normalize_image,
     normalize_png_rendition,
@@ -22,6 +22,26 @@ use crate::queue::{QueuedJob, complete_job, dequeue_next_fair, fail_job, requeue
 
 /// Job kind enqueued when a chat message registers an image asset.
 pub const ASSET_NORMALIZE_JOB_KIND: &str = "asset.normalize";
+
+/// Enqueues the shared normalization job for one asset inside the caller's tenant transaction.
+///
+/// # Errors
+/// Returns a database error when the job row cannot be inserted.
+pub async fn enqueue_asset_normalization(
+    tx: &mut agents_db::TenantTx<'_>,
+    tenant: TenantId,
+    principal: UserId,
+    asset_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let payload = serde_json::json!({ "assetId": asset_id });
+    crate::queue::enqueue_job_in_tx(tx, tenant, principal, ASSET_NORMALIZE_JOB_KIND, payload)
+        .await
+        .map(|_| ())
+        .map_err(|error| match error {
+            crate::WorkerError::Sqlx(sqlx_error) => sqlx_error,
+            _ => sqlx::Error::Protocol("asset normalization job could not be enqueued".to_owned()),
+        })
+}
 
 /// Total attempts before a transient failure becomes terminal (initial try + three retries).
 pub const ASSET_MAX_ATTEMPTS: i32 = 4;
@@ -205,30 +225,38 @@ pub(crate) async fn execute_asset_job(
         .await;
     };
 
-    let source =
-        match load_source(pool, tenant, source_kind.as_str(), source_id, &expected_sha).await? {
-            SourceLookup::Found(source) => source,
-            SourceLookup::Incognito => {
-                return fail_asset_job(
-                    pool,
-                    tenant,
-                    asset_id,
-                    job,
-                    AssetFailure::Permanent("incognito_source"),
-                )
-                .await;
-            }
-            SourceLookup::Missing => {
-                return fail_asset_job(
-                    pool,
-                    tenant,
-                    asset_id,
-                    job,
-                    AssetFailure::Permanent("source_missing"),
-                )
-                .await;
-            }
-        };
+    let source = match load_source(
+        pool,
+        tenant,
+        asset_id,
+        source_kind.as_str(),
+        source_id,
+        &expected_sha,
+    )
+    .await?
+    {
+        SourceLookup::Found(source) => source,
+        SourceLookup::Incognito => {
+            return fail_asset_job(
+                pool,
+                tenant,
+                asset_id,
+                job,
+                AssetFailure::Permanent("incognito_source"),
+            )
+            .await;
+        }
+        SourceLookup::Missing => {
+            return fail_asset_job(
+                pool,
+                tenant,
+                asset_id,
+                job,
+                AssetFailure::Permanent("source_missing"),
+            )
+            .await;
+        }
+    };
 
     let bytes = match store.get(&source.object_key).await {
         Ok(bytes) => bytes,
@@ -318,6 +346,11 @@ pub(crate) async fn execute_asset_job(
         return Ok(());
     };
     if revoked_at.is_some() || status == "revoked" {
+        sqlx::query("DELETE FROM asset_generated_sources WHERE tenant_id = $1 AND asset_id = $2")
+            .bind(tenant_uuid)
+            .bind(asset_id)
+            .execute(tx.conn())
+            .await?;
         tx.commit().await?;
         cleanup_staged_objects(store, &canonical_key, &thumbnail_key).await;
         let _ = complete_job(pool, job.id, job.attempts).await?;
@@ -364,6 +397,11 @@ pub(crate) async fn execute_asset_job(
     .bind(asset_id)
     .execute(tx.conn())
     .await?;
+    sqlx::query("DELETE FROM asset_generated_sources WHERE tenant_id = $1 AND asset_id = $2")
+        .bind(tenant_uuid)
+        .bind(asset_id)
+        .execute(tx.conn())
+        .await?;
     tx.commit().await?;
     let _ = complete_job(pool, job.id, job.attempts).await?;
     Ok(())
@@ -394,6 +432,7 @@ enum SourceLookup {
 async fn load_source(
     pool: &DbPool,
     tenant: TenantId,
+    asset_id: Uuid,
     source_kind: &str,
     source_id: Uuid,
     expected_sha: &str,
@@ -420,6 +459,17 @@ async fn load_source(
             )
             .bind(tenant.as_uuid())
             .bind(source_id)
+            .fetch_optional(tx.conn())
+            .await?
+        }
+        "generated" => {
+            sqlx::query_as(
+                "SELECT object_key, sha256, false \
+                 FROM asset_generated_sources \
+                 WHERE tenant_id = $1 AND asset_id = $2",
+            )
+            .bind(tenant.as_uuid())
+            .bind(asset_id)
             .fetch_optional(tx.conn())
             .await?
         }
@@ -503,6 +553,11 @@ async fn finish_failed(
     .bind(failure)
     .execute(tx.conn())
     .await?;
+    sqlx::query("DELETE FROM asset_generated_sources WHERE tenant_id = $1 AND asset_id = $2")
+        .bind(tenant.as_uuid())
+        .bind(asset_id)
+        .execute(tx.conn())
+        .await?;
     tx.commit().await?;
     Ok(())
 }

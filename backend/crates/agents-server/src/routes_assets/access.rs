@@ -9,8 +9,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::dto::{AssetDto, internal};
+use crate::AppState;
 use crate::routes_kb_mcp::mcp_policy::is_tenant_admin;
-use crate::routes_prisms_billing::shared::authorize;
+use crate::routes_prisms_billing::shared::{authorize, tenant_tx};
 use crate::routes_workspace::project_access::evaluate_project_access;
 
 #[derive(Debug, Clone)]
@@ -258,6 +259,50 @@ pub(crate) async fn source_access(
 
 pub(crate) fn live(asset: &AssetRecord) -> bool {
     asset.revoked_at.is_none() && asset.status != "revoked"
+}
+
+/// Reads one normalized rendition after repeating the asset service's live/status/entitlement
+/// checks. Thumbnails and the legacy generation output route share this exact path.
+///
+/// # Errors
+/// Returns `404` for missing, processing, failed, revoked or unauthorized assets/renditions.
+pub(crate) async fn read_authorized_rendition(
+    state: &AppState,
+    principal: &Principal,
+    asset_id: Uuid,
+    variant: &str,
+) -> Result<(String, Vec<u8>), ApiError> {
+    let rendition = {
+        let mut tx = tenant_tx(state, principal).await?;
+        let asset = load_asset(&mut tx, asset_id)
+            .await?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        if !live(&asset) || asset.status != "ready" {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        let access = source_access(&mut tx, principal, asset_id).await?;
+        if !access.can_view {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        let rendition = load_rendition(&mut tx, asset_id, variant)
+            .await?
+            .filter(|rendition| rendition.revoked_at.is_none())
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        tx.commit().await.map_err(|_| internal())?;
+        rendition
+    };
+    let bytes = state
+        .storage
+        .get(&rendition.object_key)
+        .await
+        .map_err(|error| {
+            if error.code == ErrorCode::NotFound {
+                ApiError::new(ErrorCode::NotFound)
+            } else {
+                internal()
+            }
+        })?;
+    Ok((rendition.mime, bytes))
 }
 
 pub(crate) async fn asset_dto(

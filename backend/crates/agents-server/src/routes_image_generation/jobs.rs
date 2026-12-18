@@ -81,27 +81,35 @@ async fn get_image_generation_output(
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let row: Option<(String, Vec<u8>)> = sqlx::query_as(
-            "SELECT a.mime_type, a.bytes \
-             FROM image_generation_jobs j \
-             JOIN image_generation_stub_assets a \
-               ON a.tenant_id = j.tenant_id AND a.id = j.output_asset_id \
-             JOIN chat_sessions s \
-               ON s.tenant_id = j.tenant_id AND s.id = j.chat_id \
-             WHERE j.tenant_id = $1 AND j.id = $2 AND j.actor_user_id = $3 \
-               AND s.user_id = $3 AND s.deleted_at IS NULL",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .bind(principal.user_id.as_uuid())
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        tx.commit().await.map_err(|_| internal())?;
-        let Some((mime_type, bytes)) = row else {
+        let asset_id: Option<Uuid> = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let row: Option<Option<Uuid>> = sqlx::query_scalar(
+                "SELECT j.output_asset_id \
+                 FROM image_generation_jobs j \
+                 JOIN chat_sessions s \
+                   ON s.tenant_id = j.tenant_id AND s.id = j.chat_id \
+                 WHERE j.tenant_id = $1 AND j.id = $2 AND j.actor_user_id = $3 \
+                   AND s.user_id = $3 AND s.deleted_at IS NULL",
+            )
+            .bind(principal.tenant_id.as_uuid())
+            .bind(id)
+            .bind(principal.user_id.as_uuid())
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            tx.commit().await.map_err(|_| internal())?;
+            row.flatten()
+        };
+        let Some(asset_id) = asset_id else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
+        let (mime_type, bytes) = crate::routes_assets::access::read_authorized_rendition(
+            &state,
+            &principal,
+            asset_id,
+            "canonical",
+        )
+        .await?;
         // Served from the API origin: anything but a known raster type is downloaded, never rendered.
         let content_type = match mime_type.as_str() {
             "image/png" => HeaderValue::from_static("image/png"),
@@ -120,6 +128,10 @@ async fn get_image_generation_output(
         response.headers_mut().insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
+        );
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
         );
         Ok(response)
     }
@@ -159,8 +171,7 @@ async fn cancel_image_generation(
         tx.commit().await.map_err(|_| internal())?;
         let active = matches!(snapshot.status.as_str(), "queued" | "running");
         let phase = ImageGenerationDto::phase(&snapshot.status, &snapshot.provider_state);
-        let asset_thumbnail_url =
-            ImageGenerationDto::asset_thumbnail_url(snapshot.id, snapshot.asset_id);
+        let asset_thumbnail_url = ImageGenerationDto::asset_thumbnail_url(snapshot.asset_id);
         let dto = ImageGenerationDto {
             id: snapshot.id,
             proposal_id: snapshot.proposal_id,

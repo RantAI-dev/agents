@@ -1,7 +1,7 @@
 //! Chat-model tools: `list_image_models` and the proposal-only `generate_image` tool.
 
-use agents_auth::sessions::ActorRef;
-use agents_kernel::format_iso_utc;
+use agents_auth::sessions::{ActorRef, Principal};
+use agents_kernel::{ErrorCode, format_iso_utc};
 use agents_runtime::image_generation::{
     ImageGenerationRequestSpec, ImageSettingsPatch, resolve_settings, valid_reference_handle,
     validate_and_quote,
@@ -122,6 +122,36 @@ fn settings_error_payload(
         "error": "unsupported_setting",
         "fields": fields,
         "instruction": "Use only the allowed values returned for each field, then retry once.",
+    })
+}
+
+fn reference_error_payload(code: ErrorCode) -> Value {
+    let (error, message) = match code {
+        ErrorCode::PermissionDenied => (
+            "reference_not_allowed",
+            "A reference image is marked reference-only or cannot be sent to an image provider.",
+        ),
+        ErrorCode::Conflict => (
+            "reference_not_ready",
+            "A reference image is still being processed.",
+        ),
+        ErrorCode::UnsupportedMediaType => (
+            "reference_unavailable",
+            "A reference image could not be verified for use.",
+        ),
+        ErrorCode::PayloadTooLarge => (
+            "reference_unavailable",
+            "A reference image is larger than the model accepts.",
+        ),
+        _ => (
+            "reference_unavailable",
+            "Reference image handles cannot be resolved in this conversation yet.",
+        ),
+    };
+    json!({
+        "error": error,
+        "message": message,
+        "instruction": "Propose a text-only image, choose another reference, or use an existing image.",
     })
 }
 
@@ -435,15 +465,20 @@ async fn execute_generate(
         }
     };
     if !spec.reference_handles.is_empty() {
-        // joins feat/assets-service: reference rendition resolution lands with the asset service.
-        return Ok(tool_fail(
-            "Reference images unavailable",
-            json!({
-                "error": "reference_unavailable",
-                "message": "Reference image handles cannot be resolved in this workspace yet.",
-                "instruction": "Propose a text-only image or use an existing image.",
-            }),
-        ));
+        let principal = Principal::background(*actor);
+        if let Err(error) = super::references::resolve_generation_references(
+            &mut tx,
+            &principal,
+            chat_id,
+            &spec.reference_handles,
+        )
+        .await
+        {
+            return Ok(tool_fail(
+                "Reference images unavailable",
+                reference_error_payload(error.code),
+            ));
+        }
     }
     let (proposal_id, quote_id, expires_at) =
         create_proposal_with_quote(&mut tx, actor.user_id, chat_id, &spec, &calculation).await?;

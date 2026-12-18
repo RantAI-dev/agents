@@ -3,9 +3,7 @@
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode, FieldError};
-use agents_worker::assets::ASSET_NORMALIZE_JOB_KIND;
-use agents_worker::queue::enqueue_job_in_tx;
-use serde_json::json;
+use agents_worker::assets::enqueue_asset_normalization;
 use uuid::Uuid;
 
 use super::dto::{AssetSelection, invalid_selection};
@@ -257,15 +255,9 @@ pub(crate) async fn register_turn_assets(
             }
         };
         if inserted.is_some() {
-            enqueue_job_in_tx(
-                tx,
-                principal.tenant_id,
-                principal.user_id,
-                ASSET_NORMALIZE_JOB_KIND,
-                json!({ "assetId": asset_id }),
-            )
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            enqueue_asset_normalization(tx, principal.tenant_id, principal.user_id, asset_id)
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         }
         sqlx::query(
             "INSERT INTO asset_bindings \
@@ -437,15 +429,9 @@ pub(crate) async fn register_project_file_asset(
         }
     };
     if inserted.is_some() {
-        enqueue_job_in_tx(
-            tx,
-            principal.tenant_id,
-            principal.user_id,
-            ASSET_NORMALIZE_JOB_KIND,
-            json!({ "assetId": asset_id }),
-        )
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        enqueue_asset_normalization(tx, principal.tenant_id, principal.user_id, asset_id)
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     }
     sqlx::query(
         "INSERT INTO asset_bindings \
