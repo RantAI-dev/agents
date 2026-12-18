@@ -8,8 +8,7 @@
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode};
-use agents_worker::assets::ASSET_NORMALIZE_JOB_KIND;
-use agents_worker::queue::enqueue_job_in_tx;
+use agents_worker::assets::enqueue_asset_normalization;
 use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -319,15 +318,9 @@ async fn ensure_chat_asset(
         }
     };
     if inserted.is_some() {
-        enqueue_job_in_tx(
-            tx,
-            principal.tenant_id,
-            principal.user_id,
-            ASSET_NORMALIZE_JOB_KIND,
-            json!({ "assetId": asset_id }),
-        )
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        enqueue_asset_normalization(tx, principal.tenant_id, principal.user_id, asset_id)
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     }
     let Some(meta) = load_asset_meta(tx, asset_id).await? else {
         return Ok(None);

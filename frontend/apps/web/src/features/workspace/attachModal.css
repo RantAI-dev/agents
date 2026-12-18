@@ -362,4 +362,12 @@
   .attach-row__meta {
     display: none;
   }
+  .attach__tabs {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .attach__tab {
+    flex: none;
+  }
 }

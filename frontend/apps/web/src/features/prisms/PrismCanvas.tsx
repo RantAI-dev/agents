@@ -2,14 +2,13 @@ import type { PrismDetailDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import "./prismCanvas.css";
+import { AssetsUsed } from "./AssetsUsed";
 import { Popover } from "./CanvasMenus";
 import { CheckNote } from "./CheckNote";
 import { OldVersionFix } from "./OldVersionFix";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { PrismPreview } from "./PrismPreview";
 import { PrismTitleMenu } from "./PrismTitleMenu";
-import { previousVersion, sortedVersions } from "./prismVersions";
-export { previousVersion, sortedVersions } from "./prismVersions";
 import { SharePopover } from "./SharePopover";
 import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
@@ -46,6 +45,7 @@ import {
   sourceExtension,
   themedSvg,
 } from "./prismRuntime";
+import { previousVersion, sortedVersions } from "./prismVersions";
 import { usePrismComments } from "./usePrismComments";
 
 export type CanvasTab = "preview" | "code" | "diff";
@@ -359,6 +359,7 @@ export function PrismCanvas({
           >
             {cmt.openCount > 0 ? <span className="pc-cmt__badge">{cmt.openCount}</span> : null}
           </Button>
+          <AssetsUsed api={api} prismId={prism.id} version={version} canEdit={cmt.canResolve} />
           <Popover
             open={sharing}
             onClose={() => setSharing(false)}

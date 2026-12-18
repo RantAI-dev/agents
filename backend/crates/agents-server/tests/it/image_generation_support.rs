@@ -15,10 +15,11 @@ use agents_runtime::image_generation::{
     BoxFuture, HttpImageProvider, ImageHttpRequest, ImageHttpResponse, ImageHttpTransport,
     ImageProviderConfig, ImageProviderError, ImageProviderPort,
 };
+use agents_server::storage::ObjectStore;
 use agents_server::{AppState, build_router_and_openapi};
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -240,12 +241,20 @@ pub(crate) struct Member {
 pub(crate) struct Fixture {
     pub pool: DbPool,
     pub app: Router,
+    pub store: ObjectStore,
+    storage_dir: std::path::PathBuf,
     pub tenant: TenantId,
     pub other_tenant: TenantId,
     pub owner: Member,
     pub member: Member,
     pub outsider: Member,
     pub llm: StubLlm,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.storage_dir);
+    }
 }
 
 async fn make_member(
@@ -345,6 +354,9 @@ impl Fixture {
             tx.commit().await?;
         }
         let llm = StubLlm::spawn().await?;
+        let storage_dir =
+            std::env::temp_dir().join(format!("rantai-it-image-gen-{}", Uuid::now_v7()));
+        let store = ObjectStore::local(&storage_dir);
         let state = AppState {
             edition: if cloud {
                 agents_server::Edition::Cloud
@@ -352,6 +364,7 @@ impl Fixture {
                 agents_server::Edition::Onprem
             },
             db: Some(pool.clone()),
+            storage: store.clone(),
             llm_base_url: Some(Arc::from(llm.base_url.as_str())),
             llm_default_model: Arc::from("stub-model"),
             ..AppState::default()
@@ -360,6 +373,8 @@ impl Fixture {
         Ok(Some(Self {
             pool,
             app,
+            store,
+            storage_dir,
             tenant,
             other_tenant,
             owner,
@@ -399,6 +414,24 @@ impl Fixture {
         let status = res.status();
         let bytes = res.into_body().collect().await?.to_bytes();
         Ok((status, String::from_utf8(bytes.to_vec())?))
+    }
+
+    pub(crate) async fn raw_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+    ) -> TestResult<(StatusCode, HeaderMap, Vec<u8>)> {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await?.to_bytes().to_vec();
+        Ok((status, headers, bytes))
     }
 
     pub(crate) async fn call_json(
@@ -699,4 +732,116 @@ pub(crate) async fn job_row(
     .await?;
     tx.commit().await?;
     Ok(row)
+}
+
+pub(crate) async fn drain_asset_jobs(fx: &Fixture, tenant: TenantId) -> TestResult<()> {
+    for _ in 0..20 {
+        if !agents_worker::assets::run_next_asset_normalization_job(
+            &fx.pool,
+            &fx.store,
+            Some(tenant),
+        )
+        .await?
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Drains the shared asset normalization job and then settles the finalizing image job.
+pub(crate) async fn settle_generation(
+    fx: &Fixture,
+    provider: &dyn ImageProviderPort,
+) -> TestResult<Option<agents_worker::image_generation::ImageJobRunOutcome>> {
+    drain_asset_jobs(fx, fx.tenant).await?;
+    Ok(
+        agents_worker::image_generation::process_next_job_for_tenant(
+            &fx.pool, &fx.store, fx.tenant, provider,
+        )
+        .await?,
+    )
+}
+
+/// Uploads a PNG into a chat, normalizes it through the shared asset service, and binds it as one
+/// turn-local handle (`asset:a1`) in that chat for `generate_image` reference tests.
+pub(crate) async fn seed_chat_reference_asset(
+    fx: &Fixture,
+    chat: Uuid,
+    handle: &str,
+) -> TestResult<Uuid> {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(tiny_png());
+    let (status, uploaded) = fx
+        .call_json(
+            Method::POST,
+            "/v1/files",
+            Some(&fx.owner.token),
+            Some(json!({
+                "filename": "reference.png",
+                "dataBase64": encoded,
+                "isIncognito": false,
+            })),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{uploaded}");
+    let attachment: Uuid =
+        serde_json::from_value(uploaded.get("id").cloned().ok_or("attachment id")?)?;
+    fx.llm.enqueue_decision()?;
+    let (status, posted) = fx
+        .call_json(
+            Method::POST,
+            &format!("/v1/chats/{chat}/messages"),
+            Some(&fx.owner.token),
+            Some(json!({
+                "content": "Attach this reference image",
+                "attachmentIds": [attachment],
+            })),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    drain_asset_jobs(fx, fx.tenant).await?;
+    let mut tx = fx
+        .pool
+        .begin_tenant(fx.tenant, Some(fx.owner.user_id))
+        .await?;
+    let (asset_id, source_sha): (Uuid, String) = sqlx::query_as(
+        "SELECT id, source_sha256 FROM assets \
+         WHERE tenant_id = $1 AND source_kind = 'chat_attachment' AND source_id = $2",
+    )
+    .bind(fx.tenant.as_uuid())
+    .bind(attachment)
+    .fetch_one(tx.conn())
+    .await?;
+    let run_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO chat_runs (id, tenant_id, session_id, user_id, status) \
+         VALUES ($1, $2, $3, $4, 'completed')",
+    )
+    .bind(run_id)
+    .bind(fx.tenant.as_uuid())
+    .bind(chat)
+    .bind(fx.owner.user_id.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO turn_assets \
+           (id, tenant_id, chat_id, run_id, actor_user_id, message_id, handle, asset_id, \
+            asset_sha256, asset_revision, allowed_use, audience) \
+         VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, 1, 'place', 'chat')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(fx.tenant.as_uuid())
+    .bind(chat)
+    .bind(run_id)
+    .bind(fx.owner.user_id.as_uuid())
+    .bind(handle)
+    .bind(asset_id)
+    .bind(&source_sha)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(asset_id)
 }

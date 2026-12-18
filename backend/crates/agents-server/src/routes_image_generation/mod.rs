@@ -7,6 +7,7 @@ pub mod decline;
 pub mod dto;
 pub mod jobs;
 pub mod preferences;
+pub mod references;
 pub mod requote;
 pub mod store;
 pub mod tools;

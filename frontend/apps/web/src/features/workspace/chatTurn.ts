@@ -1,5 +1,6 @@
 // One chat turn from the person's side: ask it, watch it, stop it, or pick it up again later.
 import {
+  type AssetSelection,
   type ChatAttachmentDto,
   type ChatSessionDto,
   type PostMessageRequest,
@@ -63,6 +64,8 @@ export interface TurnInput {
   attachments?: readonly ChatAttachmentDto[];
   /** Explicit file ids; defaults to the ids of `attachments`. */
   attachmentIds?: readonly string[];
+  /** Saved images picked by hand, each with how this turn may use it (never in Incognito). */
+  assetSelections?: readonly AssetSelection[];
   /** Prisms attached from the workspace as context for this turn. */
   prismIds?: readonly string[];
   /** Versioned Prism refs attached as context for this turn. */
@@ -142,8 +145,11 @@ export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
   const prismRefs = input.prismRefs && input.prismRefs.length > 0 ? [...input.prismRefs] : null;
   const toolIds = list(input.toolIds);
   const attachmentIds = list(input.attachmentIds ?? input.attachments?.map((a) => a.id));
+  const assetSelections =
+    !input.incognito && input.assetSelections?.length ? [...input.assetSelections] : null;
   return {
     ...(attachmentIds ? { attachmentIds } : {}),
+    ...(assetSelections ? { assetSelections } : {}),
     ...(kbIds ? { kbIds } : {}),
     ...(prismIds ? { prismIds } : {}),
     ...(prismRefs ? { prismRefs } : {}),

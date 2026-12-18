@@ -1,5 +1,6 @@
 import type {
   AgentDto,
+  AssetSelection,
   ChatAttachmentDto,
   KbDto,
   PrismIntent,
@@ -7,9 +8,18 @@ import type {
   ProjectDto,
 } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
-import { type ClipboardEvent, type DragEvent, type ReactNode, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { RantaiApi } from "../../lib/api";
 import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
+import { AssetChips } from "../assets/AssetChips";
+import { type AssetPick, assetSelectionsOf } from "../assets/assetBrowser";
 import { AttachModal, type AttachTab } from "./AttachModal";
 import { ModePicker, ProjectPicker } from "./ComposerContext";
 import { ContextChips } from "./ContextChips";
@@ -35,6 +45,8 @@ export interface SendExtras {
   prismIds: string[];
   /** Files uploaded through `/v1/files`; the text stays clean of inlined content. */
   attachments?: ChatAttachmentDto[];
+  /** Saved images picked for this turn and how each may be used. */
+  assetSelections?: AssetSelection[];
   prismIntent?: PrismIntent | undefined;
   focusPrism?: PrismRef | null | undefined;
   retryOf?: string | null | undefined;
@@ -84,6 +96,8 @@ export interface ComposerProps {
   /** Opens the `+` menu (and a submenu) on first render: tests and screenshots. */
   defaultPlus?: PlusSub | "menu" | null;
   defaultAttach?: AttachTab | null;
+  /** The saved chat, so the Assets tab can list its images; `null` before it exists. */
+  chatId?: string | null;
 }
 
 /** Send needs text or a settled file, and waits while any file is still uploading. */
@@ -174,6 +188,7 @@ export function Composer({
   onToggleKb,
   defaultPlus = null,
   defaultAttach = null,
+  chatId = null,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [openMenu, setOpenMenu] = useState<"agent" | "project" | "plus" | null>(
@@ -183,6 +198,10 @@ export function Composer({
   const staged = useStagedFiles({ api, incognito });
   const files = staged.files;
   const [prisms, setPrisms] = useState<PrismPick[]>([]);
+  const [assetPicks, setAssetPicks] = useState<AssetPick[]>([]);
+  // Picks belong to one chat's images; another chat would refuse them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the chat changes.
+  useEffect(() => setAssetPicks([]), [chatId]);
   const attachErrors = staged.errors;
   const [dragging, setDragging] = useState(false);
   const [backdrop, setBackdrop] = useState<Backdrop>(readBackdrop);
@@ -230,12 +249,15 @@ export function Composer({
     const prompt = text.trim();
     // Only an offline composer (no upload API) inlines text files as fenced blocks.
     const content = api ? prompt : withAttachments(prompt, inlinedOf(sent));
+    const assetSelections = incognito ? [] : assetSelectionsOf(assetPicks);
     onSend?.(content, {
       prismIds: prisms.map((p) => p.id),
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(assetSelections.length > 0 ? { assetSelections } : {}),
     });
     setText("");
     setPrisms([]);
+    setAssetPicks([]);
   };
 
   const addFiles = (list: FileList | null) => staged.add(list);
@@ -394,6 +416,9 @@ export function Composer({
               toolCount={ctx.toolIds.length}
               onClearTools={ctx.clearTools}
             />
+            {api && !incognito ? (
+              <AssetChips api={api} picks={assetPicks} onChange={setAssetPicks} />
+            ) : null}
             {attachErrors.length > 0 ? (
               <p className="composer__file-error" role="alert">
                 {attachErrors.join(" ")}
@@ -478,10 +503,23 @@ export function Composer({
           api={api}
           prismIds={prisms.map((p) => p.id)}
           kbIds={activeKbs.map((kb) => kb.id)}
+          assetApi={api}
+          chatId={incognito ? null : chatId}
+          project={
+            activeProject
+              ? {
+                  id: activeProject.id,
+                  name: activeProject.name,
+                  canEdit: Boolean(activeProject.canEdit),
+                }
+              : null
+          }
+          assetPicks={assetPicks}
           onAttach={(selection) => {
             staged.replace(selection.files);
             staged.setErrors([]);
             setPrisms(selection.prisms);
+            setAssetPicks(selection.assets);
             if (!incognito && onToggleKb) {
               const want = new Set(selection.kbs.map((kb) => kb.id));
               for (const kb of activeKbs) if (!want.has(kb.id)) onToggleKb(kb);

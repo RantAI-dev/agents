@@ -414,6 +414,48 @@ async fn resolve_selected(
     })
 }
 
+/// One turn-local handle resolved for a non-pin consumer (image generation references).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedTurnAsset {
+    pub handle: String,
+    pub asset_id: Uuid,
+    pub rendition_id: Uuid,
+    pub digest: String,
+    pub mime: String,
+}
+
+/// Resolves a turn-local handle in one chat for the current actor, enforcing the same incarnate,
+/// visibility, live-source and place-use checks as version pins.
+///
+/// # Errors
+/// Returns the resolver's `400` / `403` / `404` / `409` / `413` error for an invalid, invisible,
+/// reference-only, still-processing or oversized asset.
+pub(crate) async fn resolve_turn_asset_for_chat(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    chat_id: Uuid,
+    handle: &str,
+) -> Result<ResolvedTurnAsset, ApiError> {
+    let request = VersionPinRequest {
+        chat_id: Some(chat_id),
+        ..VersionPinRequest::default()
+    };
+    let candidate = resolve_selected(tx, principal, &request, handle).await?;
+    let asset_id = candidate
+        .asset_id
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    let rendition_id = candidate
+        .rendition_id
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    Ok(ResolvedTurnAsset {
+        handle: candidate.handle,
+        asset_id,
+        rendition_id,
+        digest: candidate.digest,
+        mime: candidate.mime,
+    })
+}
+
 fn validate_limits(candidates: &[Candidate]) -> Result<(), ApiError> {
     let mut seen_renditions: Vec<Uuid> = Vec::new();
     let mut unique_assets: Vec<Uuid> = Vec::new();

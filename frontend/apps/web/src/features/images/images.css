@@ -255,3 +255,8 @@
     margin-right: 0;
   }
 }
+
+/* Each disabled action's reason gets its own line under the buttons. */
+.img-actions__reason {
+  flex-basis: 100%;
+}

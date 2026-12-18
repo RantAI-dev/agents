@@ -1,5 +1,6 @@
 import { Button } from "@rantai/ui";
 import type { ReactNode } from "react";
+import type { AssetProject } from "../assets/AssetPicker";
 import { ImageJobStatus } from "./ImageJobStatus";
 import { ImageProposalCard } from "./ImageProposalCard";
 import { IMAGE_ASKS } from "./assetActions";
@@ -14,6 +15,8 @@ export interface ImageGenerationHandlers {
   chatId: string;
   /** Sends a normal chat message: a new variant is a new proposal, never a direct job call. */
   ask: (text: string) => void;
+  /** The chat's project, so a finished image can be added to it. */
+  project?: AssetProject | null;
 }
 
 /** The chat's handlers once it is stored; a chat without an id has no proposals to show. */
@@ -21,9 +24,15 @@ export function imageHandlers(
   api: ImageCardApi,
   thread: { chatId: string | null },
   send: (text: string, extras: { prismIds: string[] }) => void,
+  project: { id: string; name: string; canEdit?: boolean } | null = null,
 ): ImageGenerationHandlers | undefined {
   const chatId = thread.chatId;
-  return chatId ? { api, chatId, ask: (text) => send(text, { prismIds: [] }) } : undefined;
+  const scope = project
+    ? { id: project.id, name: project.name, canEdit: Boolean(project.canEdit) }
+    : null;
+  return chatId
+    ? { api, chatId, project: scope, ask: (text) => send(text, { prismIds: [] }) }
+    : undefined;
 }
 
 const SETTLED_COPY: Record<string, string> = {
@@ -47,7 +56,15 @@ export function ImageGenerationCard({
   const { proposal, jobId } = card;
   let body: ReactNode;
   if (jobId) {
-    body = <ImageJobStatus api={handlers.api} jobId={jobId} prompt={proposal?.prompt} ask={ask} />;
+    body = (
+      <ImageJobStatus
+        api={handlers.api}
+        jobId={jobId}
+        prompt={proposal?.prompt}
+        ask={ask}
+        project={handlers.project ?? null}
+      />
+    );
   } else if (proposal && proposal.status === "proposed") {
     body = (
       <ImageProposalCard

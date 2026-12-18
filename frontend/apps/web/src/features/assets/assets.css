@@ -1,0 +1,353 @@
+/* Reusable images: the picker, its chips, "Assets used" and impact confirmations. --rai-* only. */
+
+.asset-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.asset-picker__scope {
+  align-self: flex-start;
+}
+.asset-picker__rows,
+.assets-used__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.asset-picker__notice:empty,
+.asset-confirm__notice:empty {
+  display: none;
+}
+.asset-picker__notice {
+  font-size: 12.5px;
+  color: var(--rai-text-secondary);
+}
+/* Why the impact on screen is newer than the one first shown. */
+.asset-confirm__notice {
+  padding: 8px 10px;
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-well);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--rai-text-primary);
+}
+.asset-picker__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 2px;
+  font-size: 12.5px;
+  color: var(--rai-text-secondary);
+}
+.asset-picker__error,
+.asset-confirm__error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--rai-danger);
+}
+.asset-picker__more {
+  align-self: center;
+}
+
+/* A pickable image: thumbnail, name, role and size; its use and actions sit under it once on. */
+.asset-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--rai-radius-md);
+  transition: background-color 120ms var(--rai-ease), border-color 120ms var(--rai-ease);
+}
+.asset-row:hover {
+  background: var(--rai-hover);
+}
+.asset-row.is-on {
+  border-color: color-mix(in srgb, var(--rai-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--rai-accent) 8%, transparent);
+}
+.asset-row.is-on .attach-row__box {
+  border-color: var(--rai-accent);
+  background: var(--rai-accent);
+}
+.asset-row.is-pending .asset-row__main {
+  cursor: default;
+}
+.asset-row.is-pending .asset-thumb {
+  opacity: 0.55;
+}
+.asset-row__main {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.asset-row__main:has(.attach-row__check:focus-visible) {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 3px;
+  border-radius: var(--rai-radius-sm);
+}
+.asset-row__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.asset-row__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--rai-text-primary);
+}
+.asset-row__meta {
+  font-family: var(--rai-font-mono);
+  font-size: 11px;
+  color: var(--rai-text-muted);
+}
+.asset-row__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-left: 26px;
+}
+.asset-row__use {
+  font-size: 12px;
+}
+
+.asset-thumb {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: 8px;
+  /* Checkerboard so transparent logos stay visible on either theme. */
+  background-color: var(--rai-bg-surface);
+  background-image: linear-gradient(45deg, var(--rai-hair) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--rai-hair) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--rai-hair) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--rai-hair) 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+  box-shadow: inset 0 0 0 1px var(--rai-hair);
+  color: var(--rai-text-muted);
+}
+.asset-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* Composer chips for picked images. */
+.asset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.asset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-surface);
+  font-size: 12.5px;
+}
+.asset-chip .asset-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.asset-chip__name {
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.asset-chip__use {
+  padding: 2px 8px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-pill);
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--rai-text-secondary);
+  cursor: pointer;
+}
+.asset-chip__use:hover {
+  color: var(--rai-text-primary);
+  background: var(--rai-hover);
+}
+.asset-chip__use:focus-visible,
+.asset-chip__x:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 1px;
+}
+.asset-chip__x {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--rai-radius-sm);
+  background: transparent;
+  color: var(--rai-text-muted);
+  cursor: pointer;
+}
+.asset-chip__x:hover {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+
+/* Assets used: one saved version's images, anchored under the canvas toolbar. */
+/* Doubled class: it shares the share popover's frame, which zeroes padding. */
+.pz-sh.assets-used {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 380px;
+  padding: 14px 12px 12px;
+}
+.assets-used__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.assets-used__title span {
+  font-family: var(--rai-font-mono);
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--rai-text-muted);
+}
+.assets-used__quiet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 4px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.assets-used__list {
+  max-height: min(360px, 60vh);
+  overflow-y: auto;
+}
+.assets-used__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  border-radius: var(--rai-radius-md);
+  font-size: 13px;
+}
+.assets-used__row.is-off .asset-thumb {
+  opacity: 0.45;
+}
+.assets-used__off {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--rai-warning);
+}
+
+/* Impact confirmation */
+.rai-modal.asset-confirm {
+  width: 460px;
+}
+.asset-confirm__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.asset-confirm__checking {
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+}
+.asset-confirm__lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--rai-text-primary);
+}
+.asset-confirm__affected ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+.asset-confirm__affected li {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+.asset-confirm__label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--rai-text-muted);
+}
+.asset-confirm__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-confirm__versions,
+.asset-confirm__more {
+  flex: none;
+  font-family: var(--rai-font-mono);
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+.asset-confirm__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .pz-sh.assets-used {
+    width: auto;
+  }
+  .asset-row__tools {
+    padding-left: 0;
+  }
+  .asset-chip__name {
+    max-width: 110px;
+  }
+  .asset-confirm__foot {
+    flex-direction: column-reverse;
+  }
+  .asset-confirm__foot .rai-btn {
+    width: 100%;
+    justify-content: center;
+  }
+}

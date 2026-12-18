@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::catalog::{WorkspaceImageSettings, load_enabled_model, load_workspace_settings};
 use super::dto::{CreateImageGenerationRequest, ImageGenerationDto, ImageJobErrorDto};
+use super::references::{references_json, resolve_generation_references};
 use super::store::{
     QuoteRow, insert_job_tool_message, load_proposal_for_update, load_quote_for_update,
 };
@@ -142,8 +143,9 @@ async fn load_existing_job_dto(
         Option<String>,
         Option<String>,
     )> = sqlx::query_as(
-        "SELECT id, proposal_id, status, provider_state, output_asset_id, reserved_credits, \
-                charged_credits, error_code, error_message \
+        "SELECT id, proposal_id, status, provider_state, \
+                CASE WHEN status = 'succeeded' THEN output_asset_id ELSE NULL END, \
+                reserved_credits, charged_credits, error_code, error_message \
          FROM image_generation_jobs \
          WHERE tenant_id = $1 AND id = $2 AND actor_user_id = $3",
     )
@@ -167,7 +169,7 @@ async fn load_existing_job_dto(
         )| {
             let active = matches!(status.as_str(), "queued" | "running");
             let phase = ImageGenerationDto::phase(&status, &provider_state);
-            let asset_thumbnail_url = ImageGenerationDto::asset_thumbnail_url(id, asset_id);
+            let asset_thumbnail_url = ImageGenerationDto::asset_thumbnail_url(asset_id);
             ImageGenerationDto {
                 id,
                 proposal_id,
@@ -380,6 +382,18 @@ async fn create_image_generation(
         };
         let settings_json = serde_json::to_value(&spec.settings).map_err(|_| internal())?;
         let handles_json = serde_json::to_value(&spec.reference_handles).map_err(|_| internal())?;
+        let reference_digests_json = if spec.reference_handles.is_empty() {
+            json!([])
+        } else {
+            let resolved = resolve_generation_references(
+                &mut tx,
+                &principal,
+                chat_id,
+                &spec.reference_handles,
+            )
+            .await?;
+            references_json(&resolved)
+        };
         let per_image_json = serde_json::to_value(&effective.rate.basis.per_image_credits)
             .map(|value| {
                 if value.is_null() {
@@ -399,7 +413,7 @@ async fn create_image_generation(
                 reservation_debits_json, reservation_status, reservation_id, rate_id, \
                 rate_revision, price_basis, per_image_credits_json, \
                 per_output_token_micro_credits, worst_case_output_tokens, provider_state) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10,$11,$12,$13,$14,'[]'::jsonb,$15, \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10,$11,$12,$13,$14,$29::jsonb,$15, \
                      $16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'pending')",
         )
         .bind(job_id)
@@ -434,6 +448,7 @@ async fn create_image_generation(
                 .worst_case_output_tokens
                 .and_then(|value| i64::try_from(value).ok()),
         )
+        .bind(&reference_digests_json)
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?;

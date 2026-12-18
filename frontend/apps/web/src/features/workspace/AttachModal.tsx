@@ -1,6 +1,8 @@
 import type { KbDto } from "@rantai/api-client";
 import { Button, Icon, Modal, PixelIcon, cx } from "@rantai/ui";
 import { type DragEvent, type ReactNode, useRef, useState } from "react";
+import { AssetPicker, type AssetPickerApi, type AssetProject } from "../assets/AssetPicker";
+import type { AssetPick } from "../assets/assetBrowser";
 import { TypeTile } from "./AttachmentTile";
 import {
   ATTACH_ACCEPT,
@@ -24,10 +26,11 @@ import "./attachModal.css";
 /** Human list of what the dropzone takes; the picker's `accept` holds the exact extensions. */
 export const ATTACH_FORMATS = `Images, PDF, DOCX, XLSX, PPTX & code/text · up to ${MAX_ATTACH_MB} MB`;
 
-export type AttachTab = "all" | "prisms" | "knowledge" | "upload";
+export type AttachTab = "all" | "assets" | "prisms" | "knowledge" | "upload";
 
 export const ATTACH_TABS: readonly { id: AttachTab; label: string }[] = [
   { id: "all", label: "All" },
+  { id: "assets", label: "Assets" },
   { id: "prisms", label: "Prisms" },
   { id: "knowledge", label: "Knowledge" },
   { id: "upload", label: "Upload" },
@@ -37,6 +40,7 @@ export interface AttachSelection {
   files: StagedFile[];
   prisms: PrismPick[];
   kbs: KbDto[];
+  assets: AssetPick[];
 }
 
 export interface AttachModalProps {
@@ -53,6 +57,11 @@ export interface AttachModalProps {
   prismIds: readonly string[];
   kbIds: readonly string[];
   onAttach: (selection: AttachSelection) => void;
+  /** Reusable images; the Assets tab is hidden without it. */
+  assetApi?: AssetPickerApi | undefined;
+  chatId?: string | null;
+  project?: AssetProject | null;
+  assetPicks?: readonly AssetPick[];
 }
 
 function matches(needle: string, ...fields: string[]): boolean {
@@ -94,7 +103,12 @@ function AttachStudio({
   kbIds: attachedKbs,
   onAttach,
   onClose,
+  assetApi,
+  chatId = null,
+  project = null,
+  assetPicks: attachedAssets = [],
 }: AttachModalProps) {
+  const tabs = assetApi ? ATTACH_TABS : ATTACH_TABS.filter((t) => t.id !== "assets");
   const [tab, setTab] = useState<AttachTab>(initialTab);
   const [query, setQuery] = useState("");
   const staged = useStagedFiles({ api, incognito, initial: attachedFiles });
@@ -104,10 +118,11 @@ function AttachStudio({
   const errors = staged.errors;
   const [prismIds, setPrismIds] = useState<string[]>([...attachedPrisms]);
   const [kbIds, setKbIds] = useState<string[]>(incognito ? [] : [...attachedKbs]);
+  const [assets, setAssets] = useState<AssetPick[]>(incognito ? [] : [...attachedAssets]);
   const needle = query.trim().toLowerCase();
   const prisms = catalog.prisms.filter((p) => matches(needle, p.title, p.kind));
   const kbs = catalog.kbs.filter((k) => matches(needle, k.name, k.description));
-  const selected = files.length + prismIds.length + kbIds.length;
+  const selected = files.length + prismIds.length + kbIds.length + assets.length;
   const show = (t: AttachTab) => tab === "all" || tab === t;
 
   const attach = () => {
@@ -120,6 +135,7 @@ function AttachStudio({
         .filter((p) => prismIds.includes(p.id))
         .map((p) => ({ id: p.id, title: p.title, kind: p.kind })),
       kbs: catalog.kbs.filter((k) => kbIds.includes(k.id)),
+      assets,
     });
     onClose();
   };
@@ -128,7 +144,7 @@ function AttachStudio({
     <div className="attach">
       <div className="attach__bar">
         <div className="attach__tabs" role="tablist" aria-label="Source">
-          {ATTACH_TABS.map((t) => {
+          {tabs.map((t) => {
             const count =
               t.id === "prisms"
                 ? catalog.prisms.length
@@ -147,11 +163,11 @@ function AttachStudio({
                   const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
                   if (!step) return;
                   event.preventDefault();
-                  const at = ATTACH_TABS.findIndex((x) => x.id === tab);
-                  const next = ATTACH_TABS[(at + step + ATTACH_TABS.length) % ATTACH_TABS.length];
+                  const at = tabs.findIndex((x) => x.id === tab);
+                  const next = tabs[(at + step + tabs.length) % tabs.length];
                   if (next) setTab(next.id);
                   const sibling = event.currentTarget.parentElement?.children[
-                    (at + step + ATTACH_TABS.length) % ATTACH_TABS.length
+                    (at + step + tabs.length) % tabs.length
                   ] as HTMLElement | undefined;
                   sibling?.focus();
                 }}
@@ -168,8 +184,10 @@ function AttachStudio({
             <Icon name="search" size={14} />
             <input
               type="search"
-              aria-label="Search prisms and knowledge"
-              placeholder="Search prisms and knowledge"
+              aria-label={
+                tab === "assets" ? "Search images by name or role" : "Search prisms and knowledge"
+              }
+              placeholder={tab === "assets" ? "Search images" : "Search prisms and knowledge"}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -192,6 +210,18 @@ function AttachStudio({
               <StagedRow key={f.id} file={f} onRemove={() => staged.remove(f.id)} />
             ))}
           </Section>
+        ) : null}
+
+        {tab === "assets" && assetApi ? (
+          <AssetPicker
+            api={assetApi}
+            chatId={chatId}
+            project={project}
+            incognito={incognito}
+            query={query}
+            picks={assets}
+            onPicksChange={setAssets}
+          />
         ) : null}
 
         {show("prisms") ? (
@@ -253,6 +283,7 @@ function AttachStudio({
             staged.clear();
             setPrismIds([]);
             setKbIds([]);
+            setAssets([]);
           }}
         >
           Clear

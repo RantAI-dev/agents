@@ -11,7 +11,9 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::access::{asset_dto, caller_is_admin, live, load_asset, load_rendition, source_access};
+use super::access::{
+    asset_dto, caller_is_admin, live, load_asset, read_authorized_rendition, source_access,
+};
 use super::cursor::{self, AssetFilter};
 use super::dto::{
     AssetDto, AssetListQuery, AssetPage, AssetUsageDto, AssetUsagePrismDto, PrismVersionAssetDto,
@@ -328,32 +330,7 @@ async fn get_asset_thumbnail(
     let req_id = request_id::current();
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let object_key = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            let asset = load_asset(&mut tx, id)
-                .await?
-                .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-            if !live(&asset) || asset.status != "ready" {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            }
-            let access = source_access(&mut tx, &principal, id).await?;
-            if !access.can_view {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            }
-            let rendition = load_rendition(&mut tx, id, "thumbnail")
-                .await?
-                .filter(|rendition| rendition.revoked_at.is_none())
-                .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-            tx.commit().await.map_err(|_| internal())?;
-            rendition.object_key
-        };
-        let bytes = state.storage.get(&object_key).await.map_err(|error| {
-            if error.code == ErrorCode::NotFound {
-                ApiError::new(ErrorCode::NotFound)
-            } else {
-                internal()
-            }
-        })?;
+        let (_mime, bytes) = read_authorized_rendition(&state, &principal, id, "thumbnail").await?;
         let mut response = Response::new(axum::body::Body::from(bytes));
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
