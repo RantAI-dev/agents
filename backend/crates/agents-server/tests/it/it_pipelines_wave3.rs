@@ -474,18 +474,24 @@ async fn idempotent_starts_and_concurrent_resumes_execute_the_step_exactly_once(
     );
     let (left_status, left_body) = left?;
     let (right_status, right_body) = right?;
-    let statuses = [left_status, right_status];
-    let succeeded = statuses.iter().filter(|s| **s == StatusCode::OK).count();
-    assert_eq!(
-        succeeded, 1,
-        "exactly one resume may win: {left_body} {right_body}"
+    // The loser either collides with the winner's lease (409) or arrives after the run finished,
+    // and resuming a finished run returns that same run unchanged (200). Which one happens is
+    // timing; executing the step twice is the bug, and the call count below is what catches it.
+    let outcomes = [(left_status, &left_body), (right_status, &right_body)];
+    assert!(
+        outcomes.iter().any(|(s, _)| *s == StatusCode::OK),
+        "one resume must win: {left_body} {right_body}"
     );
-    let loser = if left_status == StatusCode::OK {
-        right_status
-    } else {
-        left_status
-    };
-    assert_eq!(loser, StatusCode::CONFLICT, "{left_body} {right_body}");
+    for (status, body) in outcomes {
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CONFLICT,
+            "unexpected resume status {status}: {left_body} {right_body}"
+        );
+        if status == StatusCode::OK {
+            assert_eq!(id(body)?, run_id, "{body}");
+            assert_eq!(at(body, "/status")?.as_str(), Some("succeeded"), "{body}");
+        }
+    }
     // The M3 invariant: the gated upstream call happened exactly once across both attempts.
     assert_eq!(
         calls(&mock),
