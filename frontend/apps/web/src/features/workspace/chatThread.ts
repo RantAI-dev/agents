@@ -4,6 +4,7 @@ import type {
   ChatDetailDto,
   ChatSessionDto,
   ChatStreamEvent,
+  ImageProposalDto,
   PrismIntent,
   PrismRef,
   ProjectDto,
@@ -19,6 +20,12 @@ export interface ThreadMessage {
   id: string;
   role: "user" | "assistant" | "tool";
   motionPrismId?: string;
+  /** A `generate_image` proposal card, on its stored tool message or on the job it approved. */
+  imageProposal?: ImageProposalDto;
+  /** On the durable job tool message: the job to read back after a reload, never to start. */
+  imageJobId?: string;
+  /** On the durable job tool message: the proposal that job approved. */
+  imageProposalId?: string;
   content: string;
   /** `sending` until the server echoes the persisted (redacted) user text back. */
   status: "sending" | "streaming" | "done" | "failed";
@@ -450,6 +457,11 @@ export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): C
         id: m.id,
         role: m.role === "user" ? "user" : m.role === "tool" ? "tool" : "assistant",
         ...(m.role === "tool" && m.motionPrismId ? { motionPrismId: m.motionPrismId } : {}),
+        ...(m.role === "tool" && m.imageProposal ? { imageProposal: m.imageProposal } : {}),
+        ...(m.role === "tool" && m.imageGenerationJobId
+          ? { imageJobId: m.imageGenerationJobId }
+          : {}),
+        ...(m.role === "tool" && m.imageProposalId ? { imageProposalId: m.imageProposalId } : {}),
         content: m.content,
         status: m.finishOutcome === "failed" ? "failed" : "done",
         ...(m.finishOutcome === "truncated" ? { cutOff: true } : {}),

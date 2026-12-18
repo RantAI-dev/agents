@@ -3,6 +3,7 @@ import { Badge, Button } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureOf } from "../../../lib/resource";
+import { DefaultImageModelSection } from "../../images/DefaultImageModel";
 import { LiveNote, Row, Section, ToggleRow } from "../Row";
 import { type BooleanPreference, type PreferencesState, usePreferences } from "../preferences";
 
@@ -77,6 +78,7 @@ export function CapabilitiesPane({ api }: { api: RantaiApi }) {
           ]}
         />
       </Section>
+      <DefaultImageModelSection api={api} />
       <Section title="Tools">
         <Toggles
           state={state}

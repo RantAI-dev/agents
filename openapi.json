@@ -571,6 +571,180 @@
         ]
       }
     },
+    "/v1/admin/image-generation/settings": {
+      "get": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "admin_get_image_generation_settings",
+        "responses": {
+          "200": {
+            "description": "Workspace image-generation caps, default settings and fallback order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminImageGenerationSettingsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace admin permission required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "admin_put_image_generation_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminImageGenerationSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated workspace image-generation settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminImageGenerationSettingsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cap, settings or fallback order"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace admin permission required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/image-models": {
+      "get": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "admin_list_image_models",
+        "responses": {
+          "200": {
+            "description": "Every image catalog entry with global and workspace flags, plus workspace caps and default settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminImageCatalogResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace admin permission required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/image-models/{key}": {
+      "put": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "admin_update_image_model",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "description": "Catalog model key, for example tokenhub/seedream-image-v5.5",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUpdateImageModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated workspace model flags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminImageModelDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No flag supplied"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Workspace admin permission required"
+          },
+          "404": {
+            "description": "Catalog model not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/mcp-policy": {
       "get": {
         "tags": [
@@ -4615,6 +4789,71 @@
         ]
       }
     },
+    "/v1/chats/{id}/image-generations": {
+      "post": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "create_image_generation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateImageGenerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Approved and enqueued image generation job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageGenerationDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or missing Idempotency-Key"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient credits or quota"
+          },
+          "404": {
+            "description": "Chat or proposal not found"
+          },
+          "409": {
+            "description": "Stale or expired quote, disabled model or idempotency conflict"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/chats/{id}/messages": {
       "post": {
         "tags": [
@@ -5776,6 +6015,292 @@
             }
           }
         }
+      }
+    },
+    "/v1/image-generation-proposals/{id}/decline": {
+      "post": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "decline_image_generation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Image generation proposal UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeclineImageGenerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Proposal declined; repeating the call returns the same state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageProposalDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid reason or missing Idempotency-Key"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Proposal not found for this caller"
+          },
+          "409": {
+            "description": "Proposal was already approved or idempotency conflict"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/image-generation-proposals/{id}/quotes": {
+      "post": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "requote_image_generation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Image generation proposal UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequoteImageGenerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Fresh quote superseding any previous quote",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequoteImageGenerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings, prompt, aspect ratio or missing Idempotency-Key"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Proposal not found for this caller"
+          },
+          "409": {
+            "description": "Proposal is no longer editable or idempotency conflict"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/image-generations/{id}": {
+      "get": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "get_image_generation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Image generation job UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Job status, asset and settlement summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageGenerationDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Job not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/image-generations/{id}/cancel": {
+      "post": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "cancel_image_generation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Image generation job UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current job state. Repeating cancel returns the terminal state unchanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageGenerationDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Job not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/image-generations/{id}/output": {
+      "get": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "get_image_generation_output",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Image generation job UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Generated asset bytes for the job owner"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Job or output not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/image-models": {
+      "get": {
+        "tags": [
+          "image-generation"
+        ],
+        "operationId": "list_image_models",
+        "responses": {
+          "200": {
+            "description": "Caller workspace's enabled image models with capabilities and relative cost tiers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageModelListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/v1/kb": {
@@ -9958,6 +10483,79 @@
           },
           "400": {
             "description": "Invalid personalization fields"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/preferences": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "get_preferences",
+        "responses": {
+          "200": {
+            "description": "Caller preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "put_preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferencesUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated caller preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Selected image model is not enabled for this workspace"
           },
           "401": {
             "description": "Authentication required"
@@ -14474,6 +15072,190 @@
         },
         "additionalProperties": false
       },
+      "AdminImageCatalogEntryDto": {
+        "type": "object",
+        "required": [
+          "key",
+          "displayName",
+          "strengthNote",
+          "capabilities",
+          "costTier",
+          "isEnabled",
+          "enabled",
+          "isDefault"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/ImageCapabilitiesDto"
+          },
+          "costTier": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Workspace flag for this tenant."
+          },
+          "fallbackOrder": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "isEnabled": {
+            "type": "boolean",
+            "description": "Global catalog flag; a disabled catalog entry never reaches users or tools."
+          },
+          "key": {
+            "type": "string"
+          },
+          "strengthNote": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminImageCatalogResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "defaultSettings"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminImageCatalogEntryDto"
+            }
+          },
+          "defaultSettings": {},
+          "monthlyCreditCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "perJobCreditCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminImageGenerationSettingsDto": {
+        "type": "object",
+        "required": [
+          "defaultSettings",
+          "fallbackOrder"
+        ],
+        "properties": {
+          "defaultSettings": {},
+          "fallbackOrder": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "monthlyCreditCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "perJobCreditCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminImageGenerationSettingsUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "defaultSettings": {
+            "description": "`None` keeps stored settings; an explicit `null` resets them to `{}`."
+          },
+          "fallbackOrder": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered workspace fallback keys; `null` or `[]` clears the order."
+          },
+          "monthlyCreditCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`None` keeps the stored cap; an explicit `null` clears it (no cap)."
+          },
+          "perJobCreditCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`None` keeps the stored cap; an explicit `null` clears it (no cap)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminImageModelDto": {
+        "type": "object",
+        "required": [
+          "key",
+          "isEnabled",
+          "isDefault"
+        ],
+        "properties": {
+          "isDefault": {
+            "type": "boolean"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminUpdateImageModelRequest": {
+        "type": "object",
+        "properties": {
+          "isDefault": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "AdminUserRow": {
         "type": "object",
         "required": [
@@ -16736,6 +17518,33 @@
             "type": "string",
             "format": "uuid"
           },
+          "imageGenerationJobId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Set on the durable job tool message written by `insert_job_tool_message`."
+          },
+          "imageProposal": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ImageProposalDto",
+                "description": "Proposal-card data for a stored `generate_image` tool message. Only the chat owner\nreceives it, following the message's existing access."
+              }
+            ]
+          },
+          "imageProposalId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The proposal that approved the durable job tool message."
+          },
           "isStopped": {
             "type": "boolean",
             "description": "The person stopped the turn this message ends: a partial answer, or a question that got none."
@@ -17528,6 +18337,44 @@
             "type": [
               "string",
               "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateImageGenerationRequest": {
+        "type": "object",
+        "required": [
+          "proposalId",
+          "quoteId",
+          "applyOnSuccess"
+        ],
+        "properties": {
+          "applyOnSuccess": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proposalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quoteId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ImageSettingsDto"
+              }
             ]
           }
         },
@@ -18546,6 +19393,25 @@
         },
         "additionalProperties": false
       },
+      "DeclineImageGenerationRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/DeclineReason"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeclineReason": {
+        "type": "string",
+        "enum": [
+          "use_existing",
+          "skip"
+        ]
+      },
       "DefaultAgentChoiceDto": {
         "type": "object",
         "description": "One agent the policy save would accept as the default agent (`routing-examples.md`).",
@@ -19351,6 +20217,326 @@
             "items": {
               "$ref": "#/components/schemas/IdentityProviderDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageCapabilitiesDto": {
+        "type": "object",
+        "required": [
+          "supportsTextToImage",
+          "supportsReferenceInput",
+          "maxReferences",
+          "supportsTransparentBackground",
+          "aspectRatios",
+          "sizeTiers",
+          "supportsSeed",
+          "supportsNegativePrompt",
+          "maxPromptLength"
+        ],
+        "properties": {
+          "aspectRatios": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxHeight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxPromptLength": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxReferences": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxWidth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "minHeight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "minWidth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "sizeTiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "supportsNegativePrompt": {
+            "type": "boolean"
+          },
+          "supportsReferenceInput": {
+            "type": "boolean"
+          },
+          "supportsSeed": {
+            "type": "boolean"
+          },
+          "supportsTextToImage": {
+            "type": "boolean"
+          },
+          "supportsTransparentBackground": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageGenerationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "proposalId",
+          "status",
+          "phase",
+          "reservedCredits"
+        ],
+        "properties": {
+          "assetId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "assetThumbnailUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Owner-only route that serves the generated bytes; absent until an asset exists."
+          },
+          "chargedCredits": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ImageJobErrorDto"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "phase": {
+            "type": "string",
+            "description": "Display phase derived from `status` and the provider state:\n`queued | generating | finalizing | done`."
+          },
+          "proposalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reservedCredits": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "retryAfterMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageJobErrorDto": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageModelDto": {
+        "type": "object",
+        "required": [
+          "key",
+          "displayName",
+          "strengthNote",
+          "capabilities",
+          "costTier",
+          "isDefault",
+          "releaseState"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/ImageCapabilitiesDto"
+          },
+          "costTier": {
+            "type": "string",
+            "description": "Relative cost tier (`low`, `medium`, `high`), never a raw price."
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "releaseState": {
+            "type": "string"
+          },
+          "strengthNote": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageModelListResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImageModelDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageProposalDto": {
+        "type": "object",
+        "required": [
+          "proposalId",
+          "quoteId",
+          "quoteExpiresAt",
+          "prompt",
+          "purpose",
+          "aspectRatio",
+          "model",
+          "settings",
+          "maxCredits",
+          "status"
+        ],
+        "properties": {
+          "aspectRatio": {
+            "type": "string"
+          },
+          "maxCredits": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "model": {
+            "type": "string",
+            "description": "Catalog key, for example `tokenhub/seedream-image-v5.5`."
+          },
+          "placement": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "proposalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "quoteExpiresAt": {
+            "type": "string"
+          },
+          "quoteId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ImageSettingsDto"
+          },
+          "status": {
+            "type": "string",
+            "description": "`proposed`, `approved`, `declined` or `expired`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageSettingsDto": {
+        "type": "object",
+        "properties": {
+          "background": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "negativePrompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "size": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -23800,6 +24986,30 @@
         },
         "additionalProperties": false
       },
+      "PreferencesResponse": {
+        "type": "object",
+        "properties": {
+          "defaultImageModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PreferencesUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "defaultImageModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "PreviewUrlRequest": {
         "type": "object",
         "required": [
@@ -25588,6 +26798,71 @@
               "null"
             ],
             "description": "Whether Prisms were enabled for this turn; `None` on legacy rows written before A4."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequoteImageGenerationRequest": {
+        "type": "object",
+        "properties": {
+          "aspectRatio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settings": {
+            "description": "Sparse settings patch; unknown keys are rejected as `unknown_setting`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequoteImageGenerationResponse": {
+        "type": "object",
+        "required": [
+          "quoteId",
+          "maxCredits",
+          "expiresAt",
+          "model",
+          "settings",
+          "prompt",
+          "aspectRatio"
+        ],
+        "properties": {
+          "aspectRatio": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "maxCredits": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "quoteId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ImageSettingsDto"
           }
         },
         "additionalProperties": false

@@ -20,6 +20,7 @@ use super::memory_tools::{execute_memory_tool, is_memory_tool};
 use super::tool_call_masking::mask_input_json;
 use super::tool_detached::{ToolAudit, mcp_call, pipeline_call, run_detached};
 use crate::AppState;
+use crate::routes_image_generation::tools::{execute_image_tool, is_image_tool};
 
 pub(super) const MAX_TOTAL_TOOL_CALLS: usize = 8;
 
@@ -137,6 +138,11 @@ pub(super) async fn run_tool_call(
             }
             None => stopped(),
         };
+    } else if is_image_tool(name) {
+        kind = "image";
+        budget.total = budget.total.saturating_add(1);
+        let call = execute_image_tool(state, actor, ctx.session_id, name, args);
+        run.exec = unless_stopped(stop, call).await.unwrap_or_else(stopped);
     } else if let Some(tool) = ctx.mcp_tools.iter().find(|tool| tool.alias_name == name) {
         run.canonical_name = tool.tool_name.clone();
         budget.total = budget.total.saturating_add(1);

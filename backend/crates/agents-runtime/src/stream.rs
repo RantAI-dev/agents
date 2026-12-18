@@ -46,6 +46,13 @@ pub enum StreamEventKind {
         /// requires single-use human approval before execution.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_request: Option<serde_json::Value>,
+        /// Proposal-card data for `generate_image`; never model-only copy.
+        #[serde(
+            default,
+            rename = "imageProposal",
+            skip_serializing_if = "Option::is_none"
+        )]
+        image_proposal: Option<serde_json::Value>,
     },
     Heartbeat,
     Citations {

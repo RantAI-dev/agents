@@ -782,6 +782,7 @@ pub(crate) async fn run_agentic_llm_loop(
             is_kb_tool(&c.name)
                 || search.answers(&c.name)
                 || (is_memory_tool(&c.name) && ctx.memory_policy.is_some())
+                || crate::routes_image_generation::tools::is_image_tool(&c.name)
                 || ctx.mcp_tools.iter().any(|t| t.alias_name == c.name)
                 || ctx.bound_pipelines.iter().any(|p| p.alias_name == c.name)
         });
@@ -854,6 +855,8 @@ pub(crate) async fn run_agentic_llm_loop(
             if ctx.cite_sources {
                 citations.extend(exec.new_citations);
             }
+            let image_proposal =
+                crate::routes_image_generation::tools::image_proposal_event(&exec.payload);
             emitter
                 .emit(StreamEventKind::ToolResult {
                     call_id: call.id.clone(),
@@ -862,6 +865,7 @@ pub(crate) async fn run_agentic_llm_loop(
                     ok: Some(exec.ok),
                     elapsed_ms: Some(elapsed_ms),
                     approval_request,
+                    image_proposal,
                 })
                 .await;
             request.messages.push(json!({

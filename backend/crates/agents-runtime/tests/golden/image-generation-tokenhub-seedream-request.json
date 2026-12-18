@@ -1,0 +1,9 @@
+{
+  "model": "seedream-image-v5.5",
+  "prompt": "Abstract deep blue paper shapes with soft shadows. Leave the left half clear for live text. No text or logos.",
+  "size": "2K",
+  "aspect_ratio": "16:9",
+  "background": "opaque",
+  "response_format": "url",
+  "watermark": false
+}

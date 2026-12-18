@@ -17,6 +17,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::run_log::LiveReceiver;
+use crate::routes_image_generation::dto::ImageProposalDto;
 
 const MAX_PAGE_SIZE: i64 = 100;
 const INCOGNITO_TTL_HOURS: i64 = 24;
@@ -157,6 +158,16 @@ pub struct ChatMessageDto {
     /// For a Motion tool message, its id also identifies the proposal on this Prism.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_prism_id: Option<Uuid>,
+    /// Set on the durable job tool message written by `insert_job_tool_message`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_generation_job_id: Option<Uuid>,
+    /// The proposal that approved the durable job tool message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_proposal_id: Option<Uuid>,
+    /// Proposal-card data for a stored `generate_image` tool message. Only the chat owner
+    /// receives it, following the message's existing access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_proposal: Option<ImageProposalDto>,
     pub id: Uuid,
     pub seq: i64,
     pub role: String,

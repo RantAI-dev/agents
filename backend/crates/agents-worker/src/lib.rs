@@ -8,6 +8,7 @@
 pub mod assets;
 pub mod erasure;
 pub mod files;
+pub mod image_generation;
 pub mod kb_deletions;
 pub mod kb_ingest;
 pub mod motion;
@@ -15,6 +16,7 @@ pub mod queue;
 pub mod sweeper;
 pub mod usage;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use agents_kb::RantaiKbService;
@@ -87,6 +89,7 @@ pub async fn run() -> Result<(), WorkerError> {
         () = sweep_motion(&pool) => {}
         () = motion_exports(&pool) => {}
         () = normalize_assets(&pool) => {}
+        () = image_generations(&pool) => {}
     }
     Ok(())
 }
@@ -355,4 +358,22 @@ async fn follow_indexing(
         }
     }
     Ok(())
+}
+
+/// Claims and advances due image-generation jobs with the configured provider adapters.
+async fn image_generations(pool: &agents_db::DbPool) {
+    let provider: Arc<dyn agents_runtime::image_generation::ImageProviderPort> = Arc::new(
+        agents_runtime::image_generation::HttpImageProvider::from_env(Arc::new(
+            agents_runtime::image_generation::ReqwestImageTransport::default(),
+        )),
+    );
+    let mut ticker = ticker(Duration::from_secs(2));
+    loop {
+        ticker.tick().await;
+        match image_generation::sweep_image_generations(pool, Arc::clone(&provider), 4).await {
+            Ok(0) => {}
+            Ok(processed) => tracing::info!(processed, "processed image generation work"),
+            Err(error) => tracing::error!(error = %error, "image generation sweep failed"),
+        }
+    }
 }

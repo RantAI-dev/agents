@@ -5,6 +5,7 @@ import type { components } from "@rantai/contracts";
 import type { SseFrame } from "./sse";
 
 type ChatCitation = components["schemas"]["ChatCitationDto"];
+type ImageProposal = components["schemas"]["ImageProposalDto"];
 
 export interface McpApprovalRequest {
   serverId: string;
@@ -31,6 +32,8 @@ export type ChatStreamEvent =
       ok?: boolean;
       elapsedMs?: number;
       approvalRequest?: McpApprovalRequest;
+      /** The proposal card a `generate_image` call produced; nothing is generated until approved. */
+      imageProposal?: ImageProposal;
     }
   | { type: "heartbeat"; id: string | null }
   /** Which agent answers this turn and why (`decided`, `sticky`, `fallback`, `tie`, `named`). */
@@ -116,6 +119,30 @@ function parseCitations(raw: unknown): ChatCitation[] {
   return out;
 }
 
+const PROPOSAL_STRINGS = [
+  "proposalId",
+  "quoteId",
+  "quoteExpiresAt",
+  "prompt",
+  "purpose",
+  "aspectRatio",
+  "model",
+  "status",
+] as const;
+
+/** A proposal card is only shown whole: a frame missing any priced field carries none. */
+function parseImageProposal(raw: unknown): ImageProposal | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (PROPOSAL_STRINGS.some((key) => typeof row[key] !== "string")) return undefined;
+  if (typeof row.maxCredits !== "number") return undefined;
+  if (typeof row.settings !== "object" || row.settings === null) return undefined;
+  return {
+    ...(row as unknown as ImageProposal),
+    placement: typeof row.placement === "string" ? row.placement : null,
+  };
+}
+
 function parseApprovalRequest(raw: unknown): McpApprovalRequest | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const row = raw as Record<string, unknown>;
@@ -159,6 +186,7 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
       return { type: "tool_call", id, callId: str(data.call_id), name: str(data.name) };
     case "tool_result": {
       const approvalRequest = parseApprovalRequest(data.approval_request);
+      const imageProposal = parseImageProposal(data.imageProposal);
       return {
         type: "tool_result",
         id,
@@ -168,6 +196,7 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
         ...(typeof data.ok === "boolean" ? { ok: data.ok } : {}),
         ...(typeof data.elapsed_ms === "number" ? { elapsedMs: data.elapsed_ms } : {}),
         ...(approvalRequest ? { approvalRequest } : {}),
+        ...(imageProposal ? { imageProposal } : {}),
       };
     }
     case "heartbeat":
