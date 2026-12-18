@@ -1,5 +1,7 @@
 //! Durable proposal, quote and chat tool-entry storage helpers.
 
+use std::collections::HashMap;
+
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, UserId, format_iso_utc};
 use agents_runtime::image_generation::{
@@ -11,7 +13,20 @@ use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 use uuid::Uuid;
 
+use super::dto::{ImageProposalDto, ImageSettingsDto};
 use crate::routes_workspace::common::internal;
+
+#[must_use]
+pub fn proposal_status(state: &str, expires_at: DateTime<Utc>, now: DateTime<Utc>) -> &'static str {
+    match state {
+        "approved" | "consumed" => "approved",
+        "declined" => "declined",
+        "expired" => "expired",
+        "proposed" if expires_at <= now => "expired",
+        "proposed" => "proposed",
+        _ => "expired",
+    }
+}
 
 #[must_use]
 pub fn fingerprint(value: &Value) -> Vec<u8> {
@@ -108,7 +123,43 @@ pub async fn create_proposal_with_quote(
         expires_at,
     )
     .await?;
+    insert_chat_tool_message(
+        tx,
+        chat_id,
+        proposal_id,
+        "Image generation proposed; awaiting approval",
+    )
+    .await?;
     Ok((proposal_id, quote_id, expires_at))
+}
+
+async fn insert_chat_tool_message(
+    tx: &mut TenantTx<'_>,
+    chat_id: Uuid,
+    message_id: Uuid,
+    text: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "WITH target AS ( \
+           UPDATE chat_sessions SET updated_at = now() \
+           WHERE tenant_id = $1 AND id = $2 RETURNING id, tenant_id \
+         ) \
+         INSERT INTO chat_messages \
+           (id, tenant_id, session_id, seq, role, content, exclude_from_memory) \
+         SELECT $3, target.tenant_id, target.id, \
+           (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages \
+            WHERE tenant_id = $1 AND session_id = $2), \
+           'tool', $4, true \
+         FROM target",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(chat_id)
+    .bind(message_id)
+    .bind(Json(text.to_owned()))
+    .execute(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(())
 }
 
 #[allow(
@@ -272,78 +323,227 @@ pub async fn load_proposal_for_update(
     ))
 }
 
+type QuoteTuple = (
+    Uuid,
+    Uuid,
+    i32,
+    String,
+    String,
+    Json<Value>,
+    Json<Value>,
+    Vec<u8>,
+    Uuid,
+    i64,
+    String,
+    i64,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<Uuid>,
+);
+
+fn quote_from_tuple(
+    (
+        id,
+        proposal_id,
+        revision,
+        model_key,
+        aspect_ratio,
+        settings,
+        canonical_request,
+        canonical_fingerprint,
+        rate_id,
+        rate_revision,
+        price_basis,
+        quoted_max_credits,
+        expires_at,
+        superseded_at,
+        consumed_by_job_id,
+    ): QuoteTuple,
+) -> Option<QuoteRow> {
+    Some(QuoteRow {
+        id,
+        proposal_id,
+        revision,
+        model_key,
+        aspect_ratio,
+        settings: serde_json::from_value(settings.0).ok()?,
+        canonical_request: canonical_request.0,
+        canonical_fingerprint,
+        rate_id,
+        rate_revision,
+        price_basis,
+        quoted_max_credits,
+        expires_at,
+        superseded_at,
+        consumed_by_job_id,
+    })
+}
+
+const QUOTE_SELECT: &str = "SELECT id, proposal_id, revision, model_key, aspect_ratio, settings_json, \
+    canonical_request_json, canonical_fingerprint, rate_id, rate_revision, \
+    price_basis, quoted_max_credits, expires_at, superseded_at, consumed_by_job_id \
+    FROM image_generation_quotes ";
+
 /// # Errors
 /// Returns an internal error when the query fails.
-#[allow(clippy::type_complexity, reason = "sql row tuple")]
 pub async fn load_quote_for_update(
     tx: &mut TenantTx<'_>,
     quote_id: Uuid,
 ) -> Result<Option<QuoteRow>, ApiError> {
-    let row: Option<(
-        Uuid,
-        Uuid,
-        i32,
-        String,
-        String,
-        Json<Value>,
-        Json<Value>,
-        Vec<u8>,
-        Uuid,
-        i64,
-        String,
-        i64,
-        DateTime<Utc>,
-        Option<DateTime<Utc>>,
-        Option<Uuid>,
-    )> = sqlx::query_as(
-        "SELECT id, proposal_id, revision, model_key, aspect_ratio, settings_json, \
-                canonical_request_json, canonical_fingerprint, rate_id, rate_revision, \
-                price_basis, quoted_max_credits, expires_at, superseded_at, consumed_by_job_id \
-         FROM image_generation_quotes \
-         WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    let sql = format!("{QUOTE_SELECT} WHERE tenant_id = $1 AND id = $2 FOR UPDATE");
+    let row: Option<QuoteTuple> = sqlx::query_as(&sql)
+        .bind(tx.tenant_id().as_uuid())
+        .bind(quote_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+    Ok(row.and_then(quote_from_tuple))
+}
+
+/// Latest quote revision for a proposal, locked by the caller's proposal lock.
+///
+/// # Errors
+/// Returns an internal error when the query fails.
+pub async fn load_latest_quote_for_update(
+    tx: &mut TenantTx<'_>,
+    proposal_id: Uuid,
+) -> Result<Option<QuoteRow>, ApiError> {
+    let sql = format!(
+        "{QUOTE_SELECT} WHERE tenant_id = $1 AND proposal_id = $2 \
+         ORDER BY revision DESC LIMIT 1 FOR UPDATE"
+    );
+    let row: Option<QuoteTuple> = sqlx::query_as(&sql)
+        .bind(tx.tenant_id().as_uuid())
+        .bind(proposal_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+    Ok(row.and_then(quote_from_tuple))
+}
+
+/// Updates the editable proposal revision after a re-quote.
+///
+/// # Errors
+/// Returns an internal error when the update fails.
+pub async fn update_proposal_revision(
+    tx: &mut TenantTx<'_>,
+    proposal_id: Uuid,
+    spec: &ImageGenerationRequestSpec,
+    fingerprint: &[u8],
+    expires_at: DateTime<Utc>,
+) -> Result<(), ApiError> {
+    let settings = serde_json::to_value(&spec.settings).map_err(|_| internal())?;
+    sqlx::query(
+        "UPDATE image_generation_proposals \
+         SET prompt = $3, aspect_ratio = $4, model_key = $5, settings_json = $6, \
+             request_fingerprint = $7, expires_at = $8, updated_at = now() \
+         WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tx.tenant_id().as_uuid())
-    .bind(quote_id)
-    .fetch_optional(tx.conn())
+    .bind(proposal_id)
+    .bind(&spec.prompt)
+    .bind(&spec.aspect_ratio)
+    .bind(&spec.model_key)
+    .bind(Json(settings))
+    .bind(fingerprint)
+    .bind(expires_at)
+    .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
-    Ok(row.and_then(
-        |(
+    Ok(())
+}
+
+/// Proposal-card DTOs for tool messages in one owner-owned chat.
+///
+/// # Errors
+/// Returns an internal error when the proposal query fails.
+#[allow(clippy::type_complexity, reason = "sql row tuple")]
+pub async fn load_proposal_dtos_for_chat(
+    tx: &mut TenantTx<'_>,
+    chat_id: Uuid,
+    owner: Uuid,
+    proposal_ids: &[Uuid],
+) -> Result<HashMap<Uuid, ImageProposalDto>, ApiError> {
+    if proposal_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        Json<Value>,
+        DateTime<Utc>,
+        Option<Uuid>,
+        Option<i64>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "SELECT p.id, p.state, p.purpose, p.prompt, p.aspect_ratio, p.placement, p.model_key, \
+                p.settings_json, p.expires_at, q.id, q.quoted_max_credits, q.expires_at \
+         FROM image_generation_proposals p \
+         LEFT JOIN LATERAL ( \
+           SELECT id, quoted_max_credits, expires_at \
+           FROM image_generation_quotes \
+           WHERE tenant_id = p.tenant_id AND proposal_id = p.id \
+           ORDER BY (superseded_at IS NULL AND consumed_by_job_id IS NULL) DESC, revision DESC \
+           LIMIT 1 \
+         ) q ON true \
+         WHERE p.tenant_id = $1 AND p.chat_id = $2 AND p.actor_user_id = $3 \
+           AND p.id = ANY($4)",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(chat_id)
+    .bind(owner)
+    .bind(proposal_ids)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let now = Utc::now();
+    let mut out = HashMap::new();
+    for (
+        id,
+        state,
+        purpose,
+        prompt,
+        aspect_ratio,
+        placement,
+        model,
+        settings,
+        expires_at,
+        quote_id,
+        max_credits,
+        quote_expires_at,
+    ) in rows
+    {
+        let (Some(quote_id), Some(max_credits), Some(quote_expires_at)) =
+            (quote_id, max_credits, quote_expires_at)
+        else {
+            continue;
+        };
+        let Ok(settings) = serde_json::from_value::<ImageSettings>(settings.0) else {
+            continue;
+        };
+        out.insert(
             id,
-            proposal_id,
-            revision,
-            model_key,
-            aspect_ratio,
-            settings,
-            canonical_request,
-            canonical_fingerprint,
-            rate_id,
-            rate_revision,
-            price_basis,
-            quoted_max_credits,
-            expires_at,
-            superseded_at,
-            consumed_by_job_id,
-        )| {
-            Some(QuoteRow {
-                id,
-                proposal_id,
-                revision,
-                model_key,
+            ImageProposalDto {
+                proposal_id: id,
+                quote_id,
+                quote_expires_at: format_iso_utc(quote_expires_at),
+                prompt,
+                purpose,
+                placement,
                 aspect_ratio,
-                settings: serde_json::from_value(settings.0).ok()?,
-                canonical_request: canonical_request.0,
-                canonical_fingerprint,
-                rate_id,
-                rate_revision,
-                price_basis,
-                quoted_max_credits,
-                expires_at,
-                superseded_at,
-                consumed_by_job_id,
-            })
-        },
-    ))
+                model,
+                settings: ImageSettingsDto::from(&settings),
+                max_credits,
+                status: proposal_status(&state, expires_at, now).to_owned(),
+            },
+        );
+    }
+    Ok(out)
 }
 
 /// Inserts the durable chat tool entry for a job in the approval transaction.
@@ -356,35 +556,15 @@ pub async fn insert_job_tool_message(
     job_id: Uuid,
     text: &str,
 ) -> Result<(), ApiError> {
-    let seq: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages \
-         WHERE tenant_id = $1 AND session_id = $2",
-    )
-    .bind(tx.tenant_id().as_uuid())
-    .bind(chat_id)
-    .fetch_one(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    sqlx::query(
-        "INSERT INTO chat_messages \
-           (id, tenant_id, session_id, seq, role, content, exclude_from_memory) \
-         VALUES ($1, $2, $3, $4, 'tool', $5, true)",
-    )
-    .bind(job_id)
-    .bind(tx.tenant_id().as_uuid())
-    .bind(chat_id)
-    .bind(seq)
-    .bind(Json(text.to_owned()))
-    .execute(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    Ok(())
+    insert_chat_tool_message(tx, chat_id, job_id, text).await
 }
 
 #[derive(Debug, Clone)]
 pub struct JobSnapshotRow {
     pub id: Uuid,
+    pub proposal_id: Uuid,
     pub status: String,
+    pub provider_state: String,
     pub output_asset_id: Option<Uuid>,
     pub reserved_credits: i64,
     pub charged_credits: Option<i64>,
@@ -397,11 +577,17 @@ impl JobSnapshotRow {
     #[must_use]
     pub fn into_dto(self) -> super::dto::ImageGenerationDto {
         let active = matches!(self.status.as_str(), "queued" | "running");
+        let phase = super::dto::ImageGenerationDto::phase(&self.status, &self.provider_state);
+        let asset_thumbnail_url =
+            super::dto::ImageGenerationDto::asset_thumbnail_url(self.id, self.output_asset_id);
         super::dto::ImageGenerationDto {
             id: self.id,
+            proposal_id: self.proposal_id,
             status: self.status,
+            phase,
             retry_after_ms: active.then_some(1_000),
             asset_id: self.output_asset_id,
+            asset_thumbnail_url,
             reserved_credits: self.reserved_credits,
             charged_credits: self.charged_credits,
             error: self.error_code.map(|code| super::dto::ImageJobErrorDto {
@@ -424,6 +610,8 @@ pub async fn load_job_snapshot(
 ) -> Result<Option<JobSnapshotRow>, ApiError> {
     let row: Option<(
         Uuid,
+        Uuid,
+        String,
         String,
         Option<Uuid>,
         i64,
@@ -432,8 +620,8 @@ pub async fn load_job_snapshot(
         Option<String>,
         DateTime<Utc>,
     )> = sqlx::query_as(
-        "SELECT id, status, output_asset_id, reserved_credits, charged_credits, \
-                error_code, error_message, created_at \
+        "SELECT id, proposal_id, status, provider_state, output_asset_id, reserved_credits, \
+                charged_credits, error_code, error_message, created_at \
          FROM image_generation_jobs \
          WHERE tenant_id = $1 AND id = $2 AND ($3::uuid IS NULL OR actor_user_id = $3)",
     )
@@ -446,7 +634,9 @@ pub async fn load_job_snapshot(
     Ok(row.map(
         |(
             id,
+            proposal_id,
             status,
+            provider_state,
             output_asset_id,
             reserved_credits,
             charged_credits,
@@ -455,7 +645,9 @@ pub async fn load_job_snapshot(
             created_at,
         )| JobSnapshotRow {
             id,
+            proposal_id,
             status,
+            provider_state,
             output_asset_id,
             reserved_credits,
             charged_credits,

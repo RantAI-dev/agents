@@ -24,6 +24,7 @@ mod it_decision_model;
 mod it_decision_routing;
 mod it_default_behaviour;
 mod it_image_generation;
+mod it_image_generation_client;
 mod it_image_generation_worker;
 mod it_kb_sota;
 mod it_kb_wave2_3;

@@ -641,10 +641,14 @@ async fn quote_expiry_preflight_credit_denial_and_model_change_new_quote() -> Te
     let (status, expired) =
         approve(&fx, chat, proposal_id, quote_id, "expired-key", json!({})).await?;
     assert_eq!(status, StatusCode::CONFLICT, "{expired}");
+    assert_eq!(
+        expired.pointer("/error/details/reason"),
+        Some(&json!("quote_expired"))
+    );
     assert_eq!(fx.job_count(fx.tenant).await?, 0);
     assert_eq!(fx.available_credits(fx.tenant).await?, 650);
 
-    // Changing the model in the approval body forces a new quote with the new maximum.
+    // Changing the model in the approval body no longer re-quotes; the client must re-quote.
     let (proposal_id, quote_id) = propose_with_tool(
         &fx,
         chat,
@@ -653,13 +657,40 @@ async fn quote_expiry_preflight_credit_denial_and_model_change_new_quote() -> Te
         json!({"size": "2K"}),
     )
     .await?;
-    let (status, changed) = approve(
+    let (status, stale) = approve(
         &fx,
         chat,
         proposal_id,
         quote_id,
         "changed-key",
         json!({"model": "tokenhub/hy-image-v3.5"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(
+        stale.pointer("/error/details/reason"),
+        Some(&json!("quote_superseded"))
+    );
+    assert_eq!(fx.job_count(fx.tenant).await?, 0);
+    let (status, requoted) = fx
+        .call_json(
+            Method::POST,
+            &format!("/v1/image-generation-proposals/{proposal_id}/quotes"),
+            Some(&fx.owner.token),
+            Some(json!({"model": "tokenhub/hy-image-v3.5"})),
+            Some("changed-requote-key"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{requoted}");
+    let requoted_id: Uuid =
+        serde_json::from_value(requoted.get("quoteId").cloned().ok_or("quote id")?)?;
+    let (status, changed) = approve(
+        &fx,
+        chat,
+        proposal_id,
+        requoted_id,
+        "changed-key-2",
+        json!({}),
     )
     .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{changed}");

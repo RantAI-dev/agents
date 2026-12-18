@@ -11,6 +11,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use super::catalog::{ResolvedModel, cost_tiers, load_enabled_models, load_workspace_settings};
+use super::dto::{ImageProposalDto, ImageSettingsDto};
 use super::store::create_proposal_with_quote;
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx_for_actor;
@@ -468,6 +469,53 @@ async fn execute_generate(
             "message": "No provider call or credit hold happens until the user approves.",
         }),
     ))
+}
+
+/// Extracts the client-only proposal card from a successful `generate_image` tool payload.
+///
+/// Model-only copy (`modelDisplayName`, `message`, retry instructions) stays out of this object.
+#[must_use]
+pub(crate) fn image_proposal_event(payload: &Value) -> Option<Value> {
+    let proposal_id = payload
+        .get("proposalId")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())?;
+    let quote_id = payload
+        .get("quoteId")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())?;
+    let quote_expires_at = payload.get("expiresAt").and_then(Value::as_str)?;
+    let prompt = payload.get("prompt").and_then(Value::as_str)?;
+    let purpose = payload.get("purpose").and_then(Value::as_str)?;
+    let aspect_ratio = payload.get("aspectRatio").and_then(Value::as_str)?;
+    let model = payload.get("model").and_then(Value::as_str)?;
+    let max_credits = payload.get("maxCredits").and_then(Value::as_i64)?;
+    let settings = payload
+        .get("settings")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ImageSettingsDto>(value).ok())?;
+    let placement = payload
+        .get("placement")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let status = payload
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("proposed");
+    let dto = ImageProposalDto {
+        proposal_id,
+        quote_id,
+        quote_expires_at: quote_expires_at.to_owned(),
+        prompt: prompt.to_owned(),
+        purpose: purpose.to_owned(),
+        placement,
+        aspect_ratio: aspect_ratio.to_owned(),
+        model: model.to_owned(),
+        settings,
+        max_credits,
+        status: status.to_owned(),
+    };
+    serde_json::to_value(dto).ok()
 }
 
 /// Executes either image tool for one chat turn. The model only proposes; approval happens later.
