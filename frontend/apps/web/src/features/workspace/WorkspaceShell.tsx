@@ -7,16 +7,16 @@ import type {
   ProjectDto,
 } from "@rantai/api-client";
 import { useEffect, useReducer, useState } from "react";
-import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
+import { editionOf, api as liveApi, useHealth } from "../../lib/api";
 import { useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
 import { agentGlyph } from "../agents/aiDraft";
 import { offSwitchFor, useOffAgents } from "../agents/useOffAgents";
-import { type KnowledgePlace, KnowledgeView } from "../knowledge/KnowledgeView";
+import { KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import type { PromptBriefInput } from "../prisms/PrismsGallery";
 import { PrismsView } from "../prisms/PrismsView";
-import { type FixRequest, fixContext, fixPrompt } from "../prisms/prismRuntime";
+import { PrismChatContext } from "../prisms/prismChat";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
@@ -47,7 +47,6 @@ import { PRIMARY_NAV, type RecentChat } from "./data";
 import {
   INITIAL_WORKSPACE,
   type WorkspaceAction,
-  type WorkspaceView,
   offersIncognito,
   startsCollapsed,
   workspaceReducer,
@@ -58,6 +57,7 @@ import { readsKnowledge, turnTarget } from "./turnTarget";
 import { useAgentModel } from "./useAgentModel";
 import { useAnswerStream } from "./useAnswerStream";
 import { useChatArtifacts } from "./useChatArtifacts";
+import { usePrismChat } from "./usePrismChat";
 import { ChatOpening, pendingChatId, useRouteChat } from "./useRouteChat";
 import {
   AdminManagedNotice,
@@ -68,21 +68,8 @@ import {
 } from "./workspaceFeatures";
 import * as url from "./workspaceUrl";
 
-export interface WorkspaceShellProps {
-  api?: RantaiApi;
-  /** Route-driven active destination (e.g. `/agents`, `/tools`). */
-  routeView?: WorkspaceView;
-  /** Route-driven chat session ID (e.g. `/chat/:chatId`). */
-  routeChatId?: string | null;
-  /** Route-driven project ID (e.g. `/projects/:projectId`). */
-  routeProjectId?: string | null;
-  /** Route-driven knowledge base and document (`/knowledge/:kbId/:docId`). */
-  routeKnowledge?: KnowledgePlace;
-  /** Route-driven open Prism (`/prisms/:prismId`). */
-  routePrismId?: string | null;
-  /** Syncs workspace navigation into the URL router. */
-  onNavigatePath?: (to: string, replace?: boolean) => void;
-}
+import type { WorkspaceShellProps } from "./workspaceShellProps";
+export type { WorkspaceShellProps } from "./workspaceShellProps";
 
 export function WorkspaceShell({
   api = liveApi,
@@ -179,6 +166,8 @@ export function WorkspaceShell({
 
   /** Every workspace transition starts a fresh chat; any in-flight stream is dropped. */
   const go = (action: WorkspaceAction) => {
+    artifacts.close();
+    prismChat.cancel();
     answer.leave();
     const next = workspaceReducer({ incognito, view: activeView }, action);
     leaveOffAgent();
@@ -354,13 +343,24 @@ export function WorkspaceShell({
   };
 
   const openInStudio = (prismId: string) => {
-    go({ type: "navigate", view: "prisms" });
+    dispatch({ type: "navigate", view: "prisms" });
     onNavigatePath?.(url.pathForPrism(prismId));
   };
 
-  const fixWithAi = (req: FixRequest) => send(fixPrompt(req), fixContext(req));
+  const prismChat = usePrismChat({
+    api,
+    thread,
+    dispatch: threadDispatch,
+    artifacts,
+    send,
+    inChat: activeView === "chat",
+    routeChatId,
+    location: JSON.stringify([activeView, routeChatId, routePrismId]),
+    navigate: (id) => (id ? openRecent(id) : go({ type: "new-chat" })),
+    created: (session) => setCreated((list) => withCreatedChat(list, session)),
+  });
 
-  const hasThread = thread.messages.length > 0;
+  const hasThread = thread.messages.length > 0 || !!artifacts.target || !!prismChat.notice;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const activeModeName =
     activeAgent?.name ?? (chatMode === "knowledge-chat" ? "Knowledge Chat" : "Just Chat");
@@ -376,7 +376,8 @@ export function WorkspaceShell({
       onChatModeChange={setChatMode}
       model={model}
       onModelChange={chooseModel}
-      onSend={send}
+      onSend={prismChat.send}
+      editTarget={prismChat.notice}
       onStop={answer.stop}
       api={api}
       context={chatCtx}
@@ -525,9 +526,11 @@ export function WorkspaceShell({
                   api={api}
                   target={artifacts.target}
                   reloadKey={artifacts.reloadKey}
-                  onClose={artifacts.close}
+                  onClose={() => {
+                    prismChat.cancel();
+                    artifacts.close();
+                  }}
                   onExpand={openInStudio}
-                  onFix={thread.incognito ? undefined : fixWithAi}
                   onSelectVersion={artifacts.selectVersion}
                   fileUrl={(url) => api.fileContentUrl(url)}
                 />
@@ -569,7 +572,9 @@ export function WorkspaceShell({
           showIncognitoToggle={offersIncognito(activeView, hasThread || pendingChat !== null)}
         />
         <ViewStage key={activeView} view={activeView}>
-          {renderMain()}
+          <PrismChatContext.Provider value={incognito ? null : prismChat.chat}>
+            {renderMain()}
+          </PrismChatContext.Provider>
         </ViewStage>
       </main>
       <SettingsModal

@@ -61,6 +61,7 @@ pub mod run_log;
 pub(crate) mod run_store;
 pub mod safety_guard;
 pub(crate) mod sse_emitter;
+mod storyboard_completion;
 mod stream_store;
 pub(crate) mod tool_call_masking;
 mod tool_calls;

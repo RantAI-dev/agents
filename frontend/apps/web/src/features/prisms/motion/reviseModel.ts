@@ -10,6 +10,22 @@ import { rangeLabel } from "./anchor";
 import { type MotionThreadView, type ThreadFilter, shownBy } from "./reviewModel";
 import type { MotionScene } from "./scene";
 
+export const sameRefs = (
+  a: readonly MotionProposalThreadRef[],
+  b: readonly MotionProposalThreadRef[] | null,
+) =>
+  b !== null &&
+  a.length === b.length &&
+  a.every((r, i) => {
+    const o = b[i];
+    return (
+      o !== undefined &&
+      r.rootId === o.rootId &&
+      r.threadRevision === o.threadRevision &&
+      r.placementRevision === o.placementRevision
+    );
+  });
+
 export const MAX_THREADS = 8;
 
 export type ReviseScope = "target_in_scene" | "film";

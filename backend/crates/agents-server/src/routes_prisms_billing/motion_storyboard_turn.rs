@@ -1,7 +1,7 @@
 //! Chat-turn persistence for Motion storyboards: the agent returns the typed storyboard inside a
 //! `motion` artifact, and the finished turn stores it durably before the creator confirms it (§3).
 
-use agents_auth::sessions::Principal;
+use agents_auth::sessions::{ActorRef, Principal};
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode};
 use serde::Deserialize;
@@ -18,6 +18,42 @@ struct StoryboardBody {
     shots: Vec<MotionStoryboardShot>,
     audio: MotionStoryboardAudio,
     assumptions: Vec<String>,
+}
+
+async fn validated_storyboard(
+    tx: &mut TenantTx<'_>,
+    actor: &ActorRef,
+    body: &str,
+) -> Result<StoryboardBody, ApiError> {
+    let parsed: StoryboardBody = serde_json::from_str(body).map_err(|_| {
+        ApiError::new(ErrorCode::InvalidRequest).message("Invalid storyboard JSON.")
+    })?;
+    let tenant = actor.tenant_id.as_uuid();
+    validate_storyboard_content(
+        tx.conn(),
+        tenant,
+        actor.user_id.as_uuid(),
+        &parsed.title,
+        &parsed.shots,
+        &parsed.audio,
+        &parsed.assumptions,
+    )
+    .await?;
+    Ok(parsed)
+}
+
+// A tool-free follow-up must produce a usable card before it is shown. Save checks again
+// because an attachment grant can change between the last delta and the commit.
+pub(crate) async fn validate_followup(
+    state: &crate::AppState,
+    actor: &ActorRef,
+    body: &str,
+) -> Result<(), ApiError> {
+    let mut tx = super::shared::tenant_tx_for_actor(state, actor).await?;
+    validated_storyboard(&mut tx, actor, body).await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))
 }
 
 /// True only for a Motion artifact whose JSON is a storyboard (no scene `scenes` list).
@@ -49,20 +85,8 @@ pub(crate) async fn save_turn_storyboard(
         agents_worker::motion::MotionCapability::Authoring,
         principal.tenant_id,
     )?;
-    let parsed: StoryboardBody = serde_json::from_str(body).map_err(|_| {
-        ApiError::new(ErrorCode::InvalidRequest).message("Invalid storyboard JSON.")
-    })?;
     let tenant = principal.tenant_id.as_uuid();
-    validate_storyboard_content(
-        tx.conn(),
-        tenant,
-        principal.user_id.as_uuid(),
-        &parsed.title,
-        &parsed.shots,
-        &parsed.audio,
-        &parsed.assumptions,
-    )
-    .await?;
+    let parsed = validated_storyboard(tx, &principal.actor(), body).await?;
     let shots_json =
         serde_json::to_value(&parsed.shots).map_err(|_| ApiError::new(ErrorCode::Internal))?;
     let audio_json =

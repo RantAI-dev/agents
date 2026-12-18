@@ -15744,6 +15744,14 @@
             "type": "boolean",
             "description": "The person stopped the turn this message ends: a partial answer, or a question that got none."
           },
+          "motionPrismId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "For a Motion tool message, its id also identifies the proposal on this Prism."
+          },
           "prismDraftOrdinals": {
             "type": "array",
             "items": {
@@ -16821,6 +16829,13 @@
           },
           "allowReparenting": {
             "type": "boolean"
+          },
+          "chatId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "expectedBaseVersion": {
             "type": "integer",
@@ -22985,6 +23000,14 @@
           "versions"
         ],
         "properties": {
+          "chatId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The viewer's most recently active saved conversation for this Prism."
+          },
           "prism": {
             "$ref": "#/components/schemas/PrismDto"
           },

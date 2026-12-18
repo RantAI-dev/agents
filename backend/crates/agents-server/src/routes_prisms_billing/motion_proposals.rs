@@ -94,6 +94,9 @@ async fn create_motion_proposal(
             .ok_or_else(|| ApiError::new(ErrorCode::IdempotencyKeyRequired))?;
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
+        if let Some(chat) = req.chat_id {
+            super::prism_chat::lock_chat(&mut tx, principal.user_id.as_uuid(), chat).await?;
+        }
         require_proposal_editor(&mut tx, principal.user_id, id).await?;
         let prism_row: Option<(String, i32)> = sqlx::query_as(
             "SELECT kind, latest_version FROM prisms \
@@ -219,6 +222,16 @@ async fn create_motion_proposal(
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?;
+        if let Some(chat) = req.chat_id {
+            super::prism_chat::record_preview(
+                &mut tx,
+                chat,
+                proposal_id,
+                req.expected_base_version,
+                req.threads.len(),
+            )
+            .await?;
+        }
         for reference in &req.threads {
             sqlx::query(
                 "INSERT INTO prism_motion_proposal_roots \

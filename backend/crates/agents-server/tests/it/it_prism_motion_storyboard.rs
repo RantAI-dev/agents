@@ -1,5 +1,7 @@
 //! M04 creation checkpoint: storyboard create from a chat turn, edit/OCC, access, PII masking,
 //! Create draft into Motion v1 and concurrent draft idempotence (§3).
+mod consistency;
+
 use crate::motion_proposal_support::*;
 
 use std::error::Error;

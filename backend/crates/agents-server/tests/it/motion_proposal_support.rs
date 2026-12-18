@@ -69,18 +69,17 @@ impl Stub {
                         let _ = stream.flush().await;
                         return;
                     }
-                    let (reply, delay_ms) = r
+                    let (frame, delay_ms) = r
                         .lock()
                         .ok()
                         .and_then(|mut queue| queue.pop_front())
-                        .unwrap_or_else(|| ("{}".to_owned(), 0));
+                        .unwrap_or_else(|| (sse_text("{}"), 0));
                     if let Ok(mut seen) = c.lock() {
                         seen.push(body);
                     }
                     if delay_ms > 0 {
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     }
-                    let frame = sse_text(&reply);
                     let response = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                         frame.len(),
@@ -115,8 +114,12 @@ impl Stub {
     }
 
     pub(crate) fn enqueue_delayed(&self, reply: &str, delay_ms: u64) -> TestResult<()> {
+        self.enqueue_stream(sse_text(reply), delay_ms)
+    }
+
+    pub(crate) fn enqueue_stream(&self, frame: String, delay_ms: u64) -> TestResult<()> {
         let mut queue = self.replies.lock().map_err(|_| "reply queue lock")?;
-        queue.push_back((reply.to_owned(), delay_ms));
+        queue.push_back((frame, delay_ms));
         Ok(())
     }
 

@@ -11,7 +11,12 @@ import {
   type ReviewStore,
   createReviewStore,
 } from "./reviewStore";
-import { type MotionRevise, type ReviseStore, createReviseStore } from "./reviseStore";
+import {
+  type MotionRevise,
+  type ReviseDeps,
+  type ReviseStore,
+  createReviseStore,
+} from "./reviseStore";
 import {
   type MotionSwitches,
   PAUSED_COPY,
@@ -26,7 +31,9 @@ export type MotionReview = ReviewCore & {
   switches: MotionSwitches;
 };
 
-export interface MotionReviewDeps extends ReviewDeps {
+export interface MotionReviewDeps
+  extends ReviewDeps,
+    Pick<ReviseDeps, "sendToChat" | "refreshChat"> {
   /** Fetch the Prism again and show its latest version. */
   showLatest: () => void;
   /** A new version was saved here (accepted proposal or direct edit). */
@@ -93,7 +100,13 @@ export function createMotionReviewStore(
   };
   const first = derived();
   const revise = createReviseStore(
-    () => ({ ...shared(), reloadComments: depsOf().reload, schedule: depsOf().schedule }),
+    () => ({
+      ...shared(),
+      sendToChat: depsOf().sendToChat,
+      refreshChat: depsOf().refreshChat,
+      reloadComments: depsOf().reload,
+      schedule: depsOf().schedule,
+    }),
     { ...first, views: core.getSnapshot().views },
   );
   const edit = createEditStore(shared, first);

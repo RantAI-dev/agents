@@ -1518,3 +1518,114 @@ async fn direct_asset_replacement_requires_actor_file_rights_and_matches_metadat
     assert_eq!(fx.versions(prism_id).await?.len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn motion_proposal_main_chat_is_private_and_replay_safe() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism = fx.create_motion_prism(&scene_multi()).await?;
+    let root = fx
+        .add_root(prism, &can_anchor(), "Private reviewer text")
+        .await?;
+    fx.grant_access(prism, fx.other_user_id(), "view").await?;
+    let path = format!("/v1/prisms/{prism}/motion/proposals");
+    let request = |chat: Uuid| {
+        json!({
+            "chatId": chat, "expectedBaseVersion": 1, "threads": [thread_ref(&root)]
+        })
+    };
+    let chat = fx.create_chat("My film").await?;
+    fx.stub.enqueue(&motion_reply(
+        vec![rotation_op(0.0)],
+        vec![(root.id, "addressed", "Upright")],
+    ))?;
+    let key = Uuid::now_v7().to_string();
+    let post = || {
+        fx.call(
+            Method::POST,
+            &path,
+            Some(&fx.tok_owner),
+            Some(request(chat)),
+            Some(&key),
+        )
+    };
+    let (first, second) = tokio::join!(post(), post());
+    let (status, created) = first?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+    let (status, replay) = second?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{replay}");
+    assert_eq!(created.get("id"), replay.get("id"));
+    let (status, detail) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/chats/{chat}"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        detail
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(detail.pointer("/messages/0/id"), created.get("id"));
+    assert_eq!(detail.pointer("/messages/0/role"), Some(&json!("tool")));
+    assert_eq!(
+        detail.pointer("/messages/0/excludeFromMemory"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        detail.pointer("/messages/0/motionPrismId"),
+        Some(&json!(prism))
+    );
+    assert!(!detail.to_string().contains("Private reviewer text"));
+    for (token, expected) in [(&fx.tok_owner, Some(chat)), (&fx.tok_other, None)] {
+        let (status, view) = fx
+            .call(
+                Method::GET,
+                &format!("/v1/prisms/{prism}"),
+                Some(token),
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(
+            view.get("chatId").cloned().unwrap_or(Value::Null),
+            json!(expected)
+        );
+    }
+    for (token, private) in [
+        (&fx.tok_other, false),
+        (&fx.tok_outsider, false),
+        (&fx.tok_owner, true),
+    ] {
+        let (status, target) = fx
+            .call(
+                Method::POST,
+                "/v1/chats",
+                Some(token),
+                Some(json!({"isIncognito": private})),
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{target}");
+        let id = serde_json::from_value(target.get("id").cloned().ok_or("chat id")?)?;
+        let (status, denied) = fx
+            .call(
+                Method::POST,
+                &path,
+                Some(&fx.tok_owner),
+                Some(request(id)),
+                Some(&Uuid::now_v7().to_string()),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+    }
+    Ok(())
+}

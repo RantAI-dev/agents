@@ -75,6 +75,7 @@ export function keyFor(slot: { key: string; body: string } | null, body: unknown
 export interface MotionRevise {
   /** Editors on a motion film may ask; everyone else never sees the controls. */
   available: boolean;
+  inChat: boolean;
   stage: ReviseStage;
   chosen: readonly string[];
   blockOf: (rootId: string) => string | null;

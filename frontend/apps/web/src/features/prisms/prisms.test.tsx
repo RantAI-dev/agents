@@ -230,6 +230,9 @@ describe("prism studio", () => {
     expect(html).toContain("pz-split");
     expect(html).toContain('aria-label="Ask agent to edit"');
     expect(html).toContain("saves it as v3");
+    expect(html).toContain("Edit in chat");
+    expect(html).not.toContain("Edit requests");
+    expect(html).not.toContain("pz-ask__composer");
   });
 
   test("source tab offers Save of the next version", () => {

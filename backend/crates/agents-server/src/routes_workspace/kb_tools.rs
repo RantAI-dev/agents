@@ -65,6 +65,7 @@ struct PendingToolCall {
 }
 
 pub(crate) struct AgenticLoopContext<'a> {
+    pub allow_storyboard_completion: bool,
     pub kb_scope: &'a AuthorizedKbScope,
     pub mcp_tools: &'a [AuthorizedMcpTool],
     pub bound_pipelines: &'a [AuthorizedBoundPipeline],
@@ -902,6 +903,42 @@ pub(crate) async fn run_agentic_llm_loop(
         }
     }
     guard.flush(&mut reply, emitter).await;
+    let storyboard_completion = ctx.allow_storyboard_completion
+        && !failed
+        && !truncated
+        && !model_refused
+        && !watch.cancel.is_cancelled()
+        && !watch.stopped()
+        && !watch.stops_writes()
+        && super::storyboard_completion::promised(&reply)
+        && guard.verdict(&reply).0.retraction_reason().is_none()
+        && crate::routes_prisms_billing::motion_gate::effective_switches(actor.tenant_id).authoring;
+    if storyboard_completion {
+        let extra = super::storyboard_completion::complete(
+            state,
+            actor,
+            client,
+            request,
+            watch.cancel.clone(),
+        )
+        .await;
+        total_input_tokens = total_input_tokens.saturating_add(extra.input);
+        total_output_tokens = total_output_tokens.saturating_add(extra.output);
+        match extra.result {
+            Ok(tag) if !watch.cancel.is_cancelled() => {
+                let mut text = guard.push(&agents_memory::sanitize_markdown_images(
+                    &tag,
+                    &state.image_proxy_prefix,
+                ));
+                text.push_str(&guard.finish());
+                reply.push_str(&text);
+                watch.push(&text);
+                emitter.emit(StreamEventKind::MessageDelta { text }).await;
+            }
+            Err(LlmError::Refused) => model_refused = true,
+            _ => failed = !watch.stopped() && !watch.stops_writes(),
+        }
+    }
     let (mut answer, pii_output) = guard.verdict(&reply);
     if model_refused {
         answer = answer.withdrawn_for_model_refusal();
@@ -916,6 +953,7 @@ pub(crate) async fn run_agentic_llm_loop(
         failed,
         truncated,
         prism_draft_ordinals,
+        storyboard_completion,
         answer,
         pii_output,
         memory,

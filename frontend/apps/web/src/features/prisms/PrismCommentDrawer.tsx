@@ -173,7 +173,7 @@ export function PrismCommentDrawer({
             icon={<Icon name="sparkle" size={12} />}
             onClick={() => onAskAiFix(ready.slice(0, FIX_BATCH))}
           >
-            {ready.length > FIX_BATCH ? `Fix ${FIX_BATCH}` : "Fix all"}
+            {ready.length > FIX_BATCH ? `Fix ${FIX_BATCH}` : "Fix all"} in chat
           </Button>
         </div>
       ) : null}
@@ -250,7 +250,7 @@ export function PrismCommentDrawer({
                           onClick={() => onAskAiFix([thread])}
                         >
                           <Icon name="sparkle" size={11} />
-                          Ask AI to fix
+                          Ask AI to fix in chat
                         </button>
                       ) : null}
                       <button

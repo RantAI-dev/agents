@@ -1,5 +1,5 @@
-//! Create draft generation for Motion storyboards: one bounded model call turns the confirmed
-//! storyboard into validated schema-1 scene JSON and creates Motion v1 (§3).
+//! Build Motion v1 from a confirmed storyboard. Only a complete reply that fails validation
+//! is eligible for one correction before rendering (§3).
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::admission::{MotionWriteRequest, MotionWriteTarget, admit_motion_write};
-use super::model_call::ProposalLlmConfig;
+use super::model_call::{CallTurn, JsonCallReply, ProposalLlmConfig, call_json_conversation};
 use super::motion_max_schema;
 use super::store_version_file_grants;
 use super::storyboard_dispatch::{
@@ -228,56 +228,73 @@ async fn generate_claimed(
     storyboard_id: Uuid,
     claim: StoryboardClaim,
 ) -> GenResult<StoryboardRunOutcome> {
-    let snapshot = match load_storyboard_snapshot(pool, tenant, user, storyboard_id, claim).await {
-        Ok(snapshot) => snapshot,
-        Err(SnapshotError::Stale { code, diagnostic }) => {
-            mark_failed(pool, tenant, user, storyboard_id, claim, code, diagnostic).await;
-            return Ok(StoryboardRunOutcome::Failed);
+    let mut repair = None;
+    let (snapshot, model, body, scene) = loop {
+        // A correction is another disclosure. Check the claim, switches and every grant again.
+        let snapshot =
+            match load_storyboard_snapshot(pool, tenant, user, storyboard_id, claim).await {
+                Ok(snapshot) => snapshot,
+                Err(SnapshotError::Stale { code, diagnostic }) => {
+                    mark_failed(pool, tenant, user, storyboard_id, claim, code, diagnostic).await;
+                    return Ok(StoryboardRunOutcome::Failed);
+                }
+                Err(SnapshotError::Paused) => return Ok(StoryboardRunOutcome::Skipped),
+                Err(SnapshotError::Internal) => return Err("internal"),
+            };
+        let model = snapshot.model.clone().unwrap_or_default();
+        let mut turns = vec![
+            CallTurn::system(BUILD_SYSTEM_PROMPT),
+            CallTurn::user(format!(
+                "Build the Motion scene for this confirmed storyboard.\n\n<storyboard_context>\n{}\n</storyboard_context>",
+                snapshot.context_text
+            )),
+        ];
+        let correcting = repair.is_some();
+        if let Some((reply, diagnostic)) = repair.take() {
+            turns.push(CallTurn::assistant(reply));
+            turns.push(CallTurn::user(format!(
+                "The scene failed validation: {diagnostic}. Return the complete corrected JSON object using the confirmed timing."
+            )));
         }
-        Err(SnapshotError::Paused) => return Ok(StoryboardRunOutcome::Skipped),
-        Err(SnapshotError::Internal) => return Err("internal"),
-    };
-    let user_prompt = format!(
-        "Build the Motion scene for this confirmed storyboard.\n\n<storyboard_context>\n{}\n</storyboard_context>",
-        snapshot.context_text
-    );
-    let model = snapshot.model.clone().unwrap_or_default();
-    let reply_value = match super::model_call::call_json_model(
-        pool,
-        llm,
-        tenant,
-        user,
-        UsagePurpose::PrismMotionStoryboard,
-        BUILD_SYSTEM_PROMPT,
-        &user_prompt,
-        &model,
-    )
-    .await
-    {
-        Ok(value) => value,
-        Err(error) => {
-            mark_failed(
-                pool,
-                tenant,
-                user,
-                storyboard_id,
-                claim,
-                error.code,
-                error.diagnostic,
-            )
-            .await;
-            return Ok(StoryboardRunOutcome::Failed);
-        }
-    };
-    let body = serde_json::to_string(&reply_value).map_err(|_| "internal")?;
-    let scene = match agents_prism::validate_scene(
-        body.as_bytes(),
-        agents_prism::ValidateOptions {
-            max_schema: motion_max_schema(),
-        },
-    ) {
-        Ok(scene) => scene,
-        Err(error) => {
+        let (reply, diagnostic) = match call_json_conversation(
+            pool,
+            llm,
+            tenant,
+            user,
+            UsagePurpose::PrismMotionStoryboard,
+            &turns,
+            &model,
+        )
+        .await
+        {
+            Ok(JsonCallReply::Parsed { value, text }) => {
+                let body = serde_json::to_string(&value).map_err(|_| "internal")?;
+                match agents_prism::validate_scene(
+                    body.as_bytes(),
+                    agents_prism::ValidateOptions {
+                        max_schema: motion_max_schema(),
+                    },
+                ) {
+                    Ok(scene) => break (snapshot, model, body, scene),
+                    Err(error) => (text, format!("{} at {}", error.code(), error.path())),
+                }
+            }
+            Ok(JsonCallReply::Invalid { error, text }) => (text, error.diagnostic.to_owned()),
+            Err(error) => {
+                mark_failed(
+                    pool,
+                    tenant,
+                    user,
+                    storyboard_id,
+                    claim,
+                    error.code,
+                    error.diagnostic,
+                )
+                .await;
+                return Ok(StoryboardRunOutcome::Failed);
+            }
+        };
+        if correcting {
             mark_failed(
                 pool,
                 tenant,
@@ -285,11 +302,12 @@ async fn generate_claimed(
                 storyboard_id,
                 claim,
                 "motion_invalid",
-                &format!("{} at {}", error.code(), error.path()),
+                &diagnostic,
             )
             .await;
             return Ok(StoryboardRunOutcome::Failed);
         }
+        repair = Some((reply, diagnostic));
     };
     if let Err(code) = check_scene_assets(&scene, &snapshot.assets) {
         mark_failed(

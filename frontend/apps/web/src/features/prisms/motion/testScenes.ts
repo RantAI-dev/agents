@@ -196,6 +196,7 @@ export const testGeometry = (scene: MotionScene): MotionGeometry => testEngine()
 export function reviewHarness(
   opts: {
     version?: number;
+    sendToChat?: MotionReviewDeps["sendToChat"];
     versions?: PrismVersionDto[];
     storage?: DraftStore;
     engine?: EngineState;
@@ -257,6 +258,7 @@ export function reviewHarness(
   };
   const storeApi = opts.wrapApi ? opts.wrapApi(api) : api;
   const deps = (): MotionReviewDeps => ({
+    sendToChat: opts.sendToChat,
     api: storeApi,
     prismId: PRISM_ID,
     storage,

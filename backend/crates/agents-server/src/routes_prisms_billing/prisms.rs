@@ -515,6 +515,11 @@ async fn get_prism(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
+    let chat_id =
+        match super::prism_chat::linked_chat(&mut tx, principal.user_id.as_uuid(), id).await {
+            Ok(id) => id,
+            Err(err) => return err.into_response(&req_id),
+        };
     let is_motion = prism_row.kind == "motion";
     let mut versions = Vec::with_capacity(version_rows.len());
     for row in version_rows {
@@ -533,6 +538,7 @@ async fn get_prism(
     }
     match tx.commit().await {
         Ok(()) => Json(PrismDetailDto {
+            chat_id,
             prism: prism_dto_from_row(prism_row, principal.user_id.as_uuid()),
             versions,
         })

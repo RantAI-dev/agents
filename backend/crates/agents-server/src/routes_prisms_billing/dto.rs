@@ -148,6 +148,9 @@ pub struct PrismVersionDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrismDetailDto {
+    /// The viewer's most recently active saved conversation for this Prism.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<Uuid>,
     pub prism: PrismDto,
     pub versions: Vec<PrismVersionDto>,
 }

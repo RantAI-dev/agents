@@ -10,7 +10,7 @@ use agents_db::ai_policy::AiPolicyStore;
 use agents_guard::{CompiledPolicy, Placeholders, pseudonymize_with};
 use agents_kernel::{TenantId, UserId};
 use agents_llm::TokenUsage;
-use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
+use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmError, LlmRequest};
 use agents_llm::deadlines::StreamDeadlines;
 use agents_llm::provider::{detect_provider_family, is_loopback_base_url};
 use serde_json::{Value, json};
@@ -168,36 +168,6 @@ async fn load_policy(
     })
 }
 
-/// Calls the workspace model with one system prompt and one raw user prompt. The user prompt is
-/// pseudonymized before it leaves the process; JSON strings in the reply restore those
-/// placeholders before the caller validates the typed object. Usage is recorded under `purpose`.
-///
-/// # Errors
-/// Returns a caller-safe failure when the policy, model configuration, stream or reply JSON fails.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "shared call needs the tenant, masked prompt, system prompt, purpose and model identity"
-)]
-pub(crate) async fn call_json_model(
-    pool: &DbPool,
-    llm: &ProposalLlmConfig,
-    tenant: TenantId,
-    user: UserId,
-    purpose: UsagePurpose,
-    system_prompt: &str,
-    raw_user_prompt: &str,
-    model: &str,
-) -> Result<Value, ModelCallError> {
-    let turns = [
-        CallTurn::system(system_prompt),
-        CallTurn::user(raw_user_prompt),
-    ];
-    match call_json_conversation(pool, llm, tenant, user, purpose, &turns, model).await? {
-        JsonCallReply::Parsed { value, .. } => Ok(value),
-        JsonCallReply::Invalid { error, .. } => Err(error),
-    }
-}
-
 /// Calls the workspace model with a full conversation. Every non-system turn is pseudonymized
 /// with one placeholder table per call, the reply is restored before validation, and usage is
 /// recorded under `purpose` even when the reply is interrupted or unparseable.
@@ -236,6 +206,10 @@ pub(crate) async fn call_json_conversation(
         base_url,
         llm.api_key.as_deref().unwrap_or(""),
     );
+    // Reasoning shares the scene's output budget. The provider helper opts in only on supported models.
+    if purpose == UsagePurpose::PrismMotionStoryboard {
+        request = request.without_thinking();
+    }
     let mut placeholders = Placeholders::default();
     for turn in turns {
         let content = match turn.role {
@@ -252,33 +226,45 @@ pub(crate) async fn call_json_conversation(
     let mut stream = client.stream(request, Cancel::never());
     let mut text = String::new();
     let mut usage: Option<TokenUsage> = None;
-    let whole = tokio::time::timeout(MODEL_TIMEOUT, async {
+    let completion = tokio::time::timeout(MODEL_TIMEOUT, async {
         while let Some(delta) = stream.next_delta().await {
             match delta {
                 Ok(LlmDelta::Text(part)) => {
                     if text.len().saturating_add(part.len()) > MAX_MODEL_REPLY_BYTES {
-                        return false;
+                        return Err(LlmError::MaxTokens);
                     }
                     text.push_str(&part);
                 }
                 Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
-                Ok(LlmDelta::Done) => return true,
+                Ok(LlmDelta::Done) => return Ok(()),
                 Ok(LlmDelta::ToolCallDelta(_)) => {}
-                Err(_) => return false,
+                Err(error) => return Err(error),
             }
         }
-        false
+        Err(LlmError::StreamTruncated)
     })
     .await
-    .unwrap_or(false);
+    .unwrap_or(Err(LlmError::OverallDeadline));
     drop(stream);
     if let Some(usage) = usage {
         record_usage(pool, tenant, user, purpose, provider_family, model, usage).await;
     }
-    if !whole {
-        return Err(ModelCallError {
-            code: "unavailable",
-            diagnostic: "The model reply was interrupted.",
+    if let Err(error) = completion {
+        return Err(match error {
+            LlmError::MaxTokens if purpose == UsagePurpose::PrismMotionStoryboard => {
+                ModelCallError {
+                    code: "motion_invalid",
+                    diagnostic: "The model reached its output limit. Try fewer shots or simpler notes.",
+                }
+            }
+            LlmError::Refused if purpose == UsagePurpose::PrismMotionStoryboard => ModelCallError {
+                code: "motion_invalid",
+                diagnostic: "The model declined this request.",
+            },
+            _ => ModelCallError {
+                code: "unavailable",
+                diagnostic: "The model reply was interrupted.",
+            },
         });
     }
     let restored_text = placeholders.restore(&text);

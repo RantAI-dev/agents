@@ -17,7 +17,8 @@ import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "./toolCalls
 
 export interface ThreadMessage {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
+  motionPrismId?: string;
   content: string;
   /** `sending` until the server echoes the persisted (redacted) user text back. */
   status: "sending" | "streaming" | "done" | "failed";
@@ -77,6 +78,7 @@ export interface Turn {
 export type ThreadAction =
   | { type: "reset"; incognito: boolean }
   | { type: "load"; thread: ChatThread }
+  | { type: "motion-preview"; chatId: string; id: string; prismId: string; content: string }
   | {
       type: "user-sent";
       turn: Turn;
@@ -298,7 +300,9 @@ function isStale(state: ChatThread, action: ThreadAction): boolean {
 }
 
 function isLatest(state: ChatThread, turn: Turn): boolean {
-  const last = state.messages.at(-1)?.id;
+  let index = state.messages.length - 1;
+  while (state.messages[index]?.role === "tool") index--;
+  const last = state.messages[index]?.id;
   return last === turn.userId || last === turn.assistantId;
 }
 
@@ -330,6 +334,26 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
   switch (action.type) {
     case "reset":
       return emptyThread(action.incognito);
+    case "motion-preview":
+      if (
+        state.incognito ||
+        state.chatId !== action.chatId ||
+        state.messages.some((m) => m.id === action.id)
+      )
+        return state;
+      return {
+        ...state,
+        messages: [
+          ...state.messages,
+          {
+            id: action.id,
+            role: "tool",
+            motionPrismId: action.prismId,
+            content: action.content,
+            status: "done",
+          },
+        ],
+      };
     case "load":
       return action.thread;
     case "user-sent":
@@ -424,7 +448,8 @@ export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): C
       .sort((a, b) => a.seq - b.seq)
       .map((m) => ({
         id: m.id,
-        role: m.role === "user" ? "user" : "assistant",
+        role: m.role === "user" ? "user" : m.role === "tool" ? "tool" : "assistant",
+        ...(m.role === "tool" && m.motionPrismId ? { motionPrismId: m.motionPrismId } : {}),
         content: m.content,
         status: m.finishOutcome === "failed" ? "failed" : "done",
         ...(m.finishOutcome === "truncated" ? { cutOff: true } : {}),

@@ -1,10 +1,8 @@
 import type { PrismDetailDto, RantaiApi } from "@rantai/api-client";
 import { Badge, Button, Icon, Modal, cx } from "@rantai/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { type Resource, failureCopy, settle } from "../../lib/resource";
 import "./prismStudio.css";
-import { normalizeLanguage } from "../workspace/artifacts";
-import { AskPane } from "./AskPane";
 import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { SourcePane } from "./SourcePane";
 import { useMotionEngine } from "./motion/engine";
@@ -14,10 +12,9 @@ import {
   identityScopeKey,
   useIdentityRefresh,
 } from "./motion/identityRefresh";
+import { PrismChatContext } from "./prismChat";
 import { asPrismKind, latestVersion } from "./prismModel";
-import type { FixRequest } from "./prismRuntime";
 import { HUMAN_KIND_LABELS } from "./prismTemplates";
-import { askAgentToEdit } from "./quickEdit";
 
 type StudioTab = "ask" | "source";
 
@@ -45,7 +42,8 @@ export function PrismStudio({
     initialDetail ? { kind: "ready", data: initialDetail } : { kind: "loading" },
   );
   const [selected, setSelected] = useState<number | null>(null);
-  const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [source, setSource] = useState(initialTab === "source");
+  const chat = useContext(PrismChatContext);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /** The old version the person chose to start over from; a new one drops what came after it. */
@@ -139,40 +137,13 @@ export function PrismStudio({
     load();
   };
 
-  /** "Fix with AI" here is a Quick Edit with diagnostics or review comments as the instruction. */
-  const fixWithAi = (req: FixRequest) => {
-    if (latest && req.version < latest.version && restoring !== req.version) {
-      setNotice(`Open v${latest.version} to fix it there.`);
+  const canEditHere = behind === null || restoring === behind;
+  const openChat = () => {
+    if (!canEditHere) {
+      setSource(true);
       return;
     }
-    setNotice(
-      req.mode === "comments"
-        ? `Applying comments to v${req.version} with AI…`
-        : `Fixing v${req.version} with AI…`,
-    );
-    const instruction =
-      req.mode === "comments"
-        ? `${req.error}\n\nAddress every review comment above while preserving all working functionality and design quality.`
-        : `Fix this error and change nothing else:\n${req.error}`;
-    const targetVersion = versions.find((v) => v.version === req.version) ?? current;
-    const targetBody = targetVersion?.bodyContent ?? body;
-    const targetLanguage =
-      kind === "code" ? normalizeLanguage(targetVersion?.language ?? undefined) : undefined;
-    void askAgentToEdit(
-      api,
-      prism,
-      kind,
-      targetBody,
-      instruction,
-      undefined,
-      nextVersion - 1,
-      targetVersion?.model,
-      targetLanguage,
-      targetVersion?.entryFile,
-    ).then((r) => {
-      if (r.kind === "saved") onSaved(r.version.version);
-      else setNotice(r.kind === "unchanged" ? "The agent found nothing to change." : r.message);
-    });
+    if (current) chat?.edit(detail.data, current.version, behind !== null);
   };
 
   return (
@@ -187,9 +158,29 @@ export function PrismStudio({
           onClick={onBack}
         />
         <span className="pz-topbar__title">{prism.title}</span>
-        <Badge tone="neutral">{HUMAN_KIND_LABELS[kind]}</Badge>
+        <span className="pz-studio-kind">
+          <Badge tone="neutral">{HUMAN_KIND_LABELS[kind]}</Badge>
+        </span>
         <span className="pz-spacer" />
         {notice ? <output className="pz-notice">{notice}</output> : null}
+        <Button variant="ghost" size="sm" aria-pressed={source} onClick={() => setSource(!source)}>
+          Source &amp; Patch
+        </Button>
+        <fieldset className="pz-edit-chat" aria-label="Ask agent to edit">
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!chat || !current}
+            title={
+              prism.ownedByMe !== false
+                ? `Ask for a change in chat. The agent saves it as v${nextVersion}.`
+                : "Use this version as context in chat"
+            }
+            onClick={openChat}
+          >
+            {prism.ownedByMe === false ? "Use in chat" : "Edit in chat"}
+          </Button>
+        </fieldset>
         <Button
           variant="ghost"
           size="sm"
@@ -203,98 +194,73 @@ export function PrismStudio({
       <div
         className={cx(
           "pz-split",
-          reviewing && "pz-split--reviewing",
-          reviewing && !studioShown && "pz-split--folded",
+          !source && "pz-split--canvas",
+          source && reviewing && "pz-split--reviewing",
+          source && reviewing && !studioShown && "pz-split--folded",
         )}
       >
-        <div className="pz-left" id="pz-studio-column">
-          {reviewing && !studioShown ? (
-            <div className="pz-rail">
+        {source ? (
+          <div className="pz-left" id="pz-studio-column">
+            {reviewing && !studioShown ? (
+              <div className="pz-rail">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label="Show source"
+                  title="Show source"
+                  aria-controls="pz-studio-column"
+                  aria-expanded={false}
+                  icon={<Icon name="sparkle" size={15} />}
+                  onClick={() => setStudioShown(true)}
+                />
+              </div>
+            ) : null}
+            {reviewing && studioShown ? (
               <Button
+                className="pz-fold"
                 variant="ghost"
                 size="sm"
                 iconOnly
-                aria-label="Show Ask agent"
-                title="Show Ask agent"
+                aria-label="Hide source"
+                title="Hide source"
                 aria-controls="pz-studio-column"
-                aria-expanded={false}
-                icon={<Icon name="sparkle" size={15} />}
-                onClick={() => setStudioShown(true)}
+                aria-expanded
+                icon={<Icon name="chevron-left" size={15} />}
+                onClick={() => setStudioShown(false)}
               />
-            </div>
-          ) : null}
-          <div className="pz-tabs" role="tablist" aria-label="Studio">
-            {(["ask", "source"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={tab === t}
-                className="pz-tab"
-                onClick={() => setTab(t)}
-              >
-                {t === "ask" ? "Ask agent" : "Source & Patch"}
-              </button>
-            ))}
-          </div>
-          {reviewing && studioShown ? (
-            <Button
-              className="pz-fold"
-              variant="ghost"
-              size="sm"
-              iconOnly
-              aria-label="Hide Ask agent"
-              title="Hide Ask agent"
-              aria-controls="pz-studio-column"
-              aria-expanded
-              icon={<Icon name="chevron-left" size={15} />}
-              onClick={() => setStudioShown(false)}
-            />
-          ) : null}
-          <div className="pz-work" role="tabpanel">
-            {behind !== null && restoring !== behind ? (
-              <div className="pz-behind">
-                <p className="pz-note">
-                  You're viewing v{behind}. An edit from here leaves out every change made after it.
-                </p>
-                <div className="pz-form__actions">
-                  <Button size="sm" variant="ghost" onClick={() => setRestoring(behind)}>
-                    Edit from v{behind}
-                  </Button>
-                  <Button size="sm" variant="primary" onClick={() => setSelected(null)}>
-                    Go to v{latest?.version}
-                  </Button>
+            ) : null}
+            <div className="pz-work">
+              {behind !== null && restoring !== behind ? (
+                <div className="pz-behind">
+                  <p className="pz-note">
+                    You're viewing v{behind}. An edit from here leaves out every change made after
+                    it.
+                  </p>
+                  <div className="pz-form__actions">
+                    <Button size="sm" variant="ghost" onClick={() => setRestoring(behind)}>
+                      Edit from v{behind}
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={() => setSelected(null)}>
+                      Go to v{latest?.version}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ) : tab === "ask" ? (
-              <AskPane
-                key={current?.id ?? "none"}
-                api={api}
-                prism={prism}
-                kind={kind}
-                body={body}
-                nextVersion={nextVersion}
-                model={current?.model}
-                language={
-                  kind === "code" ? normalizeLanguage(current?.language ?? undefined) : undefined
-                }
-                entryFile={current?.entryFile}
-                onSaved={onSaved}
-              />
-            ) : (
-              <SourcePane
-                key={current?.id ?? "none"}
-                api={api}
-                prismId={prism.id}
-                kind={kind}
-                body={body}
-                nextVersion={nextVersion}
-                onSaved={() => onSaved()}
-                onReload={load}
-              />
-            )}
+              ) : (
+                <SourcePane
+                  key={current?.id ?? "none"}
+                  api={api}
+                  prismId={prism.id}
+                  kind={kind}
+                  body={body}
+                  nextVersion={nextVersion}
+                  onSaved={() => onSaved()}
+                  onReload={load}
+                />
+              )}
+            </div>
           </div>
-        </div>
+        ) : null}
         <div className="pz-right" aria-label="Preview">
           <PrismCanvas
             api={api}
@@ -302,7 +268,7 @@ export function PrismStudio({
             selected={current?.version ?? null}
             onSelect={setSelected}
             mode="studio"
-            onFix={fixWithAi}
+            chat={chat}
             onReviewOpenChange={onReviewOpenChange}
             onVersionsChanged={(v) => {
               load();

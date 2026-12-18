@@ -136,6 +136,10 @@ pub(super) async fn run(request: RunRequest) {
                 provider_family = family;
                 let loop_ctx = AgenticLoopContext {
                     kb_scope: &chat.kb_scope,
+                    allow_storyboard_completion: super::super::storyboard_completion::eligible(
+                        &chat,
+                        &input.masked,
+                    ),
                     mcp_tools: &chat.mcp_tools,
                     bound_pipelines: &chat.bound_pipelines,
                     memory_policy: Some(chat.memory_policy),
@@ -190,6 +194,17 @@ pub(super) async fn run(request: RunRequest) {
                     Some(base) => format!("{base} {tool_loop_rev}"),
                     None => tool_loop_rev,
                 });
+                if turn.storyboard_completion
+                    && let Some(revs) = &mut prompt_revs
+                {
+                    revs.push(' ');
+                    revs.push_str(
+                        &agents_prompts::prompt(
+                            agents_prompts::PromptId::PrismMotionStoryboardComplete,
+                        )
+                        .provenance(),
+                    );
+                }
                 turn.reply
             }
             None => {
