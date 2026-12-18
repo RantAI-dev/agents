@@ -173,3 +173,6 @@ export function costTierLabel(tier: string): string {
 export function creditsLabel(n: number): string {
   return `${n.toLocaleString("en-US")} ${n === 1 ? "credit" : "credits"}`;
 }
+
+/** A declined proposal reads the same live and after a reload. */
+export const DECLINED_COPY = "Declined. Nothing was generated.";

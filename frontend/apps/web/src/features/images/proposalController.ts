@@ -4,12 +4,15 @@
 // last, so re-quotes run one at a time, in edit order. Generate sends at most one request per
 // quote, always with the same Idempotency-Key, and only while the card shows what that quote
 // prices. A stale quote comes back as 409; the card re-prices and waits for a fresh click.
+// Declining is the same: one request per click, one key per reason, and never after an approval.
 
 import {
   ApiRequestError,
+  type ImageDeclineReason,
   type ImageGenerationDto,
   type ImageModelDto,
   type ImageProposalDto,
+  proposalSettledReason,
   staleQuoteReason,
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
@@ -25,7 +28,10 @@ import {
   sameDraft,
 } from "./proposalModel";
 
-export type ProposalApi = Pick<RantaiApi, "requoteImageGeneration" | "createImageGeneration">;
+export type ProposalApi = Pick<
+  RantaiApi,
+  "requoteImageGeneration" | "createImageGeneration" | "declineImageGeneration"
+>;
 
 export interface ProposalState {
   draft: ImageDraft;
@@ -39,6 +45,10 @@ export interface ProposalState {
   priceChanged: boolean;
   /** The server no longer lets this proposal change or be approved. */
   closed: string | null;
+  declining: boolean;
+  declineError: string | null;
+  /** The server recorded the decline; nothing will be generated. */
+  declined: boolean;
   job: ImageGenerationDto | null;
 }
 
@@ -80,6 +90,9 @@ export function createProposalController(deps: ProposalDeps) {
     approveError: null,
     priceChanged: false,
     closed: deps.proposal.status === "proposed" ? null : CLOSED_COPY,
+    declining: false,
+    declineError: null,
+    declined: deps.proposal.status === "declined",
     job: null,
   };
   const listeners = new Set<() => void>();
@@ -90,6 +103,7 @@ export function createProposalController(deps: ProposalDeps) {
   let failed: { key: string; draft: string } | null = null;
   /** One key per quote: every retry of one approval is the same request to the server. */
   const approvalKeys = new Map<string, string>();
+  const declineKeys = new Map<ImageDeclineReason, string>();
 
   const set = (next: Partial<ProposalState>) => {
     if (disposed) return;
@@ -147,7 +161,7 @@ export function createProposalController(deps: ProposalDeps) {
         draft: state.draft,
         quote: state.quote,
         quoting: state.quoting || inFlight,
-        approving: state.approving,
+        approving: state.approving || state.declining,
         approved: state.job !== null,
       },
       now(),
@@ -162,7 +176,7 @@ export function createProposalController(deps: ProposalDeps) {
 
     /** Any edit re-prices after a pause; reverting to the quoted inputs needs no new quote. */
     edit(patch: Partial<ImageDraft>) {
-      if (state.closed || state.approving || state.job) return;
+      if (state.closed || state.approving || state.declining || state.job) return;
       let draft: ImageDraft = { ...state.draft, ...patch };
       if (patch.model && patch.model !== state.draft.model) {
         const caps = deps.models().find((m) => m.key === patch.model)?.capabilities;
@@ -206,11 +220,42 @@ export function createProposalController(deps: ProposalDeps) {
           void requote(true);
           return;
         }
+        if (proposalSettledReason(err) === "proposal_declined") {
+          set({ approving: false, declined: true, closed: CLOSED_COPY });
+          return;
+        }
         if (err instanceof ApiRequestError && err.status === 409) {
           set({ approving: false, closed: messageOf(err, CLOSED_COPY) });
           return;
         }
         set({ approving: false, approveError: messageOf(err, "Couldn’t start the image.") });
+      }
+    },
+
+    canDecline: () =>
+      !state.closed && !state.approving && !state.declining && !state.declined && !state.job,
+
+    /** Resolves `true` only for the click whose decline the server recorded. */
+    async decline(reason: ImageDeclineReason): Promise<boolean> {
+      if (state.closed || state.approving || state.declining || state.declined || state.job)
+        return false;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      const key = declineKeys.get(reason) ?? newKey();
+      declineKeys.set(reason, key);
+      set({ declining: true, declineError: null });
+      try {
+        const res = await deps.api.declineImageGeneration(deps.proposal.proposalId, reason, key);
+        const declined = res.status === "declined";
+        set({ declining: false, declined, closed: CLOSED_COPY });
+        return declined;
+      } catch (err) {
+        if (proposalSettledReason(err) === "proposal_approved") {
+          set({ declining: false, closed: "This image was already approved." });
+          return false;
+        }
+        set({ declining: false, declineError: messageOf(err, "Couldn’t skip the image.") });
+        return false;
       }
     },
 

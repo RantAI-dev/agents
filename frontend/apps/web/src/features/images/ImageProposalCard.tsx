@@ -4,7 +4,7 @@ import { useId } from "react";
 import { useResource } from "../../lib/resource";
 import { ImageJobStatus } from "./ImageJobStatus";
 import type { ProposalState } from "./proposalController";
-import { creditsLabel, isExpired, pickerOptions, sameDraft } from "./proposalModel";
+import { DECLINED_COPY, creditsLabel, isExpired, pickerOptions, sameDraft } from "./proposalModel";
 import { type ImageCardApi, useNowAfter, useProposalController } from "./useImageGeneration";
 
 interface Props {
@@ -13,13 +13,15 @@ interface Props {
   proposal: ImageProposalDto;
   /** Sends a normal chat message; `undefined` while the chat is busy. */
   ask?: ((text: string) => void) | undefined;
-  /** The person chose not to generate; `kind` says what they want instead. */
-  onSkip: (kind: "skip" | "useExisting") => void;
+  /** The server recorded the decline; `kind` says what the person wants instead. */
+  onDeclined: (kind: "skip" | "useExisting") => void;
 }
 
 function statusLine(s: ProposalState, expired: boolean): string {
   if (s.closed) return s.closed;
   if (s.approving) return "Starting…";
+  if (s.declining) return "Declining…";
+  if (s.declineError) return s.declineError;
   if (s.quoting) return "Updating the price…";
   if (s.quoteError) return s.quoteError;
   if (s.approveError) return s.approveError;
@@ -30,7 +32,7 @@ function statusLine(s: ProposalState, expired: boolean): string {
 }
 
 /** Everything the chosen model lets the person change, priced again on every edit. */
-export function ImageProposalCard({ api, chatId, proposal, ask, onSkip }: Props) {
+export function ImageProposalCard({ api, chatId, proposal, ask, onDeclined }: Props) {
   const [models, reloadModels] = useResource(() => api.listImageModels(), api);
   const list: readonly ImageModelDto[] = models.kind === "ready" ? models.data.data : [];
   const controller = useProposalController(api, chatId, proposal, list);
@@ -51,10 +53,17 @@ export function ImageProposalCard({ api, chatId, proposal, ask, onSkip }: Props)
     );
   }
 
+  if (s.declined) return <output className="img-job__status">{DECLINED_COPY}</output>;
+
+  const decline = (kind: "skip" | "useExisting") => {
+    void controller
+      .decline(kind === "skip" ? "skip" : "use_existing")
+      .then((ok) => ok && onDeclined(kind));
+  };
   const model = list.find((m) => m.key === s.draft.model);
   const caps = model?.capabilities;
   const expired = isExpired(s.quote, now);
-  const locked = Boolean(s.closed) || s.approving;
+  const locked = Boolean(s.closed) || s.approving || s.declining;
   const settings = s.draft.settings;
   const shown = sameDraft(s.draft, s.quote.draft) && !s.quoting;
   const line = statusLine(s, expired);
@@ -193,7 +202,11 @@ export function ImageProposalCard({ api, chatId, proposal, ask, onSkip }: Props)
 
       <output
         id={statusId}
-        className={s.quoteError || s.approveError ? "img-prop__line is-error" : "img-prop__line"}
+        className={
+          s.quoteError || s.approveError || s.declineError
+            ? "img-prop__line is-error"
+            : "img-prop__line"
+        }
         aria-live="polite"
       >
         {line}
@@ -201,10 +214,20 @@ export function ImageProposalCard({ api, chatId, proposal, ask, onSkip }: Props)
 
       <div className="img-actions img-actions--split">
         <div className="img-actions__secondary">
-          <Button size="sm" variant="ghost" disabled={!ask} onClick={() => onSkip("skip")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!ask || !controller.canDecline()}
+            onClick={() => decline("skip")}
+          >
             Continue without it
           </Button>
-          <Button size="sm" variant="ghost" disabled={!ask} onClick={() => onSkip("useExisting")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!ask || !controller.canDecline()}
+            onClick={() => decline("useExisting")}
+          >
             Use an existing image
           </Button>
         </div>

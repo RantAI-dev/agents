@@ -24,6 +24,10 @@ export type RequoteImageGenerationRequest = Schemas["RequoteImageGenerationReque
 export type ImageQuoteDto = Schemas["RequoteImageGenerationResponse"];
 export type AdminImageCatalogEntryDto = Schemas["AdminImageCatalogEntryDto"];
 export type AdminImageCatalogResponse = Schemas["AdminImageCatalogResponse"];
+export type AdminImageSettingsDto = Schemas["AdminImageGenerationSettingsDto"];
+/** An omitted field keeps the stored value; an explicit `null` clears it. */
+export type AdminImageSettingsUpdate = Schemas["AdminImageGenerationSettingsUpdateRequest"];
+export type ImageDeclineReason = Schemas["DeclineReason"];
 
 /** Display phases of a job; `generating` and `finalizing` are both `running`. */
 export type ImageJobPhase = "queued" | "generating" | "finalizing" | "done";
@@ -39,6 +43,15 @@ export function isImageJobTerminal(status: string): boolean {
 }
 
 /** The reason a `409` gave for refusing a quote that is no longer current; `null` for anything else. */
+/** Why a proposal refused a decline or an approval with `409`: it already went the other way. */
+export function proposalSettledReason(
+  err: unknown,
+): "proposal_declined" | "proposal_approved" | null {
+  if (!(err instanceof ApiRequestError) || err.status !== 409) return null;
+  const reason = err.details.reason;
+  return reason === "proposal_declined" || reason === "proposal_approved" ? reason : null;
+}
+
 export function staleQuoteReason(err: unknown): StaleQuoteReason | null {
   if (!(err instanceof ApiRequestError) || err.status !== 409) return null;
   const reason = err.details.reason;
@@ -92,13 +105,31 @@ export function createImageGenerationMethods(
           headers: { "Idempotency-Key": idempotencyKey },
         }),
       ),
+    /** Declines a proposal so it is never generated. Reuse `idempotencyKey` for every retry. */
+    declineImageGeneration: (
+      proposalId: string,
+      reason: ImageDeclineReason,
+      idempotencyKey: string,
+    ) =>
+      unwrap(
+        client.POST("/v1/image-generation-proposals/{id}/decline", {
+          params: { path: { id: proposalId } },
+          body: { reason },
+          headers: { "Idempotency-Key": idempotencyKey },
+        }),
+      ),
     getImageGeneration: (id: string) => unwrap(client.GET("/v1/image-generations/{id}", job(id))),
     cancelImageGeneration: (id: string) =>
       unwrap(client.POST("/v1/image-generations/{id}/cancel", job(id))),
     /** The job's owner-only output route (`assetThumbnailUrl`) as a URL an `<img>` can load. */
     imageGenerationOutputUrl: (path: string) => absoluteUrl(path),
-    /** Every catalog entry, disabled ones included, with the workspace caps. */
+    /** Every catalog entry, disabled ones included. */
     listAdminImageModels: () => unwrap(client.GET("/v1/admin/image-models")),
+    /** Workspace caps, fallback order and default settings. */
+    getAdminImageSettings: () => unwrap(client.GET("/v1/admin/image-generation/settings")),
+    updateAdminImageSettings: (body: AdminImageSettingsUpdate) =>
+      unwrap(client.PUT("/v1/admin/image-generation/settings", { body })),
+    /** Only the model's own flags; workspace settings have their own route. */
     updateAdminImageModel: (key: string, body: AdminUpdateImageModelRequest) =>
       rawJson<AdminImageModelDto>(imageModelPath(key), {
         method: "PUT",

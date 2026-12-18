@@ -1,23 +1,27 @@
 import type {
   AdminImageCatalogEntryDto,
   AdminImageCatalogResponse,
-  AdminUpdateImageModelRequest,
+  AdminImageSettingsDto,
 } from "@rantai/api-client";
 import { Button, Card, EmptyState, SelectMenu, Switch } from "@rantai/ui";
 import { useEffect, useId, useState } from "react";
-import type { RantaiApi } from "../../lib/api";
 import { failureCopy, useResource } from "../../lib/resource";
 import { useSaveStatus } from "../admin/saveStatus";
 import { NoAccess, Skeleton } from "../admin/sections/LiveState";
 import { SaveError, SaveIndicator } from "../admin/sections/SaveFeedback";
+import {
+  type AdminImageApi,
+  type CapField as CapKey,
+  capFromText,
+  imageAdminWrites,
+  moveInFallback,
+} from "./imageAdmin";
 import { costTierLabel } from "./proposalModel";
 import "./images.css";
 
-type AdminImageApi = Pick<RantaiApi, "listAdminImageModels" | "updateAdminImageModel">;
-
-/** The toggle's write. A disabled model leaves the picker and the chat model's tool at once. */
-export function setImageModelEnabled(api: AdminImageApi, key: string, on: boolean) {
-  return api.updateAdminImageModel(key, { isEnabled: on });
+interface AdminImageState {
+  catalog: AdminImageCatalogResponse;
+  settings: AdminImageSettingsDto;
 }
 
 const ORDINALS = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th"];
@@ -31,20 +35,16 @@ function CapField({
   label: string;
   value: number | null | undefined;
   disabled: boolean;
-  onSave: (n: number) => void;
+  /** `null` clears the cap. */
+  onSave: (n: number | null) => void;
 }) {
   const id = useId();
   const [text, setText] = useState(value == null ? "" : String(value));
   useEffect(() => setText(value == null ? "" : String(value)), [value]);
   const commit = () => {
-    const digits = text.replace(/\D/g, "");
-    if (!digits) {
-      // The server keeps a cap once set; an empty box goes back to it rather than pretending.
-      setText(value == null ? "" : String(value));
-      return;
-    }
-    const n = Number(digits);
-    if (n !== value) onSave(n);
+    const n = capFromText(text);
+    setText(n === null ? "" : String(n));
+    if (n !== (value ?? null)) onSave(n);
   };
   return (
     <label className="img-field" htmlFor={id}>
@@ -68,22 +68,35 @@ function CapField({
 
 /** Which image models members may use, the default and fallback order, and the credit caps. */
 export function ImageModelsCard({ api }: { api: AdminImageApi }) {
-  const [res, reload] = useResource(() => api.listAdminImageModels(), api);
-  const [catalog, setCatalog] = useState<AdminImageCatalogResponse | null>(null);
+  const [res, reload] = useResource(async (): Promise<AdminImageState> => {
+    const [catalog, settings] = await Promise.all([
+      api.listAdminImageModels(),
+      api.getAdminImageSettings(),
+    ]);
+    return { catalog, settings };
+  }, api);
+  const [state, setState] = useState<AdminImageState | null>(null);
   const save = useSaveStatus();
+  const writes = imageAdminWrites(api);
   useEffect(() => {
-    if (res.kind === "ready") setCatalog(res.data);
+    if (res.kind === "ready") setState(res.data);
   }, [res]);
 
-  const patch = async (key: string, body: AdminUpdateImageModelRequest) => {
-    if (await save.run(() => api.updateAdminImageModel(key, body))) reload();
+  const saveModel = async (write: () => Promise<unknown>) => {
+    if (await save.run(write)) reload();
+  };
+  const saveSettings = async (write: () => Promise<AdminImageSettingsDto>) => {
+    const settings = await save.run(write);
+    if (settings) setState((s) => (s ? { ...s, settings } : s));
   };
 
-  const entries = catalog?.data ?? [];
+  const entries = state?.catalog.data ?? [];
   const enabled = entries.filter((e) => e.enabled && e.isEnabled);
+  const enabledKeys = enabled.map((e) => e.key);
   const defaultKey = enabled.find((e) => e.isDefault)?.key;
-  // Caps belong to the workspace; the route takes any catalog key to carry them.
-  const capsKey = defaultKey ?? entries[0]?.key;
+  const order = (state?.settings.fallbackOrder ?? []).filter((k) => enabledKeys.includes(k));
+  const setCap = (field: CapKey) => (n: number | null) =>
+    void saveSettings(() => writes.setCap(field, n));
 
   return (
     <Card
@@ -93,9 +106,9 @@ export function ImageModelsCard({ api }: { api: AdminImageApi }) {
       actions={<SaveIndicator state={save.state} />}
     >
       <SaveError message={save.error} onDismiss={save.dismissError} />
-      {!catalog && res.kind === "loading" ? (
+      {!state && res.kind === "loading" ? (
         <Skeleton what="image models" />
-      ) : !catalog && res.kind === "error" ? (
+      ) : !state && res.kind === "error" ? (
         res.reason === "forbidden" ? (
           <NoAccess icon="image" what="image models" />
         ) : (
@@ -106,13 +119,13 @@ export function ImageModelsCard({ api }: { api: AdminImageApi }) {
             </Button>
           </div>
         )
-      ) : catalog && entries.length === 0 ? (
+      ) : state && entries.length === 0 ? (
         <EmptyState
           icon="image"
           title="No image models in this deployment"
           description="Image generation stays off until a provider is configured."
         />
-      ) : catalog ? (
+      ) : state ? (
         <>
           {enabled.length === 0 ? (
             <output className="img-note">
@@ -127,7 +140,7 @@ export function ImageModelsCard({ api }: { api: AdminImageApi }) {
                 display={defaultKey ? undefined : "Choose a default"}
                 options={enabled.map((e) => ({ value: e.key, label: e.displayName }))}
                 disabled={save.saving}
-                onChange={(key) => void patch(key, { isDefault: true })}
+                onChange={(key) => void saveModel(() => writes.setDefault(key))}
               />
             </div>
           )}
@@ -137,23 +150,29 @@ export function ImageModelsCard({ api }: { api: AdminImageApi }) {
                 key={e.key}
                 entry={e}
                 enabledCount={enabled.length}
+                position={order.indexOf(e.key) + 1 || null}
                 disabled={save.saving}
-                onPatch={(body) => void patch(e.key, body)}
+                onToggle={(on) => void saveModel(() => writes.setEnabled(e.key, on))}
+                onPosition={(at) =>
+                  void saveSettings(() =>
+                    writes.setFallback(moveInFallback(order, e.key, at, enabledKeys)),
+                  )
+                }
               />
             ))}
           </ul>
           <div className="img-caps">
             <CapField
               label="Per-job cap (credits)"
-              value={catalog.perJobCreditCap}
-              disabled={save.saving || !capsKey}
-              onSave={(n) => capsKey && void patch(capsKey, { perJobCreditCap: n })}
+              value={state.settings.perJobCreditCap}
+              disabled={save.saving}
+              onSave={setCap("perJobCreditCap")}
             />
             <CapField
               label="Monthly cap (credits)"
-              value={catalog.monthlyCreditCap}
-              disabled={save.saving || !capsKey}
-              onSave={(n) => capsKey && void patch(capsKey, { monthlyCreditCap: n })}
+              value={state.settings.monthlyCreditCap}
+              disabled={save.saving}
+              onSave={setCap("monthlyCreditCap")}
             />
           </div>
         </>
@@ -165,17 +184,22 @@ export function ImageModelsCard({ api }: { api: AdminImageApi }) {
 function ModelRow({
   entry: e,
   enabledCount,
+  position,
   disabled,
-  onPatch,
+  onToggle,
+  onPosition,
 }: {
   entry: AdminImageCatalogEntryDto;
   enabledCount: number;
+  /** 1-based place in the workspace fallback order; `null` when not a fallback. */
+  position: number | null;
   disabled: boolean;
-  onPatch: (body: AdminUpdateImageModelRequest) => void;
+  onToggle: (on: boolean) => void;
+  onPosition: (at: number | null) => void;
 }) {
   const available = e.isEnabled;
   const on = e.enabled && available;
-  const slots = Math.max(enabledCount, e.fallbackOrder ?? 0, 1);
+  const slots = Math.max(enabledCount, 1);
   return (
     <li className="img-model">
       <div>
@@ -196,7 +220,7 @@ function ModelRow({
         checked={on}
         disabled={disabled || !available}
         label={`Allow ${e.displayName}`}
-        onCheckedChange={(next) => onPatch({ isEnabled: next })}
+        onCheckedChange={onToggle}
       />
       {on ? (
         <div className="img-model__extra">
@@ -204,16 +228,13 @@ function ModelRow({
           <SelectMenu
             ariaLabel={`Fallback order for ${e.displayName}`}
             variant="inline"
-            value={e.fallbackOrder == null ? "none" : String(e.fallbackOrder)}
+            value={position === null ? "none" : String(position)}
             options={[
-              // The server keeps an order once set, so "None" is offered only before one is.
-              ...(e.fallbackOrder == null ? [{ value: "none", label: "None" }] : []),
+              { value: "none", label: "None" },
               ...ORDINALS.slice(0, slots).map((label, i) => ({ value: String(i + 1), label })),
             ]}
             disabled={disabled}
-            onChange={(v) => {
-              if (v !== "none") onPatch({ fallbackOrder: Number(v) });
-            }}
+            onChange={(v) => onPosition(v === "none" ? null : Number(v))}
           />
         </div>
       ) : null}

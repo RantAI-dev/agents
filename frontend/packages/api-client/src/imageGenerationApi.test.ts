@@ -4,6 +4,7 @@ import {
   decodeChatFrame,
   imageModelPath,
   isImageJobTerminal,
+  proposalSettledReason,
   staleQuoteReason,
 } from "./index";
 
@@ -86,10 +87,6 @@ describe("image generation client", () => {
         key: "openrouter/google/gemini-3.1-flash-image",
         isEnabled: false,
         isDefault: false,
-        fallbackOrder: null,
-        perJobCreditCap: null,
-        monthlyCreditCap: null,
-        defaultSettings: {},
       }),
     );
     await api.updateAdminImageModel("openrouter/google/gemini-3.1-flash-image", {
@@ -101,6 +98,61 @@ describe("image generation client", () => {
     );
     expect(seen[0]?.body).toEqual({ isEnabled: false });
     expect(imageModelPath("a b/c?d")).toBe("/v1/admin/image-models/a%20b/c%3Fd");
+  });
+
+  test("decline_sends_its_key_and_reason_to_the_proposal_decline_route", async () => {
+    const { api, seen } = mock(() => json({ proposalId: "p-1", status: "declined" }));
+    const res = await api.declineImageGeneration("p-1", "use_existing", "decline-key-1");
+    expect(res.status).toBe("declined");
+    expect(seen).toEqual([
+      {
+        url: "https://app.example.test/v1/image-generation-proposals/p-1/decline",
+        method: "POST",
+        idempotencyKey: "decline-key-1",
+        body: { reason: "use_existing" },
+      },
+    ]);
+  });
+
+  test("proposal_settled_reason_reads_only_a_409_with_a_known_reason", async () => {
+    const reply = (status: number, reason: string) =>
+      mock(() =>
+        json(
+          { error: { code: "conflict", message: "x", requestId: "r", details: { reason } } },
+          status,
+        ),
+      ).api.declineImageGeneration("p", "skip", "k");
+    const reasonOf = (p: Promise<unknown>) => p.then(() => "ok", proposalSettledReason);
+    expect(await reasonOf(reply(409, "proposal_approved"))).toBe("proposal_approved");
+    expect(await reasonOf(reply(409, "proposal_declined"))).toBe("proposal_declined");
+    expect(await reasonOf(reply(409, "quote_expired"))).toBeNull();
+    expect(await reasonOf(reply(400, "proposal_approved"))).toBeNull();
+  });
+
+  test("workspace_settings_use_their_route_and_keep_explicit_nulls", async () => {
+    const settings = {
+      perJobCreditCap: null,
+      monthlyCreditCap: 5000,
+      defaultSettings: {},
+      fallbackOrder: ["tokenhub/hy-image-v3.5"],
+    };
+    const { api, seen } = mock(() => json(settings));
+    expect(await api.getAdminImageSettings()).toEqual(settings);
+    await api.updateAdminImageSettings({ perJobCreditCap: null });
+    await api.updateAdminImageSettings({ fallbackOrder: null });
+    expect(seen.map((s) => [s.method, s.url, s.body])).toEqual([
+      ["GET", "https://app.example.test/v1/admin/image-generation/settings", null],
+      [
+        "PUT",
+        "https://app.example.test/v1/admin/image-generation/settings",
+        { perJobCreditCap: null },
+      ],
+      [
+        "PUT",
+        "https://app.example.test/v1/admin/image-generation/settings",
+        { fallbackOrder: null },
+      ],
+    ]);
   });
 
   test("default_image_model_can_be_set_and_cleared", async () => {
