@@ -1,4 +1,4 @@
-import type { ChatStreamEvent, McpApprovalRequest } from "@rantai/api-client";
+import type { ChatStreamEvent, ImageProposalDto, McpApprovalRequest } from "@rantai/api-client";
 
 /** One tool step of an agent turn, built from `tool_call` then `tool_result`. */
 export interface ToolCallTrace {
@@ -9,6 +9,7 @@ export interface ToolCallTrace {
   summary?: string;
   elapsedMs?: number;
   approvalRequest?: McpApprovalRequest;
+  imageProposal?: ImageProposalDto;
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -51,6 +52,7 @@ export function applyToolEvent(
     ...(event.summary !== undefined ? { summary: event.summary } : {}),
     ...(event.elapsedMs !== undefined ? { elapsedMs: event.elapsedMs } : {}),
     ...(event.approvalRequest !== undefined ? { approvalRequest: event.approvalRequest } : {}),
+    ...(event.imageProposal !== undefined ? { imageProposal: event.imageProposal } : {}),
   });
   if (!calls.some((c) => c.callId === event.callId)) {
     return [...calls, settle({ callId: event.callId, name: event.name ?? "", status: "running" })];

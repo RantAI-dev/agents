@@ -12,6 +12,7 @@ import { useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
 import { agentGlyph } from "../agents/aiDraft";
 import { offSwitchFor, useOffAgents } from "../agents/useOffAgents";
+import { imageHandlers } from "../images/ImageGenerationCard";
 import { KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import type { PromptBriefInput } from "../prisms/PrismsGallery";
@@ -66,9 +67,8 @@ import {
   isWorkspaceViewBlocked,
   loadWorkspaceExtras,
 } from "./workspaceFeatures";
-import * as url from "./workspaceUrl";
-
 import type { WorkspaceShellProps } from "./workspaceShellProps";
+import * as url from "./workspaceUrl";
 export type { WorkspaceShellProps } from "./workspaceShellProps";
 
 export function WorkspaceShell({
@@ -505,6 +505,7 @@ export function WorkspaceShell({
               return executed;
             }}
             onDenyTool={(req) => denyToolRequest(api, req)}
+            imageGeneration={imageHandlers(api, thread, send)}
             onScore={answer.scorerIn(thread)}
             onSwitchAgent={agentSwitch.onSwitchAgent}
             offSwitch={(id) => offSwitchFor(off, id, defaultJustChat?.id)}
