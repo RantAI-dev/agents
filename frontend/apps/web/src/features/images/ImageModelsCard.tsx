@@ -119,7 +119,7 @@ export function ImageModelsCard({ api }: { api: AdminImageApi }) {
               Image generation is off. Turn on a model below to let members create images in chat.
             </output>
           ) : (
-            <div className="img-field img-field--wide">
+            <div className="img-field img-default">
               <span className="img-field__label">Workspace default</span>
               <SelectMenu
                 ariaLabel="Workspace default image model"

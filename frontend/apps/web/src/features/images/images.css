@@ -179,6 +179,12 @@
 .img-models {
   display: flex;
   flex-direction: column;
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+.img-default {
+  max-width: 320px;
 }
 .img-model {
   display: grid;
