@@ -6,7 +6,7 @@
 //! while the job runs discards the staged bytes instead of making them deliverable.
 
 use agents_db::DbPool;
-use agents_kernel::TenantId;
+use agents_kernel::{ErrorCode, TenantId};
 use agents_motion::image_normalize::{
     ImageFormat, ImageHeader, NormalizeError, NormalizedImage, inspect_image, normalize_image,
     normalize_png_rendition,
@@ -18,10 +18,15 @@ use tracing::instrument;
 use uuid::Uuid;
 
 use crate::WorkerError;
-use crate::queue::{QueuedJob, complete_job, dequeue_next_fair};
+use crate::queue::{QueuedJob, complete_job, dequeue_next_fair, fail_job, requeue_job};
 
 /// Job kind enqueued when a chat message registers an image asset.
 pub const ASSET_NORMALIZE_JOB_KIND: &str = "asset.normalize";
+
+/// Total attempts before a transient failure becomes terminal (initial try + three retries).
+pub const ASSET_MAX_ATTEMPTS: i32 = 4;
+/// Backoff after attempts 1, 2 and 3 before the next claim.
+pub const ASSET_RETRY_BACKOFF_SECS: [i64; 3] = [30, 120, 600];
 
 const LEASE_SECS: i64 = 300;
 const ASSET_LEASE_SECONDS: i32 = 300;
@@ -48,7 +53,51 @@ fn payload_asset_id(payload: &Value) -> Option<Uuid> {
         .and_then(|value| Uuid::parse_str(value).ok())
 }
 
-fn source_is_failed(code: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssetFailure {
+    Permanent(&'static str),
+    Transient(&'static str),
+}
+
+impl AssetFailure {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Permanent(code) | Self::Transient(code) => code,
+        }
+    }
+
+    const fn is_transient(self) -> bool {
+        matches!(self, Self::Transient(_))
+    }
+
+    fn from_normalize(error: NormalizeError) -> Self {
+        if matches!(error, NormalizeError::SandboxUnavailable) {
+            Self::Transient("sandbox_unavailable")
+        } else {
+            Self::Permanent(error.code())
+        }
+    }
+
+    fn from_container(code: &'static str) -> Self {
+        match code {
+            "sandbox_unavailable" => Self::Transient("sandbox_unavailable"),
+            "unsupported_media_type" => Self::Permanent("unsupported_media_type"),
+            "malformed_media" => Self::Permanent("malformed_media"),
+            "animated_media" => Self::Permanent("animated_media"),
+            "payload_too_large" => Self::Permanent("payload_too_large"),
+            "decode_failed" => Self::Permanent("decode_failed"),
+            "encode_failed" => Self::Permanent("encode_failed"),
+            _ => Self::Transient("internal"),
+        }
+    }
+}
+
+fn retry_backoff_secs(attempts: i32) -> Option<i64> {
+    let index = usize::try_from(attempts.checked_sub(1)?).ok()?;
+    ASSET_RETRY_BACKOFF_SECS.get(index).copied()
+}
+
+fn known_failure_code(code: &str) -> bool {
     matches!(
         code,
         "unsupported_media_type"
@@ -61,6 +110,7 @@ fn source_is_failed(code: &str) -> bool {
             | "source_changed"
             | "incognito_source"
             | "sandbox_unavailable"
+            | "internal"
     )
 }
 
@@ -69,36 +119,36 @@ fn direct_dev_ffmpeg_enabled() -> bool {
         && std::env::var("RANTAI_ASSET_DIRECT_FFMPEG").ok().as_deref() == Some("1")
 }
 
+async fn normalize_blocking<F>(work: F) -> Result<NormalizedImage, AssetFailure>
+where
+    F: FnOnce() -> Result<NormalizedImage, NormalizeError> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => result.map_err(AssetFailure::from_normalize),
+        Err(_) => Err(AssetFailure::Transient("internal")),
+    }
+}
+
 async fn normalize_asset_image(
     bytes: Vec<u8>,
     job_id: &str,
     attempt: i32,
-) -> Result<NormalizedImage, NormalizeError> {
-    let header = inspect_image(&bytes)?;
+) -> Result<NormalizedImage, AssetFailure> {
+    let header = inspect_image(&bytes).map_err(AssetFailure::from_normalize)?;
     match header.format {
-        ImageFormat::Png => tokio::task::spawn_blocking(move || normalize_image(&bytes))
-            .await
-            .map_err(|_| NormalizeError::DecodeFailed)?,
+        ImageFormat::Png => normalize_blocking(move || normalize_image(&bytes)).await,
         ImageFormat::Jpeg | ImageFormat::Webp => {
             let container =
                 super::motion::normalize_media_in_boundary(&bytes, job_id, attempt).await;
             match container {
                 Ok(png) => {
                     let orientation = header.orientation;
-                    tokio::task::spawn_blocking(move || normalize_png_rendition(&png, orientation))
-                        .await
-                        .map_err(|_| NormalizeError::DecodeFailed)?
+                    normalize_blocking(move || normalize_png_rendition(&png, orientation)).await
                 }
                 Err("sandbox_unavailable") if direct_dev_ffmpeg_enabled() => {
-                    tokio::task::spawn_blocking(move || normalize_image(&bytes))
-                        .await
-                        .map_err(|_| NormalizeError::DecodeFailed)?
+                    normalize_blocking(move || normalize_image(&bytes)).await
                 }
-                Err(code) => Err(match code {
-                    "sandbox_unavailable" => NormalizeError::SandboxUnavailable,
-                    "encode_failed" => NormalizeError::EncodeFailed,
-                    _ => NormalizeError::DecodeFailed,
-                }),
+                Err(code) => Err(AssetFailure::from_container(code)),
             }
         }
     }
@@ -145,39 +195,78 @@ pub(crate) async fn execute_asset_job(
         return Ok(());
     };
     let Some(source_id) = source_id else {
-        finish_failed(pool, tenant, asset_id, "source_missing").await?;
-        let _ = complete_job(pool, job.id, job.attempts).await?;
-        return Ok(());
+        return fail_asset_job(
+            pool,
+            tenant,
+            asset_id,
+            job,
+            AssetFailure::Permanent("source_missing"),
+        )
+        .await;
     };
 
-    let source = load_source(pool, tenant, source_kind.as_str(), source_id, &expected_sha).await?;
-    let Some(source) = source else {
-        finish_failed(pool, tenant, asset_id, "source_missing").await?;
-        let _ = complete_job(pool, job.id, job.attempts).await?;
-        return Ok(());
-    };
+    let source =
+        match load_source(pool, tenant, source_kind.as_str(), source_id, &expected_sha).await? {
+            SourceLookup::Found(source) => source,
+            SourceLookup::Incognito => {
+                return fail_asset_job(
+                    pool,
+                    tenant,
+                    asset_id,
+                    job,
+                    AssetFailure::Permanent("incognito_source"),
+                )
+                .await;
+            }
+            SourceLookup::Missing => {
+                return fail_asset_job(
+                    pool,
+                    tenant,
+                    asset_id,
+                    job,
+                    AssetFailure::Permanent("source_missing"),
+                )
+                .await;
+            }
+        };
 
     let bytes = match store.get(&source.object_key).await {
         Ok(bytes) => bytes,
+        Err(error) if error.code == ErrorCode::NotFound => {
+            return fail_asset_job(
+                pool,
+                tenant,
+                asset_id,
+                job,
+                AssetFailure::Permanent("source_missing"),
+            )
+            .await;
+        }
         Err(_) => {
-            finish_failed(pool, tenant, asset_id, "source_missing").await?;
-            let _ = complete_job(pool, job.id, job.attempts).await?;
-            return Ok(());
+            return fail_asset_job(
+                pool,
+                tenant,
+                asset_id,
+                job,
+                AssetFailure::Transient("internal"),
+            )
+            .await;
         }
     };
     if sha256_hex(&bytes) != expected_sha || sha256_hex(&bytes) != source.sha256 {
-        finish_failed(pool, tenant, asset_id, "source_changed").await?;
-        let _ = complete_job(pool, job.id, job.attempts).await?;
-        return Ok(());
+        return fail_asset_job(
+            pool,
+            tenant,
+            asset_id,
+            job,
+            AssetFailure::Permanent("source_changed"),
+        )
+        .await;
     }
 
     let normalized = match normalize_asset_image(bytes, &job.id.to_string(), job.attempts).await {
         Ok(normalized) => normalized,
-        Err(error) => {
-            finish_failed(pool, tenant, asset_id, error.code()).await?;
-            let _ = complete_job(pool, job.id, job.attempts).await?;
-            return Ok(());
-        }
+        Err(error) => return fail_asset_job(pool, tenant, asset_id, job, error).await,
     };
 
     let canonical_key = format!("tenants/{tenant_uuid}/assets/{asset_id}/canonical.png");
@@ -186,14 +275,31 @@ pub(crate) async fn execute_asset_job(
         .put(&canonical_key, &normalized.canonical_png, "image/png")
         .await
         .is_err()
-        || store
-            .put(&thumbnail_key, &normalized.thumbnail_png, "image/png")
-            .await
-            .is_err()
     {
-        finish_failed(pool, tenant, asset_id, "internal").await?;
-        let _ = complete_job(pool, job.id, job.attempts).await?;
-        return Ok(());
+        cleanup_staged_objects(store, &canonical_key, &thumbnail_key).await;
+        return fail_asset_job(
+            pool,
+            tenant,
+            asset_id,
+            job,
+            AssetFailure::Transient("internal"),
+        )
+        .await;
+    }
+    if store
+        .put(&thumbnail_key, &normalized.thumbnail_png, "image/png")
+        .await
+        .is_err()
+    {
+        cleanup_staged_objects(store, &canonical_key, &thumbnail_key).await;
+        return fail_asset_job(
+            pool,
+            tenant,
+            asset_id,
+            job,
+            AssetFailure::Transient("internal"),
+        )
+        .await;
     }
 
     let mut tx = pool.begin_tenant(tenant, Some(job.principal_id)).await?;
@@ -207,15 +313,13 @@ pub(crate) async fn execute_asset_job(
     .await?;
     let Some((status, revoked_at)) = current else {
         tx.commit().await?;
-        let _ = store.delete(&canonical_key).await;
-        let _ = store.delete(&thumbnail_key).await;
+        cleanup_staged_objects(store, &canonical_key, &thumbnail_key).await;
         let _ = complete_job(pool, job.id, job.attempts).await?;
         return Ok(());
     };
     if revoked_at.is_some() || status == "revoked" {
         tx.commit().await?;
-        let _ = store.delete(&canonical_key).await;
-        let _ = store.delete(&thumbnail_key).await;
+        cleanup_staged_objects(store, &canonical_key, &thumbnail_key).await;
         let _ = complete_job(pool, job.id, job.attempts).await?;
         return Ok(());
     }
@@ -281,13 +385,19 @@ fn thumbnail_dimensions(width: u32, height: u32) -> (i32, i32) {
     (scaled_w, scaled_h)
 }
 
+enum SourceLookup {
+    Found(SourceRow),
+    Missing,
+    Incognito,
+}
+
 async fn load_source(
     pool: &DbPool,
     tenant: TenantId,
     source_kind: &str,
     source_id: Uuid,
     expected_sha: &str,
-) -> Result<Option<SourceRow>, WorkerError> {
+) -> Result<SourceLookup, WorkerError> {
     let mut tx = pool.begin_tenant(tenant, None).await?;
     let row: Option<(String, String, bool)> = match source_kind {
         "chat_attachment" => {
@@ -317,12 +427,12 @@ async fn load_source(
     };
     tx.commit().await?;
     let Some((object_key, sha256, is_incognito)) = row else {
-        return Ok(None);
+        return Ok(SourceLookup::Missing);
     };
     if is_incognito {
-        return Ok(None);
+        return Ok(SourceLookup::Incognito);
     }
-    Ok(Some(SourceRow {
+    Ok(SourceLookup::Found(SourceRow {
         object_key,
         sha256: if sha256.is_empty() {
             expected_sha.to_owned()
@@ -332,13 +442,52 @@ async fn load_source(
     }))
 }
 
+async fn cleanup_staged_objects(store: &ObjectStore, canonical_key: &str, thumbnail_key: &str) {
+    let _ = store.delete(canonical_key).await;
+    let _ = store.delete(thumbnail_key).await;
+}
+
+async fn fail_asset_job(
+    pool: &DbPool,
+    tenant: TenantId,
+    asset_id: Uuid,
+    job: &QueuedJob,
+    failure: AssetFailure,
+) -> Result<(), WorkerError> {
+    if failure.is_transient()
+        && let Some(backoff_secs) = retry_backoff_secs(job.attempts)
+    {
+        if requeue_job(pool, job.id, job.attempts, backoff_secs).await? {
+            let mut tx = pool.begin_tenant(tenant, None).await?;
+            sqlx::query(
+                "UPDATE assets SET lease_until = NULL, updated_at = now() \
+                 WHERE tenant_id = $1 AND id = $2 AND status = 'pending' \
+                   AND revoked_at IS NULL",
+            )
+            .bind(tenant.as_uuid())
+            .bind(asset_id)
+            .execute(tx.conn())
+            .await?;
+            tx.commit().await?;
+        }
+        return Ok(());
+    }
+    finish_failed(pool, tenant, asset_id, failure.code()).await?;
+    if failure.is_transient() {
+        let _ = fail_job(pool, job.id, job.attempts).await?;
+    } else {
+        let _ = complete_job(pool, job.id, job.attempts).await?;
+    }
+    Ok(())
+}
+
 async fn finish_failed(
     pool: &DbPool,
     tenant: TenantId,
     asset_id: Uuid,
     code: &str,
 ) -> Result<(), WorkerError> {
-    let failure = if source_is_failed(code) {
+    let failure = if known_failure_code(code) {
         code
     } else {
         "internal"

@@ -31,6 +31,8 @@ pub enum WorkerError {
     Sqlx(#[from] sqlx::Error),
     #[error("lease duration must be positive")]
     InvalidLeaseDuration,
+    #[error("retry backoff must be positive")]
+    InvalidBackoffDuration,
     #[error("object storage is not configured: {0}")]
     StoreNotConfigured(String),
     #[error("object storage could not be read: {0}")]

@@ -236,6 +236,39 @@ pub async fn complete_locked_job(
     Ok(affected > 0)
 }
 
+/// Requeues a running job after a transient failure, fenced on `attempts` like [`complete_job`]
+/// and [`fail_job`]: returns `false` if the lease was already lost to a newer attempt.
+///
+/// The job becomes claimable again at `now() + backoff_secs`; its attempts counter is left intact so
+/// the next claim increments it and the caller can bound retries.
+///
+/// # Errors
+/// Returns [`WorkerError::InvalidBackoffDuration`] for a non-positive backoff, otherwise a database
+/// error.
+#[instrument(skip_all, fields(job_id = %job_id))]
+pub async fn requeue_job(
+    pool: &DbPool,
+    job_id: Uuid,
+    attempts: i32,
+    backoff_secs: i64,
+) -> Result<bool, WorkerError> {
+    if backoff_secs <= 0 {
+        return Err(WorkerError::InvalidBackoffDuration);
+    }
+    let affected = sqlx::query(
+        "UPDATE jobs SET status = 'queued', lease_until = NULL, \
+         run_after = now() + (($3::bigint)::double precision * INTERVAL '1 second') \
+         WHERE id = $1 AND status = 'running' AND attempts = $2",
+    )
+    .bind(job_id)
+    .bind(attempts)
+    .bind(backoff_secs)
+    .execute(pool.raw_pool())
+    .await?
+    .rows_affected();
+    Ok(affected > 0)
+}
+
 /// Marks a running job as failed. Fenced on `attempts`, like [`complete_job`]: returns `false`
 /// if the lease was already lost to a newer attempt.
 ///

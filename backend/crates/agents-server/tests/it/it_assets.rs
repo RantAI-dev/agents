@@ -167,7 +167,7 @@ pub(crate) async fn setup(label: &str) -> TestResult<Option<Env>> {
     }))
 }
 
-async fn upload_png(app: &Router, token: &str, incognito: bool) -> TestResult<Uuid> {
+pub(crate) async fn upload_png(app: &Router, token: &str, incognito: bool) -> TestResult<Uuid> {
     let res = call(
         app,
         Method::POST,
@@ -186,7 +186,12 @@ async fn upload_png(app: &Router, token: &str, incognito: bool) -> TestResult<Uu
     id(&value)
 }
 
-async fn post_message(app: &Router, token: &str, chat: Uuid, body: Value) -> TestResult<()> {
+pub(crate) async fn post_message(
+    app: &Router,
+    token: &str,
+    chat: Uuid,
+    body: Value,
+) -> TestResult<()> {
     let res = call(
         app,
         Method::POST,

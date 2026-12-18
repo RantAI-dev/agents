@@ -6,8 +6,8 @@
 )]
 use crate::common::*;
 use crate::it_assets::{
-    TINY_PNG, TestResult, confirm_token, drain_asset_jobs, principal, promote, seed_prism_version,
-    setup,
+    Env, TINY_PNG, TestResult, confirm_token, drain_asset_jobs, post_message, principal, promote,
+    seed_prism_version, setup, upload_png,
 };
 
 use agents_server::AppState;
@@ -689,4 +689,237 @@ async fn seed_pinned_asset(
     .execute(tx.conn())
     .await?;
     Ok((asset_id, rendition_id, digest))
+}
+
+async fn asset_job_fixture(env: &Env, label: &str) -> TestResult<(Uuid, Uuid)> {
+    let chat: Value = json_expect(
+        &env.app,
+        Method::POST,
+        "/v1/chats",
+        &env.owner_token,
+        Some(json!({"title": label})),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let chat_id = id(&chat)?;
+    let attachment = upload_png(&env.app, &env.owner_token, false).await?;
+    post_message(
+        &env.app,
+        &env.owner_token,
+        chat_id,
+        json!({"content": "Normalize this image", "attachmentIds": [attachment]}),
+    )
+    .await?;
+    let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+    let (asset_id, job_id): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT a.id, j.id FROM assets a          JOIN jobs j ON j.tenant_id = a.tenant_id AND j.kind = 'asset.normalize' \
+           AND (j.payload->>'assetId')::uuid = a.id          WHERE a.tenant_id = $1 AND a.source_kind = 'chat_attachment' AND a.source_id = $2",
+    )
+    .bind(env.tenant.as_uuid())
+    .bind(attachment)
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok((asset_id, job_id))
+}
+
+fn block_asset_puts(env: &Env) -> TestResult<std::path::PathBuf> {
+    let blocker = env
+        .storage_dir
+        .join(format!("tenants/{}/assets", env.tenant.as_uuid()));
+    std::fs::write(&blocker, b"not a directory")?;
+    Ok(blocker)
+}
+
+async fn asset_and_job_state(
+    env: &Env,
+    asset_id: Uuid,
+    job_id: Uuid,
+) -> TestResult<(
+    String,
+    String,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    i32,
+    bool,
+)> {
+    let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+    let (asset_status, asset_failure, asset_lease): (
+        String,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT status, failure_code, lease_until FROM assets WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(env.tenant.as_uuid())
+    .bind(asset_id)
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let (job_status, attempts, run_after_future, job_lease): (
+        String,
+        i32,
+        bool,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT status, attempts, run_after > now(), lease_until FROM jobs WHERE id = $1",
+    )
+    .bind(job_id)
+    .fetch_one(env.maint.raw_pool())
+    .await?;
+    Ok((
+        asset_status,
+        job_status,
+        asset_failure,
+        job_lease.or(asset_lease),
+        attempts,
+        run_after_future,
+    ))
+}
+
+#[tokio::test]
+async fn transient_asset_failure_requeues_with_backoff_and_recovers() -> TestResult {
+    let Some(env) = setup("assets-transient-retry").await? else {
+        return Ok(());
+    };
+    let (asset_id, job_id) = asset_job_fixture(&env, "Transient retry").await?;
+    let blocker = block_asset_puts(&env)?;
+    assert!(
+        agents_worker::assets::run_next_asset_normalization_job(
+            &env.maint,
+            &env.store,
+            Some(env.tenant),
+        )
+        .await?
+    );
+    let (asset_status, job_status, asset_failure, lease, attempts, future) =
+        asset_and_job_state(&env, asset_id, job_id).await?;
+    assert_eq!(
+        asset_status, "pending",
+        "asset must stay processing while retrying"
+    );
+    assert!(asset_failure.is_none());
+    assert!(lease.is_none(), "no lease should remain between attempts");
+    assert_eq!(job_status, "queued");
+    assert_eq!(attempts, 1);
+    assert!(future, "requeued job must wait for its backoff");
+    let backoff: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (run_after - now()))::double precision FROM jobs WHERE id = $1",
+    )
+    .bind(job_id)
+    .fetch_one(env.maint.raw_pool())
+    .await?;
+    assert!(
+        backoff > 20.0 && backoff <= 30.0,
+        "first retry should use about 30s backoff, got {backoff}"
+    );
+
+    std::fs::remove_file(&blocker)?;
+    sqlx::query("UPDATE jobs SET run_after = now() - INTERVAL '1 second' WHERE id = $1")
+        .bind(job_id)
+        .execute(env.maint.raw_pool())
+        .await?;
+    assert!(
+        agents_worker::assets::run_next_asset_normalization_job(
+            &env.maint,
+            &env.store,
+            Some(env.tenant),
+        )
+        .await?
+    );
+    let (asset_status, job_status, _, _, attempts, _) =
+        asset_and_job_state(&env, asset_id, job_id).await?;
+    assert_eq!(asset_status, "ready");
+    assert_eq!(job_status, "succeeded");
+    assert_eq!(attempts, 2, "next claim must increment attempts");
+    let _ = std::fs::remove_dir_all(&env.storage_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn transient_asset_failure_fails_asset_and_job_after_attempt_cap() -> TestResult {
+    let Some(env) = setup("assets-retry-cap").await? else {
+        return Ok(());
+    };
+    let (asset_id, job_id) = asset_job_fixture(&env, "Retry cap").await?;
+    let _blocker = block_asset_puts(&env)?;
+    for attempt in 1..=agents_worker::assets::ASSET_MAX_ATTEMPTS {
+        if attempt > 1 {
+            sqlx::query("UPDATE jobs SET run_after = now() - INTERVAL '1 second' WHERE id = $1")
+                .bind(job_id)
+                .execute(env.maint.raw_pool())
+                .await?;
+        }
+        assert!(
+            agents_worker::assets::run_next_asset_normalization_job(
+                &env.maint,
+                &env.store,
+                Some(env.tenant),
+            )
+            .await?
+        );
+        let (asset_status, job_status, asset_failure, _, attempts, future) =
+            asset_and_job_state(&env, asset_id, job_id).await?;
+        assert_eq!(attempts, attempt);
+        if attempt < agents_worker::assets::ASSET_MAX_ATTEMPTS {
+            assert_eq!(asset_status, "pending");
+            assert!(asset_failure.is_none());
+            assert_eq!(job_status, "queued");
+            assert!(future);
+        } else {
+            assert_eq!(asset_status, "failed");
+            assert_eq!(asset_failure.as_deref(), Some("internal"));
+            assert_eq!(job_status, "failed");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&env.storage_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn permanent_asset_failure_fails_immediately_without_requeue() -> TestResult {
+    let Some(env) = setup("assets-permanent-failure").await? else {
+        return Ok(());
+    };
+    let (asset_id, job_id) = asset_job_fixture(&env, "Permanent failure").await?;
+    let object_key: String = {
+        let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+        let key: String = sqlx::query_scalar(
+            "SELECT object_key FROM chat_attachments WHERE tenant_id = $1 AND id = ( \
+               SELECT source_id FROM assets WHERE tenant_id = $1 AND id = $2)",
+        )
+        .bind(env.tenant.as_uuid())
+        .bind(asset_id)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        key
+    };
+    assert!(
+        env.store
+            .put(&object_key, b"changed bytes", "image/png")
+            .await
+            .is_ok(),
+        "overwrite source object"
+    );
+    assert!(
+        agents_worker::assets::run_next_asset_normalization_job(
+            &env.maint,
+            &env.store,
+            Some(env.tenant),
+        )
+        .await?
+    );
+    let (asset_status, job_status, asset_failure, lease, attempts, _) =
+        asset_and_job_state(&env, asset_id, job_id).await?;
+    assert_eq!(asset_status, "failed");
+    assert_eq!(asset_failure.as_deref(), Some("source_changed"));
+    assert_eq!(
+        job_status, "succeeded",
+        "permanent failure must finish the job"
+    );
+    assert!(lease.is_none());
+    assert_eq!(attempts, 1);
+    let _ = std::fs::remove_dir_all(&env.storage_dir);
+    Ok(())
 }
