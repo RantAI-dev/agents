@@ -930,6 +930,11 @@ pub(crate) async fn run_agentic_llm_loop(
             client,
             request,
             watch.cancel.clone(),
+            crate::routes_assets::motion::MotionTurnScope {
+                run_id: Some(ctx.run_id),
+                chat_id: ctx.session_id,
+                message_id: None,
+            },
         )
         .await;
         total_input_tokens = total_input_tokens.saturating_add(extra.input);

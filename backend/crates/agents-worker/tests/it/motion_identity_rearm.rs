@@ -461,6 +461,7 @@ async fn exhausted_missing_asset_recovers_after_restore() -> Result<(), BoxError
                 sha256: hash.clone(),
                 mime: "image/png".to_owned(),
                 byte_size: i64::try_from(SOURCE_PNG.len()).unwrap_or(0),
+                rendition_id: None,
             }],
         )
         .await

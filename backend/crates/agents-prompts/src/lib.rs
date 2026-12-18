@@ -166,7 +166,7 @@ const KB_TOOLS: Prompt = Prompt {
 };
 const ARTIFACT_CONTRACT: Prompt = Prompt {
     id: PromptId::ArtifactContract,
-    rev: 7,
+    rev: 8,
     text: include_str!("../prompts/chat/artifact_contract.md"),
 };
 const CANVASES_OFF: Prompt = Prompt {
@@ -326,7 +326,7 @@ const PRISM_MOTION_PROPOSAL: Prompt = Prompt {
 };
 const PRISM_MOTION_STORYBOARD_COMPLETE: Prompt = Prompt {
     id: PromptId::PrismMotionStoryboardComplete,
-    rev: 1,
+    rev: 2,
     text: include_str!("../prompts/prism/motion_storyboard_complete.md"),
 };
 const PRISM_MOTION_STORYBOARD_BUILD: Prompt = Prompt {

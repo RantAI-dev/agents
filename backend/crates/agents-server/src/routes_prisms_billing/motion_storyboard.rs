@@ -249,21 +249,48 @@ async fn update_motion_storyboard(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    payload: Result<Json<UpdateMotionStoryboardRequest>, axum::extract::rejection::JsonRejection>,
+    payload: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let req_id = request_id::current();
-    let body = match super::motion_body::parse_json(payload) {
+    let raw_body = match super::motion_body::parse_json(payload) {
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        if body.expected_revision <= 0 {
-            return Err(invalid());
-        }
         let tenant = principal.tenant_id.as_uuid();
         let mut tx = tenant_tx(&state, &principal).await?;
         require_owned_chat(tx.conn(), tenant, principal.user_id.as_uuid(), chat_id).await?;
+        let Some(existing) =
+            load_storyboard(tx.conn(), tenant, chat_id, storyboard_id, false).await?
+        else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        let mut resolved_body = raw_body;
+        crate::routes_assets::motion::resolve_storyboard_value_refs(
+            &mut tx,
+            &state.storage,
+            &principal,
+            crate::routes_assets::motion::MotionTurnScope {
+                run_id: None,
+                chat_id: Some(chat_id),
+                message_id: Some(existing.message_id),
+            },
+            &mut resolved_body,
+        )
+        .await
+        .map_err(|err| {
+            if err.code == ErrorCode::InvalidRequest {
+                err
+            } else {
+                invalid()
+            }
+        })?;
+        let body: UpdateMotionStoryboardRequest =
+            serde_json::from_value(resolved_body).map_err(|_| invalid())?;
+        if body.expected_revision <= 0 {
+            return Err(invalid());
+        }
         super::motion_admission::admit_storyboard_revision(
             tx.conn(),
             tenant,
@@ -285,9 +312,8 @@ async fn update_motion_storyboard(
                 .message("The storyboard is being built or already built and cannot be edited."));
         }
         validate_storyboard_content(
-            tx.conn(),
-            tenant,
-            principal.user_id.as_uuid(),
+            &mut tx,
+            &principal,
             &body.title,
             &body.shots,
             &body.audio,

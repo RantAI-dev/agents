@@ -126,16 +126,17 @@ pub(super) async fn validate_reply(
         return Ok(ReplyValidation::NeedsInput { outcomes });
     }
     check_operation_shapes(&reply.operations, context.flags)?;
-    check_approved_assets(
+    let operations = check_approved_assets(
         context.pool,
         context.tenant,
         context.user,
         &reply.operations,
     )
     .await?;
+    check_operation_shapes(&operations, context.flags)?;
     let candidate = prepare_candidate(
         context.base_scene,
-        &reply.operations,
+        &operations,
         context.plan,
         context.flags,
         context.prism_id,

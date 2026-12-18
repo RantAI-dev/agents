@@ -39,7 +39,7 @@ export function canvasDownloads({
     {
       id: "source",
       label: "Source",
-      hint: `.${ext}`,
+      hint: `.${ext} · local handles`,
       run: () => downloadText(downloadName(title, version, ext), body),
     },
   ];
@@ -58,7 +58,7 @@ export function canvasDownloads({
   if (kind === "react" || kind === "html" || kind === "mermaid" || kind === "deck") {
     downloads.push({
       id: "html",
-      label: "Standalone HTML",
+      label: "Standalone download",
       hint: ".html",
       run: () =>
         loadExportableHtml(api, prismId, version).then(
@@ -66,8 +66,8 @@ export function canvasDownloads({
           (err: unknown) =>
             notify(
               err instanceof BuildFailedError
-                ? `v${version} doesn't build, so there is no page to download. Fix it first.`
-                : "Couldn't build the standalone HTML.",
+                ? `v${version} doesn't build, so there is no standalone page to download. Fix it first.`
+                : "Couldn't build the standalone download.",
             ),
         ),
     });

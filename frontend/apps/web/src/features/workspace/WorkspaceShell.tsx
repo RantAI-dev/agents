@@ -17,6 +17,7 @@ import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import type { PromptBriefInput } from "../prisms/PrismsGallery";
 import { PrismsView } from "../prisms/PrismsView";
 import { PrismChatContext } from "../prisms/prismChat";
+import { invalidateRenderCacheForSignOut } from "../prisms/prismRuntime";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
@@ -301,6 +302,7 @@ export function WorkspaceShell({
   }, [api]);
 
   const signOut = async () => {
+    invalidateRenderCacheForSignOut();
     answer.signOut();
     await api.logout().catch(() => undefined);
     onNavigatePath?.("/login", true);

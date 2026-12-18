@@ -42,6 +42,35 @@ pub(crate) async fn revalidate_assets(
         let Some(expected) = assets.get(&file_id) else {
             return Err("asset_unavailable");
         };
+        if let Some((asset_id, rendition_id)) = expected.shared {
+            let file = super::files::authorize_asset_for_actor(
+                tx.conn(),
+                tenant.as_uuid(),
+                user.as_uuid(),
+                asset_id,
+                Some(rendition_id),
+            )
+            .await
+            .map_err(|_| "asset_unavailable")?;
+            let stored = file
+                .stored_sha256
+                .as_deref()
+                .and_then(normalize_declared_hash)
+                .ok_or("asset_unavailable")?;
+            let expected_sha =
+                normalize_declared_hash(&expected.sha256).ok_or("asset_unavailable")?;
+            if file.file_id != file_id
+                || file.asset_rendition_id != Some(rendition_id)
+                || !file.mime.eq_ignore_ascii_case(&expected.mime)
+                || file.byte_size != expected.bytes
+                || stored != expected_sha
+                || file.width != u32::try_from(expected.width).ok()
+                || file.height != u32::try_from(expected.height).ok()
+            {
+                return Err("asset_unavailable");
+            }
+            continue;
+        }
         let row: Option<(String, String, i64, String)> = sqlx::query_as(
             "SELECT filename, mime_type, byte_size, sha256 FROM chat_attachments \
              WHERE tenant_id = $1 AND id = $2 AND user_id = $3 \
@@ -59,7 +88,7 @@ pub(crate) async fn revalidate_assets(
         if filename != expected.filename
             || mime != expected.mime
             || bytes != expected.bytes
-            || sha != expected.sha256
+            || normalize_declared_hash(&sha).as_deref() != Some(expected.sha256.as_str())
         {
             return Err("asset_unavailable");
         }
@@ -93,9 +122,12 @@ pub(crate) async fn prepare_storyboard_media(
         let file_id = Uuid::parse_str(asset.file_id.trim()).map_err(|_| "asset_unavailable")?;
         let meta = assets.get(&file_id).ok_or("asset_unavailable")?;
         let expected_hash = normalize_declared_hash(&asset.hash).ok_or("asset_unavailable")?;
+        let meta_hash = normalize_declared_hash(&meta.sha256).ok_or("asset_unavailable")?;
         if asset.mime != meta.mime
             || i64::try_from(asset.bytes).ok() != Some(meta.bytes)
-            || normalize_declared_hash(&meta.sha256).as_deref() != Some(expected_hash.as_str())
+            || meta_hash != expected_hash
+            || i32::try_from(asset.width).ok() != Some(meta.width)
+            || i32::try_from(asset.height).ok() != Some(meta.height)
         {
             return Err("asset_unavailable");
         }

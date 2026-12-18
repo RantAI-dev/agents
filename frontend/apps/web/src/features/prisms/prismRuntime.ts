@@ -372,18 +372,151 @@ export interface RenderedPage {
   built: boolean;
 }
 
+export interface RenderCacheScope {
+  tenantId: string;
+  catalogRevision: string;
+  rendererRevision: string;
+}
+
+export interface RenderCacheKeyParts {
+  tenantId: string;
+  prismId: string;
+  version: number;
+  bindingDigests?: readonly string[] | undefined;
+  catalogRevision?: string | undefined;
+  rendererRevision?: string | undefined;
+}
+
+export interface RenderCacheContext {
+  tenantId?: string | undefined;
+  bindingDigests?: readonly string[] | undefined;
+  catalogRevision?: string | undefined;
+  rendererRevision?: string | undefined;
+}
+
 const rendered = new Map<string, Promise<RenderedPage>>();
 const renderedSync = new Map<string, string>();
+const renderedKeys = new Map<string, Set<string>>();
+const versionBindings = new Map<string, readonly string[]>();
+let cacheScope: RenderCacheScope = {
+  tenantId: "",
+  catalogRevision: "asset-catalog-v1",
+  rendererRevision: "v6",
+};
+
+/** Current tenant/catalog/renderer scope folded into every render cache key. */
+export function renderCacheScope(): RenderCacheScope {
+  return { ...cacheScope };
+}
+
+/** Updates the cache scope; a different tenant, catalog or renderer clears stale pages. */
+export function setRenderCacheScope(next: Partial<RenderCacheScope>): void {
+  const merged = { ...cacheScope, ...next };
+  if (
+    cacheScope.tenantId !== merged.tenantId ||
+    cacheScope.catalogRevision !== merged.catalogRevision ||
+    cacheScope.rendererRevision !== merged.rendererRevision
+  ) {
+    clearRenderCache();
+  }
+  cacheScope = merged;
+}
+
+/** Records the version's sorted binding digests as part of its cache identity. */
+export function setRenderCacheBindings(
+  prismId: string,
+  version: number,
+  bindingDigests: readonly string[],
+): void {
+  versionBindings.set(
+    `${prismId}:${version}`,
+    [...new Set(bindingDigests)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+}
+
+/** Cache identity: tenant, prism/version, sorted binding digests, catalog and renderer revisions. */
+export function renderCacheKey(parts: RenderCacheKeyParts): string {
+  const fallback = versionBindings.get(`${parts.prismId}:${parts.version}`) ?? [];
+  const bindings = [...new Set(parts.bindingDigests ?? fallback)].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  return JSON.stringify([
+    parts.tenantId,
+    parts.prismId,
+    parts.version,
+    bindings,
+    parts.catalogRevision ?? "",
+    parts.rendererRevision ?? "",
+  ]);
+}
+
+function resolveKey(prismId: string, version: number, context?: RenderCacheContext): string {
+  return renderCacheKey({
+    tenantId: context?.tenantId ?? cacheScope.tenantId,
+    prismId,
+    version,
+    bindingDigests: context?.bindingDigests,
+    catalogRevision: context?.catalogRevision ?? cacheScope.catalogRevision,
+    rendererRevision: context?.rendererRevision ?? cacheScope.rendererRevision,
+  });
+}
+
+function versionBucket(prismId: string, version: number): string {
+  return `${prismId}:${version}`;
+}
+
+/** Drops every cached compiled page, e.g. after sign-out, tenant switch or asset revocation. */
+export function clearRenderCache(): void {
+  rendered.clear();
+  renderedSync.clear();
+  renderedKeys.clear();
+}
+
+/** A revoked asset may be pinned by any cached version, so all pages must be rebuilt. */
+export function invalidateRenderCacheForAssetRevocation(): void {
+  clearRenderCache();
+}
+
+/** Sign-out drops both cached pages and the tenant scope. */
+export function invalidateRenderCacheForSignOut(): void {
+  clearRenderCache();
+  cacheScope = { tenantId: "", catalogRevision: "asset-catalog-v1", rendererRevision: "v6" };
+}
+
+/** A tenant switch always clears pages from the previous tenant. */
+export function invalidateRenderCacheForTenantSwitch(tenantId: string): void {
+  if (cacheScope.tenantId !== tenantId) clearRenderCache();
+  cacheScope = { ...cacheScope, tenantId };
+}
 
 /** Synchronous cache read so remounting a preview never flashes or races an empty `srcDoc=""`. */
-export function peekRenderedHtml(prismId: string, version: number): string | null {
-  return renderedSync.get(`${prismId}:${version}`) ?? null;
+export function peekRenderedHtml(
+  prismId: string,
+  version: number,
+  context?: RenderCacheContext,
+): string | null {
+  return renderedSync.get(resolveKey(prismId, version, context)) ?? null;
 }
 
 /** Drops a page, so that the next look asks the server to build it again. */
-export function forgetRenderedHtml(prismId: string, version: number): void {
-  rendered.delete(`${prismId}:${version}`);
-  renderedSync.delete(`${prismId}:${version}`);
+export function forgetRenderedHtml(
+  prismId: string,
+  version: number,
+  context?: RenderCacheContext,
+): void {
+  if (context) {
+    const key = resolveKey(prismId, version, context);
+    rendered.delete(key);
+    renderedSync.delete(key);
+    renderedKeys.get(versionBucket(prismId, version))?.delete(key);
+    return;
+  }
+  const bucket = versionBucket(prismId, version);
+  for (const key of renderedKeys.get(bucket) ?? []) {
+    rendered.delete(key);
+    renderedSync.delete(key);
+  }
+  renderedKeys.delete(bucket);
 }
 
 /** The build failed: the page the server sent explains why and is not the Prism. */
@@ -392,20 +525,36 @@ export class BuildFailedError extends Error {
 }
 
 /**
- * Compiled HTML per immutable `prismId:version` with build status. A failed build still returns its
- * diagnostic page to show, but is never cached, so the next look asks the server again.
+ * Compiled HTML per immutable `prismId:version`, keyed by tenant, bindings, catalog and renderer
+ * revisions. A failed build still returns its diagnostic page to show, but is never cached, so
+ * the next look asks the server again.
  */
 export function loadRenderedPage(
   api: RantaiApi,
   prismId: string,
   version: number,
+  context?: RenderCacheContext,
 ): Promise<RenderedPage> {
-  const key = `${prismId}:${version}`;
+  if (context?.bindingDigests) {
+    setRenderCacheBindings(prismId, version, context.bindingDigests);
+  }
+  const key = resolveKey(prismId, version, context);
+  const bucketKey = versionBucket(prismId, version);
   let hit = rendered.get(key);
   if (!hit) {
     hit = api.renderPrismPage(prismId, version).then((page) => {
-      if (page.built) renderedSync.set(key, page.html);
-      else rendered.delete(key);
+      if (page.built) {
+        renderedSync.set(key, page.html);
+        let bucket = renderedKeys.get(bucketKey);
+        if (!bucket) {
+          bucket = new Set();
+          renderedKeys.set(bucketKey, bucket);
+        }
+        bucket.add(key);
+      } else {
+        rendered.delete(key);
+        renderedSync.delete(key);
+      }
       return page;
     });
     rendered.set(key, hit);
@@ -421,11 +570,19 @@ export function loadRenderedPage(
  * Compiled HTML per immutable `prismId:version`. A failed build still returns its diagnostic page
  * to show, but is never cached, so the next look asks the server again.
  */
-export function loadRenderedHtml(api: RantaiApi, prismId: string, version: number) {
-  return loadRenderedPage(api, prismId, version).then((page) => page.html);
+export function loadRenderedHtml(
+  api: RantaiApi,
+  prismId: string,
+  version: number,
+  context?: RenderCacheContext,
+) {
+  return loadRenderedPage(api, prismId, version, context).then((page) => page.html);
 }
 
-/** The standalone page of a version that built; a diagnostic page is never a deliverable. */
+/**
+ * The standalone page of a version that built; a diagnostic page is never a deliverable. Always
+ * re-checks with the server, so a cached preview can never bypass a fresh export check.
+ */
 export async function loadExportableHtml(
   api: RantaiApi,
   prismId: string,

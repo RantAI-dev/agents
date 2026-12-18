@@ -6,6 +6,7 @@ import { AssetThumb } from "../assets/AssetPicker";
 import { originLabel, placementLabel, roleLabel } from "../assets/assetCopy";
 import { Popover } from "./CanvasMenus";
 import { CanvasGlyph } from "./canvasGlyphs";
+import { invalidateRenderCacheForAssetRevocation } from "./prismRuntime";
 
 export type AssetsUsedApi = Pick<
   RantaiApi,
@@ -102,6 +103,10 @@ export function AssetsUsedPanel({
       },
     );
   }, [api, prismId, version]);
+  const onRevoked = useCallback(() => {
+    invalidateRenderCacheForAssetRevocation();
+    fetchPins();
+  }, [fetchPins]);
   useEffect(() => {
     if (initial) return;
     fetchPins();
@@ -138,7 +143,7 @@ export function AssetsUsedPanel({
               api={api}
               pin={pin}
               canRevoke={canEdit && Boolean(pin.assetId) && pin.isAvailable}
-              onRevoked={fetchPins}
+              onRevoked={onRevoked}
             />
           ))}
         </ul>

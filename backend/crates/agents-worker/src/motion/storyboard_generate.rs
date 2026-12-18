@@ -66,9 +66,80 @@ fn check_scene_assets(
         if asset.mime != existing.mime
             || i64::try_from(asset.bytes).ok() != Some(existing.bytes)
             || normalize_hash(&asset.hash).as_deref() != normalize_hash(&existing.sha256).as_deref()
+            || i32::try_from(asset.width).ok() != Some(existing.width)
+            || i32::try_from(asset.height).ok() != Some(existing.height)
         {
             return Err("asset_unsupported");
         }
+    }
+    Ok(())
+}
+
+/// Replaces every model-supplied asset field with server-derived values before schema validation.
+fn normalize_scene_assets(
+    root: &mut serde_json::Value,
+    snapshot: &StoryboardDispatch,
+) -> Result<(), &'static str> {
+    let Some(object) = root.as_object_mut() else {
+        return Ok(());
+    };
+    let Some(assets) = object
+        .get_mut("assets")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    for entry in assets.iter_mut() {
+        let Some(map) = entry.as_object_mut() else {
+            continue;
+        };
+        let raw_file_id = map
+            .get("fileId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let Some(raw_file_id) = raw_file_id else {
+            continue;
+        };
+        let resolved_text = if let Some(asset_id) = snapshot.handles.get(raw_file_id.trim()) {
+            asset_id.to_string()
+        } else if raw_file_id.trim().starts_with("asset:")
+            || raw_file_id.trim().starts_with("icon:")
+        {
+            return Err("asset_unsupported");
+        } else {
+            raw_file_id.clone()
+        };
+        let Ok(file_id) = Uuid::parse_str(resolved_text.trim()) else {
+            return Err("asset_unsupported");
+        };
+        let Some(meta) = snapshot.assets.get(&file_id) else {
+            return Err("asset_unsupported");
+        };
+        let digest = normalize_hash(&meta.sha256).unwrap_or_else(|| meta.sha256.trim().to_owned());
+        map.insert(
+            "fileId".to_owned(),
+            serde_json::Value::String(file_id.to_string()),
+        );
+        map.insert(
+            "hash".to_owned(),
+            serde_json::Value::String(format!("sha256:{digest}")),
+        );
+        map.insert(
+            "mime".to_owned(),
+            serde_json::Value::String(meta.mime.clone()),
+        );
+        map.insert(
+            "bytes".to_owned(),
+            serde_json::Value::from(u64::try_from(meta.bytes).unwrap_or(0)),
+        );
+        map.insert(
+            "width".to_owned(),
+            serde_json::Value::from(u32::try_from(meta.width).unwrap_or(0)),
+        );
+        map.insert(
+            "height".to_owned(),
+            serde_json::Value::from(u32::try_from(meta.height).unwrap_or(0)),
+        );
     }
     Ok(())
 }
@@ -232,7 +303,7 @@ async fn generate_claimed(
     let (snapshot, model, body, scene) = loop {
         // A correction is another disclosure. Check the claim, switches and every grant again.
         let snapshot =
-            match load_storyboard_snapshot(pool, tenant, user, storyboard_id, claim).await {
+            match load_storyboard_snapshot(pool, store, tenant, user, storyboard_id, claim).await {
                 Ok(snapshot) => snapshot,
                 Err(SnapshotError::Stale { code, diagnostic }) => {
                     mark_failed(pool, tenant, user, storyboard_id, claim, code, diagnostic).await;
@@ -268,15 +339,21 @@ async fn generate_claimed(
         .await
         {
             Ok(JsonCallReply::Parsed { value, text }) => {
-                let body = serde_json::to_string(&value).map_err(|_| "internal")?;
-                match agents_prism::validate_scene(
-                    body.as_bytes(),
-                    agents_prism::ValidateOptions {
-                        max_schema: motion_max_schema(),
+                let mut value = value;
+                let normalized = normalize_scene_assets(&mut value, &snapshot);
+                let body = normalized
+                    .and_then(|()| serde_json::to_string(&value).map_err(|_| "invalid_json"));
+                match body {
+                    Ok(body) => match agents_prism::validate_scene(
+                        body.as_bytes(),
+                        agents_prism::ValidateOptions {
+                            max_schema: motion_max_schema(),
+                        },
+                    ) {
+                        Ok(scene) => break (snapshot, model, body, scene),
+                        Err(error) => (text, format!("{} at {}", error.code(), error.path())),
                     },
-                ) {
-                    Ok(scene) => break (snapshot, model, body, scene),
-                    Err(error) => (text, format!("{} at {}", error.code(), error.path())),
+                    Err(code) => (text, format!("{code} at /assets")),
                 }
             }
             Ok(JsonCallReply::Invalid { error, text }) => (text, error.diagnostic.to_owned()),

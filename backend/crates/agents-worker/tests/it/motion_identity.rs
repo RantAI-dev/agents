@@ -730,6 +730,7 @@ async fn missing_image_stays_unavailable_and_recovers_after_restore() -> Result<
                 sha256: hash.clone(),
                 mime: "image/png".to_owned(),
                 byte_size: i64::try_from(SOURCE_PNG.len()).unwrap_or(0),
+                rendition_id: None,
             }],
         )
         .await

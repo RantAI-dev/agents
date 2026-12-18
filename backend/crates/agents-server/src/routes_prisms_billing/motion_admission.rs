@@ -3,8 +3,8 @@
 use agents_kernel::{ApiError, ErrorCode};
 use agents_prism::PrismKind;
 use agents_worker::motion::{
-    AdmittedMotionWrite, MotionFileError, MotionWriteRequest, MotionWriteTarget,
-    admit_motion_write, require_eligible_motion_version as require_eligible,
+    AdmittedMotionWrite, MotionWriteRequest, MotionWriteTarget, admit_motion_write,
+    require_eligible_motion_version as require_eligible,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -116,23 +116,4 @@ pub(crate) async fn require_eligible_version(
     version: i32,
 ) -> Result<(), ApiError> {
     require_eligible(conn, tenant_id, prism_id, version).await
-}
-
-pub(crate) async fn authorize_replacement_asset(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    actor_user_id: Uuid,
-    op: &serde_json::Value,
-) -> Result<(), ApiError> {
-    agents_worker::motion::authorize_replacement_asset(conn, tenant_id, actor_user_id, op)
-        .await
-        .map(|_| ())
-        .map_err(file_error_to_invalid)
-}
-
-pub(crate) fn file_error_to_invalid(error: MotionFileError) -> ApiError {
-    match error {
-        MotionFileError::NotFound => ApiError::new(ErrorCode::InvalidRequest),
-        MotionFileError::Internal => ApiError::new(ErrorCode::Internal),
-    }
 }

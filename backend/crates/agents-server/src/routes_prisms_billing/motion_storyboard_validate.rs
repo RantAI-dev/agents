@@ -1,16 +1,18 @@
 //! Typed storyboard validation shared by the chat-turn save and the edit route (§3).
 //!
 //! Every failure is a `400 invalid_request` with one `FieldError` per bad field. Asset references
-//! must name approved chat attachments the acting user may use; the model never chooses rights or
-//! ownership.
+//! must name approved shared assets or legacy chat attachments the acting user may use; the model
+//! never chooses rights or ownership.
 
 use std::collections::BTreeSet;
 
-use agents_kernel::{ApiError, FieldError};
-use sqlx::PgConnection;
+use agents_auth::sessions::Principal;
+use agents_db::TenantTx;
+use agents_kernel::{ApiError, ErrorCode, FieldError};
 use uuid::Uuid;
 
 use super::motion_storyboard_dto::{MotionStoryboardAudio, MotionStoryboardShot};
+use crate::routes_assets::motion::{is_shared_asset, load_motion_asset_media};
 
 pub(crate) const MAX_STORYBOARD_SHOTS: usize = 24;
 pub(crate) const MAX_SHOT_COPY_CHARS: usize = 2_000;
@@ -40,17 +42,58 @@ fn valid_text(value: &str, max_chars: usize) -> bool {
     !value.trim().is_empty() && len <= max_chars
 }
 
+fn asset_field_error(err: ApiError, field: &str) -> Result<FieldError, ApiError> {
+    match err.code {
+        ErrorCode::Internal => Err(err),
+        ErrorCode::NotFound => Ok(invalid(
+            field,
+            "not_found",
+            "The asset is not available in this workspace.",
+        )),
+        ErrorCode::PermissionDenied => Ok(invalid(
+            field,
+            "invalid_value",
+            "This asset is reference-only and cannot be placed.",
+        )),
+        ErrorCode::Conflict => Ok(invalid(
+            field,
+            "invalid_value",
+            "This asset is still being processed for placement.",
+        )),
+        ErrorCode::UnsupportedMediaType => Ok(invalid(
+            field,
+            "invalid_value",
+            "A shot asset must be a verified image upload.",
+        )),
+        ErrorCode::PayloadTooLarge => Ok(invalid(
+            field,
+            "out_of_range",
+            "This image exceeds the per-shot pixel limit.",
+        )),
+        _ => Ok(invalid(
+            field,
+            "not_found",
+            "The asset is not available in this workspace.",
+        )),
+    }
+}
+
 /// Validates the typed content and checks every referenced asset exists in the tenant. Returns
 /// every field error at once so the editor can fix the whole form in one pass.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "storyboard validation checks every typed content field with its persisted actor"
+)]
 pub(crate) async fn validate_storyboard_content(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    actor_user_id: Uuid,
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
     title: &str,
     shots: &[MotionStoryboardShot],
     audio: &MotionStoryboardAudio,
     assumptions: &[String],
 ) -> Result<(), ApiError> {
+    let tenant_id = principal.tenant_id.as_uuid();
+    let actor_user_id = principal.user_id.as_uuid();
     let mut errors: Vec<FieldError> = Vec::new();
     if !valid_text(title, 200) {
         errors.push(invalid(
@@ -69,6 +112,8 @@ pub(crate) async fn validate_storyboard_content(
     let mut seen_ids = BTreeSet::new();
     let mut total_frames: i64 = 0;
     let mut referenced: Vec<(Uuid, String)> = Vec::new();
+    let mut referenced_assets: Vec<(Uuid, String)> = Vec::new();
+    let mut audio_file: Option<(Uuid, String)> = None;
     for (index, shot) in shots.iter().enumerate() {
         let base = format!("/shots/{index}");
         if !valid_shot_id(&shot.id) {
@@ -115,7 +160,12 @@ pub(crate) async fn validate_storyboard_content(
             ));
         }
         for (ref_index, file_id) in shot.asset_refs.iter().enumerate() {
-            referenced.push((*file_id, format!("{base}/assetRefs/{ref_index}")));
+            let field = format!("{base}/assetRefs/{ref_index}");
+            if is_shared_asset(tx, tenant_id, *file_id).await? {
+                referenced_assets.push((*file_id, field));
+            } else {
+                referenced.push((*file_id, field));
+            }
         }
     }
     if !shots.is_empty() && !(MIN_DURATION_FRAMES..=MAX_DURATION_FRAMES).contains(&total_frames) {
@@ -137,7 +187,7 @@ pub(crate) async fn validate_storyboard_content(
         }
         "licensed" => {
             if let Some(file_id) = audio.file_id {
-                referenced.push((file_id, "/audio/fileId".to_owned()));
+                audio_file = Some((file_id, "/audio/fileId".to_owned()));
             } else {
                 errors.push(invalid(
                     "/audio/fileId",
@@ -193,6 +243,14 @@ pub(crate) async fn validate_storyboard_content(
     if !errors.is_empty() {
         return Err(ApiError::invalid(errors));
     }
+    for (asset_id, field) in referenced_assets {
+        if let Err(err) = load_motion_asset_media(tx, tenant_id, actor_user_id, asset_id).await {
+            errors.push(asset_field_error(err, &field)?);
+        }
+    }
+    if let Some((file_id, field)) = audio_file {
+        referenced.push((file_id, field));
+    }
     let unique_ids: Vec<Uuid> = referenced
         .iter()
         .map(|(id, _)| *id)
@@ -206,9 +264,9 @@ pub(crate) async fn validate_storyboard_content(
         .bind(tenant_id)
         .bind(&unique_ids)
         .bind(actor_user_id)
-        .fetch_all(&mut *conn)
+        .fetch_all(tx.conn())
         .await
-        .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         let found_kinds: std::collections::BTreeMap<Uuid, String> = found.into_iter().collect();
         for (file_id, field) in referenced {
             match found_kinds.get(&file_id) {

@@ -239,6 +239,16 @@ pub(crate) async fn validate_body_with_assets(
     }
     match kind {
         "svg" => {
+            if !crate::routes_assets::source_refs::unsupported_asset_refs(body).is_empty() {
+                return outcome(
+                    "invalid",
+                    vec![
+                        "Asset references are not supported in SVG; use shapes or built-in icon paths."
+                            .to_owned(),
+                    ],
+                    body,
+                );
+            }
             let diagnostics = svg_diagnostics(body);
             if diagnostics.is_empty() {
                 outcome("ok", Vec::new(), body)
@@ -295,6 +305,16 @@ pub(crate) async fn validate_body_with_assets(
             if body.trim().is_empty() {
                 return outcome("invalid", vec!["empty Mermaid diagram".to_owned()], body);
             }
+            if !crate::routes_assets::source_refs::unsupported_asset_refs(body).is_empty() {
+                return outcome(
+                    "invalid",
+                    vec![
+                        "Asset references are not supported in Mermaid; use a supported format such as HTML, React or Markdown."
+                            .to_owned(),
+                    ],
+                    body,
+                );
+            }
             match state
                 .sandbox
                 .build_mermaid_preview_with_palette(body, title, &palette)
@@ -307,6 +327,23 @@ pub(crate) async fn validate_body_with_assets(
                     body,
                 ),
             }
+        }
+        "code" => {
+            if !crate::routes_assets::source_refs::unsupported_asset_refs(body).is_empty() {
+                return outcome(
+                    "invalid",
+                    vec![
+                        "Asset references cannot be injected into runnable code; use a supported visual format such as HTML or React."
+                            .to_owned(),
+                    ],
+                    body,
+                );
+            }
+            outcome(
+                "unchecked",
+                vec![format!("{kind} sources are not checked")],
+                body,
+            )
         }
         _ => outcome(
             "unchecked",
@@ -733,6 +770,59 @@ mod tests {
                 .any(|d| d.contains("schema_unsupported") && d.contains("/schema")),
             "{:?}",
             checked.diagnostics
+        );
+    }
+
+    #[tokio::test]
+    async fn svg_rejects_raster_embedding_and_handles() {
+        let state = AppState::default();
+        for body in [
+            "<svg><image href=\"data:image/png;base64,AAAA\"/></svg>",
+            "<svg><foreignObject><div>x</div></foreignObject></svg>",
+            "<svg><text>asset:a1</text></svg>",
+        ] {
+            let checked = validate_body(&state, "svg", "T", body, None).await;
+            assert_eq!(checked.status, "invalid", "{body}: {checked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn mermaid_and_code_with_handle_are_invalid_with_supported_format_guidance() {
+        let state = AppState::default();
+        let mermaid = validate_body(
+            &state,
+            "mermaid",
+            "T",
+            "flowchart TD\n  A[asset:a1] --> B",
+            None,
+        )
+        .await;
+        assert_eq!(mermaid.status, "invalid");
+        assert!(
+            mermaid
+                .diagnostics
+                .iter()
+                .any(|line| line.contains("supported format")),
+            "{mermaid:?}"
+        );
+        let code = validate_body(&state, "code", "T", "print('asset:a1')", None).await;
+        assert_eq!(code.status, "invalid");
+        assert!(
+            code.diagnostics
+                .iter()
+                .any(|line| line.contains("supported visual format")),
+            "{code:?}"
+        );
+        assert!(
+            crate::routes_assets::source_refs::unsupported_asset_refs(
+                "asset:a1 icon:lucide/search"
+            )
+            .len()
+                == 2
+        );
+        assert!(
+            crate::routes_assets::source_refs::unsupported_asset_refs("plain asset text")
+                .is_empty()
         );
     }
 

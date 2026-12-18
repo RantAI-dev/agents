@@ -26,6 +26,38 @@ fn has_bare_ampersand(text: &str) -> bool {
 
 const BARE_AMPERSAND: &str = "an & on its own breaks the image; write &amp; instead";
 
+const ALLOWED_ELEMENTS: &[&str] = &[
+    "svg",
+    "g",
+    "path",
+    "circle",
+    "ellipse",
+    "rect",
+    "line",
+    "polyline",
+    "polygon",
+    "text",
+    "tspan",
+    "defs",
+    "lineargradient",
+    "radialgradient",
+    "stop",
+    "clippath",
+    "mask",
+    "title",
+    "desc",
+    "style",
+];
+
+fn forbidden_attribute_value(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.contains("data:")
+        || lower.contains("javascript:")
+        || lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("file:")
+}
+
 fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.')
 }
@@ -79,6 +111,23 @@ fn parse_attributes(attr_text: &str, diagnostics: &mut Vec<String>) {
         let value = value_tail.get(..close_at).unwrap_or_default();
         if value.contains('<') {
             diagnostics.push(format!("attribute {name} contains an unescaped <"));
+        }
+        let lower_name = name.to_ascii_lowercase();
+        if lower_name.starts_with("on") {
+            diagnostics.push(format!("event attribute {name} is not allowed"));
+        }
+        if lower_name == "href" || lower_name == "xlink:href" {
+            diagnostics.push(format!("embedded link attribute {name} is not allowed"));
+        }
+        if lower_name == "xmlns" || lower_name.starts_with("xmlns:") {
+            if !matches!(
+                value.trim(),
+                "http://www.w3.org/2000/svg" | "http://www.w3.org/1999/xlink"
+            ) {
+                diagnostics.push(format!("unexpected namespace in attribute {name}"));
+            }
+        } else if forbidden_attribute_value(value) {
+            diagnostics.push(format!("external or embedded resource in attribute {name}"));
         }
         if !seen.insert(name.to_owned()) {
             diagnostics.push(format!("duplicate attribute {name}"));
@@ -178,6 +227,11 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
             if name.is_empty() {
                 diagnostics.push("malformed tag".to_owned());
                 break;
+            }
+            if !ALLOWED_ELEMENTS.contains(&name.to_ascii_lowercase().as_str()) {
+                diagnostics.push(format!(
+                    "element <{name}> is not allowed; SVG supports shapes and paths only"
+                ));
             }
             // Find the closing `>` honoring quoted attribute values, and note a trailing `/`.
             let mut quote = 0_u8;
@@ -306,5 +360,28 @@ mod tests {
         );
         let control = svg_diagnostics("<svg><rect width=\"1\" height=\"2\"/></svg>");
         assert!(control.is_empty(), "{control:?}");
+    }
+
+    #[test]
+    fn svg_rejects_raster_embedding_links_scripts_and_user_svg_content() {
+        for fixture in [
+            "<svg><image href=\"data:image/png;base64,AAAA\"/></svg>",
+            "<svg><image href=\"https://evil.test/a.png\"/></svg>",
+            "<svg><foreignObject><div>hi</div></foreignObject></svg>",
+            "<svg><script>alert(1)</script></svg>",
+            "<svg><use href=\"https://evil.test/icons.svg#x\"/></svg>",
+            "<svg onload=\"alert(1)\"><rect width=\"1\" height=\"1\"/></svg>",
+        ] {
+            let diagnostics = svg_diagnostics(fixture);
+            assert!(!diagnostics.is_empty(), "{fixture} should be rejected");
+        }
+        for allowed in [
+            "<svg viewBox=\"0 0 24 24\"><path d=\"M2 12h20\"/></svg>",
+            "<svg><circle cx=\"12\" cy=\"12\" r=\"4\"/><rect x=\"1\" y=\"1\" width=\"2\" height=\"2\"/></svg>",
+            "<svg><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#000\"/></linearGradient></defs><rect fill=\"url(#g)\" width=\"10\" height=\"10\"/></svg>",
+        ] {
+            let diagnostics = svg_diagnostics(allowed);
+            assert!(diagnostics.is_empty(), "{allowed}: {diagnostics:?}");
+        }
     }
 }

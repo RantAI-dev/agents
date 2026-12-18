@@ -6,6 +6,7 @@ pub(crate) mod catalog;
 mod cursor;
 pub(crate) mod dto;
 mod inventory;
+pub(crate) mod motion;
 pub mod pins;
 pub(crate) mod promotion;
 pub(crate) mod registration;

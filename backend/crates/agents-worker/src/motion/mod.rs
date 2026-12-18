@@ -4,6 +4,7 @@
 
 mod admission;
 mod artifacts;
+mod asset_source;
 mod child_transfer;
 mod due;
 mod export;
@@ -52,6 +53,7 @@ pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
     render_motion_proposal_artifacts,
 };
+pub use asset_source::authorize_asset_for_actor;
 pub use due::{
     export_cleanup_tenants, export_tenants, motion_tenants, proposal_tenants, storyboard_tenants,
 };
@@ -75,8 +77,9 @@ pub use export_verify::VerifiedReport;
 pub use files::{
     AuthorizedMotionFile, FrozenMotionFile, MotionFileError, MotionFileUse,
     authorize_chat_attachment, authorize_file_for_actor, authorize_replacement_asset,
-    load_version_file_grants, normalize_sha256, resolve_scene_file_grants,
-    revalidate_proposal_files, revalidate_version_files, store_version_file_grants,
+    load_version_file_grants, normalize_replacement_asset_op, normalize_sha256,
+    resolve_scene_file_grants, revalidate_proposal_files, revalidate_version_files,
+    store_version_file_grants,
 };
 pub use identity::{
     IDENTITY_UNAVAILABLE_CODE, MotionVersionIdentity, is_sha256_hex,

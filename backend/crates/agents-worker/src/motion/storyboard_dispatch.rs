@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
+use agents_storage::ObjectStore;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -22,6 +23,10 @@ pub(crate) struct AssetMeta {
     pub(crate) bytes: i64,
     pub(crate) sha256: String,
     pub(crate) object_key: String,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    /// `Some((asset_id, rendition_id))` for shared assets; `None` for legacy attachments.
+    pub(crate) shared: Option<(Uuid, Uuid)>,
 }
 
 #[derive(Debug)]
@@ -41,6 +46,8 @@ pub(crate) struct StoryboardDispatch {
     pub(crate) design_snapshot_json: Option<Value>,
     pub(crate) model: Option<String>,
     pub(crate) assets: BTreeMap<Uuid, AssetMeta>,
+    /// Turn-local `asset:aN` handles from the storyboard message mapped to resolved asset ids.
+    pub(crate) handles: BTreeMap<String, Uuid>,
     pub(crate) context_text: String,
 }
 
@@ -74,9 +81,101 @@ pub(crate) fn normalize_hash(raw: &str) -> Option<String> {
         .then(|| value.to_ascii_lowercase())
 }
 
-/// Loads actor-authorized, lifecycle-valid attachment metadata from the given connection.
+async fn shared_asset_exists(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<bool, &'static str> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assets WHERE tenant_id = $1 AND id = $2)")
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|_| "internal")
+}
+
+async fn load_shared_asset_meta(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    actor: Uuid,
+    asset_id: Uuid,
+) -> Result<AssetMeta, &'static str> {
+    let file = super::files::authorize_asset_for_actor(conn, tenant_id, actor, asset_id, None)
+        .await
+        .map_err(|_| "not_found")?;
+    let label: Option<String> =
+        sqlx::query_scalar("SELECT label FROM assets WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(asset_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|_| "internal")?;
+    let rendition_id = file.asset_rendition_id.ok_or("not_found")?;
+    let width = i32::try_from(file.width.ok_or("not_found")?).map_err(|_| "not_found")?;
+    let height = i32::try_from(file.height.ok_or("not_found")?).map_err(|_| "not_found")?;
+    Ok(AssetMeta {
+        filename: label.unwrap_or_else(|| "Approved image".to_owned()),
+        mime: file.mime,
+        bytes: file.byte_size,
+        sha256: normalize_hash(file.stored_sha256.as_deref().unwrap_or_default())
+            .unwrap_or_default(),
+        object_key: file.object_key,
+        width,
+        height,
+        shared: Some((asset_id, rendition_id)),
+    })
+}
+
+async fn load_legacy_asset_meta(
+    conn: &mut PgConnection,
+    store: &ObjectStore,
+    tenant_id: Uuid,
+    actor: Uuid,
+    file_id: Uuid,
+) -> Result<AssetMeta, &'static str> {
+    type Row = (String, String, i64, String, String);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT filename, mime_type, byte_size, sha256, object_key FROM chat_attachments \
+         WHERE tenant_id = $1 AND id = $2 AND user_id = $3 \
+           AND NOT is_incognito AND (expires_at IS NULL OR expires_at > now())",
+    )
+    .bind(tenant_id)
+    .bind(file_id)
+    .bind(actor)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|_| "internal")?;
+    let Some((filename, mime, bytes, sha256, object_key)) = row else {
+        return Err("not_found");
+    };
+    let dimensions = store
+        .get(&object_key)
+        .await
+        .ok()
+        .and_then(|data| {
+            agents_motion::image_normalize::inspect_image(&data)
+                .ok()
+                .map(|header| (header.width, header.height))
+        })
+        .unwrap_or((1, 1));
+    let width = i32::try_from(dimensions.0).unwrap_or(1);
+    let height = i32::try_from(dimensions.1).unwrap_or(1);
+    Ok(AssetMeta {
+        filename,
+        mime,
+        bytes,
+        sha256: normalize_hash(&sha256).unwrap_or(sha256),
+        object_key,
+        width,
+        height,
+        shared: None,
+    })
+}
+
+/// Loads actor-authorized metadata for shared assets and legacy attachments.
 pub(crate) async fn load_asset_meta_actor(
     conn: &mut PgConnection,
+    store: &ObjectStore,
     tenant_id: Uuid,
     user_id: Uuid,
     ids: &BTreeSet<Uuid>,
@@ -84,36 +183,17 @@ pub(crate) async fn load_asset_meta_actor(
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let wanted: Vec<Uuid> = ids.iter().copied().collect();
-    let rows: Vec<(Uuid, String, String, i64, String, String)> = sqlx::query_as(
-        "SELECT id, filename, mime_type, byte_size, sha256, object_key FROM chat_attachments \
-         WHERE tenant_id = $1 AND id = ANY($2) AND user_id = $3 \
-           AND NOT is_incognito AND (expires_at IS NULL OR expires_at > now())",
-    )
-    .bind(tenant_id)
-    .bind(&wanted)
-    .bind(user_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|_| "internal")?;
-    if rows.len() != wanted.len() {
-        return Err("not_found");
+    let mut out = BTreeMap::new();
+    for id in ids {
+        let is_shared = shared_asset_exists(conn, tenant_id, *id).await?;
+        let meta = if is_shared {
+            load_shared_asset_meta(conn, tenant_id, user_id, *id).await?
+        } else {
+            load_legacy_asset_meta(conn, store, tenant_id, user_id, *id).await?
+        };
+        out.insert(*id, meta);
     }
-    Ok(rows
-        .into_iter()
-        .map(|(id, filename, mime, bytes, sha256, object_key)| {
-            (
-                id,
-                AssetMeta {
-                    filename,
-                    mime,
-                    bytes,
-                    sha256,
-                    object_key,
-                },
-            )
-        })
-        .collect())
+    Ok(out)
 }
 
 pub(crate) fn approved_assets_prompt(meta: &BTreeMap<Uuid, AssetMeta>) -> Vec<Value> {
@@ -127,13 +207,46 @@ pub(crate) fn approved_assets_prompt(meta: &BTreeMap<Uuid, AssetMeta>) -> Vec<Va
                 "mime": asset.mime,
                 "bytes": asset.bytes,
                 "hash": format!("sha256:{hash}"),
+                "width": asset.width,
+                "height": asset.height,
             })
         })
         .collect()
 }
 
+async fn load_storyboard_handles(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    actor: Uuid,
+    chat_id: Uuid,
+    message_id: Uuid,
+) -> Result<BTreeMap<String, Uuid>, &'static str> {
+    let rows: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT handle, asset_id FROM turn_assets \
+         WHERE tenant_id = $1 AND actor_user_id = $2 AND chat_id = $3 \
+           AND allowed_use = 'place' \
+           AND (message_id IS NULL OR message_id = $4) \
+         ORDER BY created_at DESC, id DESC",
+    )
+    .bind(tenant_id)
+    .bind(actor)
+    .bind(chat_id)
+    .bind(message_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|_| "internal")?;
+    let mut map = BTreeMap::new();
+    for (handle, asset_id) in rows {
+        if let Some(asset_id) = asset_id {
+            map.entry(handle).or_insert(asset_id);
+        }
+    }
+    Ok(map)
+}
+
 pub(crate) async fn load_storyboard_snapshot(
     pool: &DbPool,
+    store: &ObjectStore,
     tenant: TenantId,
     user: UserId,
     storyboard_id: Uuid,
@@ -145,6 +258,7 @@ pub(crate) async fn load_storyboard_snapshot(
         .await
         .map_err(|_| SnapshotError::Internal)?;
     type Row = (
+        Uuid,
         Uuid,
         Uuid,
         String,
@@ -159,8 +273,9 @@ pub(crate) async fn load_storyboard_snapshot(
         Option<DateTime<Utc>>,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT chat_id, owner_user_id, title, shots_json, audio_json, assumptions_json, \
-                design_system_id, design_snapshot_json, model, state, attempts, claimed_at \
+        "SELECT chat_id, owner_user_id, message_id, title, shots_json, audio_json, \
+                assumptions_json, design_system_id, design_snapshot_json, model, state, \
+                attempts, claimed_at \
          FROM prism_motion_storyboards WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant_uuid)
@@ -171,6 +286,7 @@ pub(crate) async fn load_storyboard_snapshot(
     let Some((
         chat_id,
         owner_user_id,
+        message_id,
         title,
         mut shots_json,
         audio_json,
@@ -216,7 +332,7 @@ pub(crate) async fn load_storyboard_snapshot(
         });
     }
     let file_ids = storyboard_file_ids(&shots_json, &audio_json);
-    let assets = load_asset_meta_actor(tx.conn(), tenant_uuid, user.as_uuid(), &file_ids)
+    let assets = load_asset_meta_actor(tx.conn(), store, tenant_uuid, user.as_uuid(), &file_ids)
         .await
         .map_err(|code| {
             if code == "not_found" {
@@ -228,6 +344,10 @@ pub(crate) async fn load_storyboard_snapshot(
                 SnapshotError::Internal
             }
         })?;
+    let handles =
+        load_storyboard_handles(tx.conn(), tenant_uuid, user.as_uuid(), chat_id, message_id)
+            .await
+            .map_err(|_| SnapshotError::Internal)?;
     if !MotionSwitches::from_env(tenant_uuid).authoring {
         tx.rollback().await.map_err(|_| SnapshotError::Internal)?;
         return Err(SnapshotError::Paused);
@@ -266,6 +386,7 @@ pub(crate) async fn load_storyboard_snapshot(
         design_snapshot_json,
         model,
         assets,
+        handles,
         context_text,
     })
 }
