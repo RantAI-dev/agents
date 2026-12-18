@@ -102,8 +102,13 @@ async fn get_image_generation_output(
         let Some((mime_type, bytes)) = row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
-        let content_type = HeaderValue::from_str(&mime_type)
-            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+        // Served from the API origin: anything but a known raster type is downloaded, never rendered.
+        let content_type = match mime_type.as_str() {
+            "image/png" => HeaderValue::from_static("image/png"),
+            "image/jpeg" => HeaderValue::from_static("image/jpeg"),
+            "image/webp" => HeaderValue::from_static("image/webp"),
+            _ => HeaderValue::from_static("application/octet-stream"),
+        };
         let mut response = Response::new(Body::from(bytes));
         response
             .headers_mut()
