@@ -3,7 +3,7 @@
 use agents_core::authz::AuthzDecision;
 use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
 use agents_kernel::{ApiError, ErrorCode};
-use agents_runtime::image_generation::ImageSettingsPatch;
+use agents_runtime::image_generation::{ImageCostTier, ImageSettingsPatch, relative_cost_tiers};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, Uri};
@@ -13,10 +13,10 @@ use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::catalog::{cost_tiers, load_enabled_models};
+use super::catalog::{cost_tiers, load_admin_models, load_enabled_models, load_workspace_settings};
 use super::dto::{
-    AdminImageModelDto, AdminUpdateImageModelRequest, ImageCapabilitiesDto, ImageModelDto,
-    ImageModelListResponse,
+    AdminImageCatalogEntryDto, AdminImageCatalogResponse, AdminImageModelDto,
+    AdminUpdateImageModelRequest, ImageCapabilitiesDto, ImageModelDto, ImageModelListResponse,
 };
 use crate::AppState;
 use crate::http::request_id;
@@ -26,6 +26,7 @@ use crate::routes_workspace::common::{ApiResult, internal};
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_image_models))
+        .routes(routes!(admin_list_image_models))
         .routes(routes!(admin_update_image_model))
 }
 
@@ -100,6 +101,67 @@ async fn require_image_admin(
         }
         Err(_) => Err(internal()),
     }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/admin/image-models",
+    tag = "image-generation",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Every image catalog entry with global and workspace flags, plus workspace caps and default settings", body = AdminImageCatalogResponse),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Workspace admin permission required")
+    )
+)]
+async fn admin_list_image_models(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_image_admin(&mut tx, principal.user_id, principal.tenant_id).await?;
+        let models = load_admin_models(&mut tx, principal.tenant_id).await?;
+        let workspace = load_workspace_settings(&mut tx, principal.tenant_id).await?;
+        let costs: Vec<(String, i64)> = models
+            .iter()
+            .map(|model| (model.entry.key.clone(), model.max_quote_credits()))
+            .collect();
+        let tiers = relative_cost_tiers(&costs);
+        let data = models
+            .iter()
+            .map(|model| AdminImageCatalogEntryDto {
+                key: model.entry.key.clone(),
+                display_name: model.entry.display_name.clone(),
+                strength_note: model.entry.strength_note.clone(),
+                capabilities: ImageCapabilitiesDto::from(&model.entry.capabilities),
+                cost_tier: tiers
+                    .get(&model.entry.key)
+                    .copied()
+                    .unwrap_or(ImageCostTier::Medium)
+                    .as_str()
+                    .to_owned(),
+                is_enabled: model.entry.is_enabled,
+                enabled: model.workspace_enabled,
+                is_default: model.is_default,
+                fallback_order: model.fallback_order,
+            })
+            .collect();
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(AdminImageCatalogResponse {
+            data,
+            per_job_credit_cap: workspace.per_job_credit_cap,
+            monthly_credit_cap: workspace.monthly_credit_cap,
+            default_settings: workspace.default_settings_json,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
 }
 
 #[utoipa::path(

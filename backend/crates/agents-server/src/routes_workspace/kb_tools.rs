@@ -855,6 +855,8 @@ pub(crate) async fn run_agentic_llm_loop(
             if ctx.cite_sources {
                 citations.extend(exec.new_citations);
             }
+            let image_proposal =
+                crate::routes_image_generation::tools::image_proposal_event(&exec.payload);
             emitter
                 .emit(StreamEventKind::ToolResult {
                     call_id: call.id.clone(),
@@ -863,6 +865,7 @@ pub(crate) async fn run_agentic_llm_loop(
                     ok: Some(exec.ok),
                     elapsed_ms: Some(elapsed_ms),
                     approval_request,
+                    image_proposal,
                 })
                 .await;
             request.messages.push(json!({

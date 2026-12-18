@@ -136,7 +136,9 @@ pub struct ClaimedJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSnapshot {
     pub id: Uuid,
+    pub proposal_id: Uuid,
     pub status: String,
+    pub provider_state: String,
     pub asset_id: Option<Uuid>,
     pub reserved_credits: i64,
     pub charged_credits: Option<i64>,
@@ -148,7 +150,9 @@ impl From<&ImageJob> for JobSnapshot {
     fn from(job: &ImageJob) -> Self {
         Self {
             id: job.id,
+            proposal_id: job.proposal_id,
             status: job.status.clone(),
+            provider_state: job.provider_state.clone(),
             asset_id: job.output_asset_id,
             reserved_credits: job.reserved_credits,
             charged_credits: job.charged_credits,
@@ -629,7 +633,9 @@ pub async fn cancel_job(
     update_chat_message(tx, job.chat_id, job.id, "Image generation cancelled.").await?;
     Ok(Some(JobSnapshot {
         id: job.id,
+        proposal_id: job.proposal_id,
         status: "cancelled".to_owned(),
+        provider_state: job.provider_state.clone(),
         asset_id: None,
         reserved_credits: job.reserved_credits,
         charged_credits: Some(0),

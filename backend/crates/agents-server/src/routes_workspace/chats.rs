@@ -36,6 +36,9 @@ use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 #[derive(sqlx::FromRow)]
 struct MessageRow {
     motion_prism_id: Option<Uuid>,
+    image_job_id: Option<Uuid>,
+    job_proposal_id: Option<Uuid>,
+    message_proposal_id: Option<Uuid>,
     id: Uuid,
     seq: i64,
     role: String,
@@ -243,6 +246,8 @@ async fn get_chat(
         let active_run_id = run_store::active(&mut tx, id).await?;
         let rows = sqlx::query_as::<_, MessageRow>(&format!(
             "SELECT m.id AS id, m.seq AS seq, m.role AS role, p.prism_id AS motion_prism_id, \
+                    j.id AS image_job_id, j.proposal_id AS job_proposal_id, \
+                    ip.id AS message_proposal_id, \
                     CASE WHEN m.status = 'retracted' THEN '\"\"'::jsonb ELSE m.content END AS content, \
                     m.exclude_from_memory AS exclude_from_memory, m.created_at AS created_at, \
                     CASE WHEN s.is_incognito THEN '[]'::jsonb ELSE m.citations END AS citations, \
@@ -260,6 +265,11 @@ async fn get_chat(
              JOIN chat_sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id \
              LEFT JOIN prism_motion_proposals p ON m.role = 'tool' AND m.status = 'active' \
                AND p.tenant_id = m.tenant_id AND p.id = m.id AND p.owner_user_id = s.user_id \
+             LEFT JOIN image_generation_jobs j ON m.role = 'tool' AND m.status = 'active' \
+               AND j.tenant_id = m.tenant_id AND j.id = m.id AND j.actor_user_id = s.user_id \
+             LEFT JOIN image_generation_proposals ip ON m.role = 'tool' AND m.status = 'active' \
+               AND ip.tenant_id = m.tenant_id AND ip.id = m.id AND ip.chat_id = m.session_id \
+               AND ip.actor_user_id = s.user_id \
              LEFT JOIN answer_scores score \
                ON score.tenant_id = m.tenant_id AND score.message_id = m.id \
              WHERE m.session_id = $1 ORDER BY m.seq ASC",
@@ -268,12 +278,29 @@ async fn get_chat(
         .fetch_all(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let proposal_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|row| row.message_proposal_id.or(row.job_proposal_id))
+            .collect();
+        let proposals = crate::routes_image_generation::store::load_proposal_dtos_for_chat(
+            &mut tx,
+            id,
+            principal.user_id.as_uuid(),
+            &proposal_ids,
+        )
+        .await?;
         let mut messages: Vec<ChatMessageDto> = rows
             .into_iter()
             .map(|row| {
                 let is_user = row.role == "user";
                 ChatMessageDto {
                 motion_prism_id: row.motion_prism_id,
+                image_generation_job_id: row.image_job_id,
+                image_proposal_id: row.job_proposal_id,
+                image_proposal: row
+                    .message_proposal_id
+                    .or(row.job_proposal_id)
+                    .and_then(|proposal_id| proposals.get(&proposal_id).cloned()),
                 id: row.id,
                 seq: row.seq,
                 role: row.role,

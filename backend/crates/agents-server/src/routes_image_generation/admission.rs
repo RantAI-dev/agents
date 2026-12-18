@@ -4,18 +4,15 @@ use std::collections::BTreeMap;
 
 use agents_db::TenantTx;
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
-use agents_kernel::{ApiError, ErrorCode, FieldError};
-use agents_runtime::image_generation::{
-    ImageGenerationRequestSpec, ImagePriceBasis, ImageRateRow, QUOTE_TTL_SECONDS,
-    UnsupportedSetting, resolve_settings, validate_and_quote,
-};
+use agents_kernel::{ApiError, ErrorCode};
+use agents_runtime::image_generation::{ImageGenerationRequestSpec, ImagePriceBasis, ImageRateRow};
 use agents_worker::image_generation::{CreditReserveError, debits_to_json, reserve_image_credits};
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
@@ -25,8 +22,7 @@ use uuid::Uuid;
 use super::catalog::{WorkspaceImageSettings, load_enabled_model, load_workspace_settings};
 use super::dto::{CreateImageGenerationRequest, ImageGenerationDto, ImageJobErrorDto};
 use super::store::{
-    QuoteRow, fingerprint, insert_job_tool_message, load_proposal_for_update,
-    load_quote_for_update, replace_quote,
+    QuoteRow, insert_job_tool_message, load_proposal_for_update, load_quote_for_update,
 };
 use crate::routes_workspace::common::{ApiResult, internal};
 use crate::{
@@ -41,34 +37,15 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(create_image_generation))
 }
 
-fn setting_errors(fields: &[UnsupportedSetting]) -> ApiError {
-    ApiError::invalid(
-        fields
-            .iter()
-            .map(|field| {
-                let pointer = if matches!(
-                    field.field,
-                    "size" | "background" | "seed" | "negativePrompt"
-                ) {
-                    format!("/settings/{}", field.field)
-                } else {
-                    format!("/{}", field.field)
-                };
-                FieldError::new(
-                    pointer,
-                    "unsupported_value",
-                    format!(
-                        "{} Allowed: {}.",
-                        field.message,
-                        serde_json::to_string(&field.allowed).unwrap_or_else(|_| "none".to_owned())
-                    ),
-                )
-            })
-            .collect(),
-    )
+fn conflict_reason(reason: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::Conflict).details(json!({ "reason": reason }))
 }
 
-async fn lock_chat(tx: &mut TenantTx<'_>, actor: Uuid, chat_id: Uuid) -> Result<(), ApiError> {
+pub(super) async fn lock_chat(
+    tx: &mut TenantTx<'_>,
+    actor: Uuid,
+    chat_id: Uuid,
+) -> Result<(), ApiError> {
     let found: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM chat_sessions \
          WHERE tenant_id = $1 AND id = $2 AND user_id = $3 \
@@ -156,6 +133,8 @@ async fn load_existing_job_dto(
 ) -> Result<Option<ImageGenerationDto>, ApiError> {
     let row: Option<(
         Uuid,
+        Uuid,
+        String,
         String,
         Option<Uuid>,
         i64,
@@ -163,8 +142,8 @@ async fn load_existing_job_dto(
         Option<String>,
         Option<String>,
     )> = sqlx::query_as(
-        "SELECT id, status, output_asset_id, reserved_credits, charged_credits, \
-                error_code, error_message \
+        "SELECT id, proposal_id, status, provider_state, output_asset_id, reserved_credits, \
+                charged_credits, error_code, error_message \
          FROM image_generation_jobs \
          WHERE tenant_id = $1 AND id = $2 AND actor_user_id = $3",
     )
@@ -175,13 +154,28 @@ async fn load_existing_job_dto(
     .await
     .map_err(|_| internal())?;
     Ok(row.map(
-        |(id, status, asset_id, reserved, charged, error_code, error_message)| {
+        |(
+            id,
+            proposal_id,
+            status,
+            provider_state,
+            asset_id,
+            reserved,
+            charged,
+            error_code,
+            error_message,
+        )| {
             let active = matches!(status.as_str(), "queued" | "running");
+            let phase = ImageGenerationDto::phase(&status, &provider_state);
+            let asset_thumbnail_url = ImageGenerationDto::asset_thumbnail_url(id, asset_id);
             ImageGenerationDto {
                 id,
+                proposal_id,
                 status,
+                phase,
                 retry_after_ms: active.then_some(1_000),
                 asset_id,
+                asset_thumbnail_url,
                 reserved_credits: reserved,
                 charged_credits: charged,
                 error: error_code.map(|code| ImageJobErrorDto {
@@ -241,9 +235,8 @@ struct EffectiveQuote {
     rate_revision: i64,
 }
 
-async fn resolve_effective_quote(
+async fn resolve_quoted_request(
     tx: &mut TenantTx<'_>,
-    proposal: &super::store::ProposalRow,
     quote: &QuoteRow,
     body: &CreateImageGenerationRequest,
 ) -> Result<
@@ -254,81 +247,39 @@ async fn resolve_effective_quote(
     ),
     ApiError,
 > {
-    let requested_model = body
+    if let Some(model) = body
         .model
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or(&proposal.model_key);
-    let Some(model) = load_enabled_model(tx, tx.tenant_id(), requested_model).await? else {
-        return Err(
-            ApiError::new(ErrorCode::Conflict).details(json!({"reason": "model_unavailable"}))
-        );
-    };
-    let candidate_settings = match &body.settings {
-        Some(settings) => proposal.settings.apply_patch(&settings.as_patch()),
-        None => proposal.settings.clone(),
-    };
-    let settings_patch = candidate_settings.as_patch();
-    let settings = match resolve_settings(&model.entry.capabilities, &settings_patch) {
-        Ok(settings) => settings,
-        Err(error) => return Err(setting_errors(&error.fields)),
-    };
-    let spec = ImageGenerationRequestSpec {
-        purpose: proposal.purpose.clone(),
-        prompt: proposal.prompt.clone(),
-        aspect_ratio: proposal.aspect_ratio.clone(),
-        placement: proposal.placement.clone(),
-        reference_handles: proposal.reference_handles.clone(),
-        model_key: model.entry.key.clone(),
-        settings,
-    };
-    let calculation = match validate_and_quote(&model.entry, &model.rate, &spec) {
-        Ok(calculation) => calculation,
-        Err(error) => return Err(setting_errors(&error.fields)),
-    };
-    let canonical_changed = calculation.canonical_request != quote.canonical_request;
-    if canonical_changed {
-        let expires_at = Utc::now() + Duration::seconds(QUOTE_TTL_SECONDS);
-        let new_quote_id =
-            replace_quote(tx, proposal.id, quote, &spec, &calculation, expires_at).await?;
-        let digest = fingerprint(&calculation.canonical_request);
-        return Ok((
-            EffectiveQuote {
-                id: new_quote_id,
-                max_credits: calculation.quote.max_credits,
-                rate: ImageRateRow {
-                    id: calculation.quote.rate_id,
-                    model_key: spec.model_key.clone(),
-                    revision: calculation.quote.rate_revision,
-                    price_basis: calculation.quote.price_basis.clone(),
-                    basis: calculation.quote.basis.clone(),
-                    is_placeholder: model.rate.is_placeholder,
-                    note: model.rate.note.clone(),
-                },
-                digest,
-                price_basis: calculation.quote.price_basis,
-                rate_revision: calculation.quote.rate_revision,
-            },
-            spec,
-            model,
-        ));
+        && model != quote.model_key
+    {
+        return Err(conflict_reason("quote_superseded"));
     }
+    if let Some(settings) = &body.settings {
+        let candidate = quote.settings.apply_patch(&settings.as_patch());
+        if candidate != quote.settings {
+            return Err(conflict_reason("quote_superseded"));
+        }
+    }
+    let Some(model) = load_enabled_model(tx, tx.tenant_id(), &quote.model_key).await? else {
+        return Err(conflict_reason("model_unavailable"));
+    };
+    let spec =
+        serde_json::from_value::<ImageGenerationRequestSpec>(quote.canonical_request.clone())
+            .map_err(|_| internal())?;
     let Some(rate) = load_rate_by_id(tx, quote.rate_id).await? else {
         return Err(internal());
     };
-    Ok((
-        EffectiveQuote {
-            id: quote.id,
-            max_credits: quote.quoted_max_credits,
-            rate,
-            digest: quote.canonical_fingerprint.clone(),
-            price_basis: quote.price_basis.clone(),
-            rate_revision: quote.rate_revision,
-        },
-        spec,
-        model,
-    ))
+    let effective = EffectiveQuote {
+        id: quote.id,
+        max_credits: quote.quoted_max_credits,
+        rate,
+        digest: quote.canonical_fingerprint.clone(),
+        price_basis: quote.price_basis.clone(),
+        rate_revision: quote.rate_revision,
+    };
+    Ok((effective, spec, model))
 }
 
 #[utoipa::path(
@@ -392,26 +343,21 @@ async fn create_image_generation(
             return Ok((StatusCode::ACCEPTED, Json(dto)).into_response());
         }
         if proposal.state != "proposed" || proposal.expires_at <= Utc::now() {
-            return Err(
-                ApiError::new(ErrorCode::Conflict).details(json!({"reason": "quote_expired"}))
-            );
+            return Err(conflict_reason("quote_expired"));
         }
         let Some(quote) = load_quote_for_update(&mut tx, body.quote_id).await? else {
-            return Err(
-                ApiError::new(ErrorCode::Conflict).details(json!({"reason": "quote_expired"}))
-            );
+            return Err(conflict_reason("quote_expired"));
         };
-        if quote.proposal_id != proposal.id
-            || quote.expires_at <= Utc::now()
-            || quote.superseded_at.is_some()
-            || quote.consumed_by_job_id.is_some()
-        {
-            return Err(
-                ApiError::new(ErrorCode::Conflict).details(json!({"reason": "quote_expired"}))
-            );
+        if quote.proposal_id != proposal.id {
+            return Err(conflict_reason("quote_expired"));
         }
-        let (effective, spec, model) =
-            resolve_effective_quote(&mut tx, &proposal, &quote, &body).await?;
+        if quote.superseded_at.is_some() || quote.consumed_by_job_id.is_some() {
+            return Err(conflict_reason("quote_superseded"));
+        }
+        if quote.expires_at <= Utc::now() {
+            return Err(conflict_reason("quote_expired"));
+        }
+        let (effective, spec, model) = resolve_quoted_request(&mut tx, &quote, &body).await?;
         let workspace = load_workspace_settings(&mut tx, principal.tenant_id).await?;
         check_caps(&mut tx, tenant, &workspace, effective.max_credits).await?;
         let job_id = Uuid::now_v7();
@@ -536,9 +482,12 @@ async fn create_image_generation(
         .map_err(|_| internal())?;
         let dto = ImageGenerationDto {
             id: job_id,
+            proposal_id: proposal.id,
             status: "queued".to_owned(),
+            phase: ImageGenerationDto::phase("queued", "pending"),
             retry_after_ms: Some(1_000),
             asset_id: None,
+            asset_thumbnail_url: None,
             reserved_credits: reserved.reserved_credits,
             charged_credits: None,
             error: None,
