@@ -10,7 +10,7 @@ use agents_kernel::{ApiError, ErrorCode, FieldError};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::access::{load_asset, source_access};
+use super::access::source_access;
 use super::catalog;
 use super::dto::internal;
 
@@ -272,187 +272,34 @@ async fn resolve_selected(
             }),
         });
     }
-    if !is_valid_asset_handle(handle) {
-        return Err(invalid_handle(handle, "Unknown asset handle"));
-    }
-    let tenant = tx.tenant_id().as_uuid();
-    let row: Option<(Option<Uuid>, String, Uuid, bool)> = sqlx::query_as(
-        "SELECT t.asset_id, t.allowed_use, t.chat_id, s.is_incognito \
-         FROM turn_assets t \
-         JOIN chat_sessions s ON s.tenant_id = t.tenant_id AND s.id = t.chat_id \
-         WHERE t.tenant_id = $1 AND t.handle = $2 AND t.actor_user_id = $3 \
-           AND ($4::uuid IS NULL OR t.run_id = $4) \
-           AND ($5::uuid IS NULL OR t.chat_id = $5) \
-           AND ($6::uuid IS NULL OR t.message_id = $6) \
-         ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
+    let resolved = super::turn::resolve_turn_handle(
+        tx,
+        principal,
+        request.run_id,
+        request.chat_id,
+        request.message_id,
+        handle,
     )
-    .bind(tenant)
-    .bind(handle)
-    .bind(principal.user_id.as_uuid())
-    .bind(request.run_id)
-    .bind(request.chat_id)
-    .bind(request.message_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    let Some((asset_id, allowed_use, chat_id, is_incognito)) = row else {
-        return Err(invalid_handle(handle, "Unknown asset handle"));
-    };
-    if is_incognito {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if allowed_use != "place" {
-        return Err(ApiError::new(ErrorCode::PermissionDenied));
-    }
-    let Some(asset_id) = asset_id else {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    };
-    let asset = load_asset(tx, asset_id)
-        .await?
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    if asset.revoked_at.is_some() || asset.status == "revoked" {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    let reference_only: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM asset_bindings b \
-           WHERE b.tenant_id = $1 AND b.asset_id = $2 AND b.revoked_at IS NULL \
-             AND b.scope_kind = 'chat_message' AND b.chat_id = $3 \
-             AND b.allowed_use = 'reference_only')",
-    )
-    .bind(tenant)
-    .bind(asset_id)
-    .bind(chat_id)
-    .fetch_one(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    if reference_only {
-        return Err(ApiError::new(ErrorCode::PermissionDenied));
-    }
-    let incognito_source: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM chat_attachments c \
-           WHERE c.tenant_id = $1 AND c.id = ( \
-             SELECT a.source_id FROM assets a \
-             WHERE a.tenant_id = $1 AND a.id = $2 AND a.source_kind = 'chat_attachment') \
-             AND c.is_incognito)",
-    )
-    .bind(tenant)
-    .bind(asset_id)
-    .fetch_one(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    if incognito_source {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if asset.status == "failed" {
-        return Err(ApiError::new(ErrorCode::UnsupportedMediaType)
-            .message("This asset could not be verified for placement."));
-    }
-    if asset.status != "ready" {
-        return Err(
-            ApiError::new(ErrorCode::Conflict).message("This asset is still being processed.")
-        );
-    }
-    let access = source_access(tx, principal, asset_id).await?;
-    if !access.can_view {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if !access.can_place {
-        return Err(ApiError::new(ErrorCode::PermissionDenied));
-    }
-    type CanonicalRenditionRow = (
-        Uuid,
-        String,
-        String,
-        i32,
-        i32,
-        i64,
-        Option<chrono::DateTime<chrono::Utc>>,
-    );
-    let rendition: Option<CanonicalRenditionRow> = sqlx::query_as(
-        "SELECT id, sha256, mime, width, height, byte_size, revoked_at \
-             FROM asset_renditions \
-             WHERE tenant_id = $1 AND asset_id = $2 AND variant = 'canonical' \
-             ORDER BY normalization_revision DESC, id DESC LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(asset_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    let Some((rendition_id, sha256, mime, width, height, byte_size, revoked_at)) = rendition else {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    };
-    if revoked_at.is_some() {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    let pixels = u64::from(u32::try_from(width).unwrap_or(0))
-        * u64::from(u32::try_from(height).unwrap_or(0));
-    if pixels > MAX_STILL_PIXELS {
-        return Err(ApiError::new(ErrorCode::PayloadTooLarge));
-    }
+    .await?;
     Ok(Candidate {
-        handle: handle.to_owned(),
-        asset_id: Some(asset_id),
-        rendition_id: Some(rendition_id),
+        handle: resolved.handle,
+        asset_id: Some(resolved.asset_id),
+        rendition_id: Some(resolved.rendition_id),
         built_in_revision: None,
-        digest: sha256,
-        mime,
-        width,
-        height,
-        byte_size,
+        digest: resolved.digest,
+        mime: resolved.mime,
+        width: resolved.width,
+        height: resolved.height,
+        byte_size: resolved.byte_size,
         allowed_use: "place".to_owned(),
         placement: json!({}),
         provenance: json!({
             "source": "turn",
-            "chatId": chat_id,
+            "chatId": resolved.chat_id,
             "runId": request.run_id,
             "messageId": request.message_id,
             "bindingId": null,
         }),
-    })
-}
-
-/// One turn-local handle resolved for a non-pin consumer (image generation references).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvedTurnAsset {
-    pub handle: String,
-    pub asset_id: Uuid,
-    pub rendition_id: Uuid,
-    pub digest: String,
-    pub mime: String,
-}
-
-/// Resolves a turn-local handle in one chat for the current actor, enforcing the same incarnate,
-/// visibility, live-source and place-use checks as version pins.
-///
-/// # Errors
-/// Returns the resolver's `400` / `403` / `404` / `409` / `413` error for an invalid, invisible,
-/// reference-only, still-processing or oversized asset.
-pub(crate) async fn resolve_turn_asset_for_chat(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    chat_id: Uuid,
-    handle: &str,
-) -> Result<ResolvedTurnAsset, ApiError> {
-    let request = VersionPinRequest {
-        chat_id: Some(chat_id),
-        ..VersionPinRequest::default()
-    };
-    let candidate = resolve_selected(tx, principal, &request, handle).await?;
-    let asset_id = candidate
-        .asset_id
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    let rendition_id = candidate
-        .rendition_id
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    Ok(ResolvedTurnAsset {
-        handle: candidate.handle,
-        asset_id,
-        rendition_id,
-        digest: candidate.digest,
-        mime: candidate.mime,
     })
 }
 

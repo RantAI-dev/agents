@@ -128,6 +128,25 @@ pub(crate) async fn load_pins_for_principal(
     Ok(pins)
 }
 
+/// Loads one version's pin media for a token-scoped viewer. The token resolver returned the
+/// prism's tenant id, so the read runs inside that tenant's transaction and only sees its pins.
+pub(crate) async fn load_pins_for_tenant(
+    db: &agents_db::DbPool,
+    tenant_id: agents_kernel::TenantId,
+    prism_id: Uuid,
+    version: i32,
+) -> Result<Vec<VersionPinMedia>, ApiError> {
+    let mut tx = db
+        .begin_tenant(tenant_id, None)
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let pins = load_version_pin_media(&mut tx, prism_id, version).await?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(pins)
+}
+
 fn builtin_live(handle: &str, built_in_revision: Option<&str>, digest: &str) -> bool {
     let Some(entry) = catalog::lookup(handle) else {
         return false;

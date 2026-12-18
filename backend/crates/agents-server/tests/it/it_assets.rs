@@ -73,6 +73,7 @@ pub(crate) struct Env {
     pub(crate) app: Router,
     pub(crate) _lock: sqlx::Transaction<'static, sqlx::Postgres>,
     pub(crate) tenant: TenantId,
+    pub(crate) outsider_tenant: TenantId,
     pub(crate) peer: UserId,
     pub(crate) owner: UserId,
     pub(crate) owner_token: String,
@@ -158,6 +159,7 @@ pub(crate) async fn setup(label: &str) -> TestResult<Option<Env>> {
         app,
         _lock: lock,
         tenant,
+        outsider_tenant,
         peer,
         owner,
         owner_token,
@@ -874,12 +876,28 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
         "changed payload must conflict"
     );
 
+    let remove_challenge = call(
+        app,
+        Method::DELETE,
+        &format!("/v1/projects/{project_id}/assets/{promoted_uuid}"),
+        &env.owner_token,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(remove_challenge.status(), StatusCode::CONFLICT);
+    let remove_challenge_body: Value = body_json(remove_challenge).await?;
+    assert_eq!(
+        remove_challenge_body["error"]["code"],
+        json!("approval_required"),
+        "{remove_challenge_body}"
+    );
+    let remove_token = confirm_token(&remove_challenge_body)?;
     let removed = call(
         app,
         Method::DELETE,
         &format!("/v1/projects/{project_id}/assets/{promoted_uuid}"),
         &env.owner_token,
-        None,
+        Some(json!({"confirmToken": remove_token})),
     )
     .await?;
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);

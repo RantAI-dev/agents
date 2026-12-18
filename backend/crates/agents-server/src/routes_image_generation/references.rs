@@ -6,7 +6,7 @@ use agents_kernel::ApiError;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::routes_assets::pins::resolve_turn_asset_for_chat;
+use crate::routes_assets::turn::resolve_turn_asset_for_chat;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedReference {

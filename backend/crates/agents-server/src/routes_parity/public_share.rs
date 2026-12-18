@@ -5,7 +5,7 @@
 //! untrusted content rendered inside a zero-egress `sandbox="allow-scripts"` iframe under strict
 //! CSP, styled with the version's pinned `design_snapshot_json` and RantAI's warm-minimal chrome.
 
-use agents_kernel::{ApiError, ErrorCode};
+use agents_kernel::{ApiError, ErrorCode, TenantId};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use serde_json::Value;
@@ -14,8 +14,17 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::http::request_id;
 
-type LinkRow = (Uuid, String, String, i32, String, Option<Value>);
-type InviteRow = (Uuid, String, String, i32, String, Option<Value>, String);
+type LinkRow = (Uuid, Uuid, String, String, i32, String, Option<Value>);
+type InviteRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    i32,
+    String,
+    Option<Value>,
+    String,
+);
 
 /// Strict zero-egress CSP for public shared Prism viewer: inline scripts/styles for compiled
 /// offline React/Mermaid/Deck/HTML inside `sandbox="allow-scripts"` (NO `allow-same-origin`!),
@@ -44,6 +53,7 @@ fn human_kind_label(kind: &str) -> &'static str {
 }
 
 struct SharedPrism<'a> {
+    tenant_id: Uuid,
     prism_id: Uuid,
     title: &'a str,
     kind: &'a str,
@@ -127,6 +137,7 @@ fn invite_comments_panel(token: &str) -> String {
 
 async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
     let SharedPrism {
+        tenant_id,
         prism_id,
         title,
         kind,
@@ -136,12 +147,36 @@ async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
         invited_email,
         invite_token,
     } = shared;
+    let Some(db) = &state.db else {
+        return ApiError::new(ErrorCode::NotFound).into_response(&request_id::current());
+    };
+    // The share token authorizes this exact version, not the source upload. Resolve only the
+    // version's immutable pins for the token's tenant; a revoked pin fails closed with the same
+    // 404 as an authenticated preview and never leaks a raw handle.
+    let pins = match crate::routes_assets::render::load_pins_for_tenant(
+        db,
+        TenantId::from_uuid(tenant_id),
+        prism_id,
+        version,
+    )
+    .await
+    {
+        Ok(pins) => pins,
+        Err(err) => return err.into_response(&request_id::current()),
+    };
+    let resolved_body =
+        match crate::routes_assets::render::resolve_for_render(&state.storage, &pins, kind, body)
+            .await
+        {
+            Ok(body) => body,
+            Err(err) => return err.into_response(&request_id::current()),
+        };
     let compiled = match crate::routes_prisms_billing::prism_runtime::compile_prism_html(
         state,
         kind,
         title,
-        body,
-        &format!("pub-{prism_id}-v{version}"),
+        &resolved_body,
+        &format!("pub-{tenant_id}-{prism_id}-v{version}"),
         design_snapshot,
     )
     .await
@@ -258,7 +293,7 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
     let digest = crate::routes_prisms_billing::shared::hex_to_bytes(&digest_hex);
 
     let row: Option<LinkRow> = match sqlx::query_as(
-        "SELECT prism_id, title, kind, version, body_content, design_snapshot_json \
+        "SELECT tenant_id, prism_id, title, kind, version, body_content, design_snapshot_json \
          FROM resolve_prism_public_link_v2($1)",
     )
     .bind(digest.as_slice())
@@ -268,7 +303,7 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
         Ok(row) => row,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let Some((prism_id, title, kind, version, body, design_snapshot)) = row else {
+    let Some((tenant_id, prism_id, title, kind, version, body, design_snapshot)) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     // Existing Motion links stay revoked until public delivery has a pinned-proof resolver.
@@ -279,6 +314,7 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
     render_shell(
         state,
         SharedPrism {
+            tenant_id,
             prism_id,
             title: &title,
             kind: &kind,
@@ -321,7 +357,8 @@ pub(super) async fn render_invite(state: &AppState, token: &str) -> Response {
     let digest = crate::routes_prisms_billing::shared::hex_to_bytes(&digest_hex);
 
     let row: Option<InviteRow> = match sqlx::query_as(
-        "SELECT prism_id, title, kind, version, body_content, design_snapshot_json, invited_email \
+        "SELECT tenant_id, prism_id, title, kind, version, body_content, design_snapshot_json, \
+                invited_email \
          FROM resolve_prism_email_invite($1)",
     )
     .bind(digest.as_slice())
@@ -331,7 +368,9 @@ pub(super) async fn render_invite(state: &AppState, token: &str) -> Response {
         Ok(row) => row,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let Some((prism_id, title, kind, version, body, design_snapshot, invited_email)) = row else {
+    let Some((tenant_id, prism_id, title, kind, version, body, design_snapshot, invited_email)) =
+        row
+    else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     if kind == "motion" {
@@ -341,6 +380,7 @@ pub(super) async fn render_invite(state: &AppState, token: &str) -> Response {
     render_shell(
         state,
         SharedPrism {
+            tenant_id,
             prism_id,
             title: &title,
             kind: &kind,

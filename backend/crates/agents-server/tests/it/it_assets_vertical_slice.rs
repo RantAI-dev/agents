@@ -20,6 +20,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+const OTHER_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGPgEpH7D8IMMAYAJowE7aLIR4MAAAAASUVORK5CYII=";
+
 type Responder = Box<dyn Fn(&str) -> String + Send>;
 
 struct Stub {
@@ -174,6 +176,10 @@ impl App {
     }
 
     async fn upload(&self, token: &str, filename: &str) -> TestResult<Uuid> {
+        self.upload_bytes(token, filename, TINY_PNG).await
+    }
+
+    async fn upload_bytes(&self, token: &str, filename: &str, bytes: &[u8]) -> TestResult<Uuid> {
         let uploaded = json_expect(
             &self.app,
             Method::POST,
@@ -181,7 +187,7 @@ impl App {
             token,
             Some(json!({
                 "filename": filename,
-                "dataBase64": STANDARD.encode(TINY_PNG),
+                "dataBase64": STANDARD.encode(bytes),
                 "isIncognito": false,
             })),
             StatusCode::CREATED,
@@ -1404,5 +1410,288 @@ async fn edits_seed_base_pin_numbers_and_assign_new_handles_monotonically() -> T
         .and_then(|raw| raw.parse().ok())
         .ok_or("new handle number")?;
     assert!(new_number > base_number, "{new_handle} <= {base_handle}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a12_public_share_and_invite_embed_pinned_assets_and_isolate_tenants() -> TestResult<()> {
+    let Some(app) = App::new("vslice-a12").await? else {
+        return Ok(());
+    };
+    let owner = &app.env.owner_token;
+    let chat = app.create_chat(owner, "Share assets").await?;
+    let logo_file = app.upload(owner, "Share logo.png").await?;
+    app.stub.enqueue_text("saved")?;
+    app.turn(
+        owner,
+        chat,
+        json!({"content": "remember the logo", "attachmentIds": [logo_file]}),
+    )
+    .await?;
+    drain_asset_jobs(&app.env, app.env.tenant).await?;
+    let logo_asset = app.asset_id_for_attachment(logo_file).await?;
+    let logo_b64 = app.canonical_base64(logo_asset).await?;
+
+    app.stub.enqueue_dynamic(|body| {
+        let handle = handle_for_label(body, "Share logo").unwrap_or_else(|| "asset:a1".to_owned());
+        sse_text(&artifact_tag(
+            "share-page",
+            "html",
+            "Shared page",
+            &format!("<img src=\"{handle}\" alt=\"Share logo\">"),
+        ))
+    })?;
+    app.turn(
+        owner,
+        chat,
+        json!({
+            "content": "make a page with the logo",
+            "prismIntent": {"create": {"kind": "html"}},
+        }),
+    )
+    .await?;
+    let occ = app.occurrence(owner, chat).await?;
+    let prism = Uuid::parse_str(occ["prismId"].as_str().ok_or("prism")?)?;
+    let version = occ["version"].as_i64().ok_or("version")?;
+
+    // Owner positive control: the authenticated preview embeds the canonical bytes.
+    let owner_render = call(
+        &app.app,
+        Method::GET,
+        &format!("/v1/prisms/{prism}/versions/{version}/render"),
+        owner,
+        None,
+    )
+    .await?;
+    assert_eq!(owner_render.status(), StatusCode::OK);
+    assert!(body_text(owner_render).await?.contains(&logo_b64));
+
+    // Public share embeds the pinned image bytes without a session or raw handles.
+    let link = json_expect(
+        &app.app,
+        Method::POST,
+        &format!("/v1/prisms/{prism}/public-links"),
+        owner,
+        Some(json!({"version": version})),
+        StatusCode::OK,
+    )
+    .await?;
+    let share_token = link["token"].as_str().ok_or("share token")?.to_owned();
+    let share = call_optional(
+        &app.app,
+        Method::GET,
+        &format!("/s/{share_token}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(share.status(), StatusCode::OK);
+    let share_html = body_text(share).await?;
+    assert!(
+        share_html.contains(&logo_b64),
+        "share must embed image bytes"
+    );
+    assert!(!share_html.contains("asset:a"), "share leaked a raw handle");
+    assert!(share_html.contains("img-src data: blob:"));
+
+    // Email invite viewer resolves the same pins for the invited version.
+    let grant = json_expect(
+        &app.app,
+        Method::POST,
+        &format!("/v1/prisms/{prism}/grants"),
+        owner,
+        Some(json!({
+            "principalKind": "user",
+            "email": "guest@example.com",
+            "accessLevel": "view",
+            "version": version,
+        })),
+        StatusCode::OK,
+    )
+    .await?;
+    let invite_url = grant["inviteUrl"].as_str().ok_or("invite url")?;
+    let invite_token = invite_url
+        .rsplit("/s/invite/")
+        .next()
+        .filter(|token| !token.is_empty())
+        .ok_or("invite token")?;
+    let invite = call_optional(
+        &app.app,
+        Method::GET,
+        &format!("/s/invite/{invite_token}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(invite.status(), StatusCode::OK);
+    let invite_html = body_text(invite).await?;
+    assert!(
+        invite_html.contains(&logo_b64),
+        "invite must embed image bytes"
+    );
+    assert!(
+        !invite_html.contains("asset:a"),
+        "invite leaked a raw handle"
+    );
+
+    // Another tenant's share renders only that tenant's pinned asset.
+    let outsider = &app.env.outsider_token;
+    let other_bytes = STANDARD.decode(OTHER_PNG_B64)?;
+    let other_chat = app.create_chat(outsider, "Other tenant").await?;
+    let other_file = app
+        .upload_bytes(outsider, "Other logo.png", &other_bytes)
+        .await?;
+    app.stub.enqueue_text("saved")?;
+    app.turn(
+        outsider,
+        other_chat,
+        json!({"content": "remember this", "attachmentIds": [other_file]}),
+    )
+    .await?;
+    drain_asset_jobs(&app.env, app.env.outsider_tenant).await?;
+    let other_asset: Uuid = {
+        let mut tx = app
+            .env
+            .pool
+            .begin_tenant(app.env.outsider_tenant, None)
+            .await?;
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM assets WHERE tenant_id = $1 AND source_kind = 'chat_attachment' \
+             AND source_id = $2 AND source_revision = 1",
+        )
+        .bind(app.env.outsider_tenant.as_uuid())
+        .bind(other_file)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        id
+    };
+    let other_key: String = {
+        let mut tx = app
+            .env
+            .pool
+            .begin_tenant(app.env.outsider_tenant, None)
+            .await?;
+        let key: String = sqlx::query_scalar(
+            "SELECT object_key FROM asset_renditions \
+             WHERE tenant_id = $1 AND asset_id = $2 AND variant = 'canonical'",
+        )
+        .bind(app.env.outsider_tenant.as_uuid())
+        .bind(other_asset)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        key
+    };
+    let other_b64 = STANDARD.encode(
+        app.env
+            .store
+            .get(&other_key)
+            .await
+            .map_err(|err| format!("other storage read: {}", err.code.as_str()))?,
+    );
+    app.stub.enqueue_dynamic(|body| {
+        let handle = handle_for_label(body, "Other logo").unwrap_or_else(|| "asset:a1".to_owned());
+        sse_text(&artifact_tag(
+            "other-page",
+            "html",
+            "Other page",
+            &format!("<img src=\"{handle}\" alt=\"Other logo\">"),
+        ))
+    })?;
+    app.turn(
+        outsider,
+        other_chat,
+        json!({
+            "content": "make other page",
+            "prismIntent": {"create": {"kind": "html"}},
+        }),
+    )
+    .await?;
+    let other_occ = app.occurrence(outsider, other_chat).await?;
+    let other_prism = Uuid::parse_str(other_occ["prismId"].as_str().ok_or("other prism")?)?;
+    let other_version = other_occ["version"].as_i64().ok_or("other version")?;
+    let other_link = json_expect(
+        &app.app,
+        Method::POST,
+        &format!("/v1/prisms/{other_prism}/public-links"),
+        outsider,
+        Some(json!({"version": other_version})),
+        StatusCode::OK,
+    )
+    .await?;
+    let other_token = other_link["token"].as_str().ok_or("other share token")?;
+    let other_share = call_optional(
+        &app.app,
+        Method::GET,
+        &format!("/s/{other_token}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(other_share.status(), StatusCode::OK);
+    let other_html = body_text(other_share).await?;
+    assert!(other_html.contains(&other_b64));
+    assert!(
+        !other_html.contains(&logo_b64),
+        "another tenant's share must not embed this tenant's asset"
+    );
+    let _ = (other_prism, other_version);
+
+    // Revoking the asset fails closed on the share and invite, with no bytes or handle.
+    let challenge = call(
+        &app.app,
+        Method::POST,
+        &format!("/v1/assets/{logo_asset}/revoke"),
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(challenge.status(), StatusCode::CONFLICT);
+    let challenge_body: Value = body_json(challenge).await?;
+    let token = confirm_token(&challenge_body)?;
+    let revoked = call(
+        &app.app,
+        Method::POST,
+        &format!("/v1/assets/{logo_asset}/revoke"),
+        owner,
+        Some(json!({"confirmToken": token})),
+    )
+    .await?;
+    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+    let after = call_optional(
+        &app.app,
+        Method::GET,
+        &format!("/s/{share_token}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(after.status(), StatusCode::NOT_FOUND);
+    let after_html = body_text(after).await?;
+    assert!(!after_html.contains(&logo_b64));
+    assert!(!after_html.contains("asset:a"));
+    let after_invite = call_optional(
+        &app.app,
+        Method::GET,
+        &format!("/s/invite/{invite_token}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(after_invite.status(), StatusCode::NOT_FOUND);
+
+    // The other tenant's share is unaffected by this tenant's revocation.
+    let other_again = call_optional(
+        &app.app,
+        Method::GET,
+        &format!("/s/{other_token}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(other_again.status(), StatusCode::OK);
+    assert!(body_text(other_again).await?.contains(&other_b64));
+    let _ = std::fs::remove_dir_all(&app.env.storage_dir);
     Ok(())
 }
