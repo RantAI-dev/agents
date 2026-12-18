@@ -442,9 +442,8 @@ impl ChatContext {
         }
         let tenant_id = tx.tenant_id();
         if !is_incognito
-            && crate::routes_image_generation::catalog::has_enabled_models(tx, tenant_id)
-                .await
-                .unwrap_or(false)
+            // Propagate: a failed query leaves the transaction aborted for every later read.
+            && crate::routes_image_generation::catalog::has_enabled_models(tx, tenant_id).await?
         {
             tools.extend(crate::routes_image_generation::tools::image_tool_definitions());
         }
