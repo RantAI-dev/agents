@@ -401,9 +401,12 @@ pub(crate) fn system_prompt(body: &str) -> String {
         .to_owned()
 }
 
+/// Opening of the injected inventory block; the prompt contract also names `<turn_assets>` in prose.
+pub(crate) const INVENTORY_OPEN: &str = "<turn_assets untrusted=";
+
 pub(crate) fn inventory_assets(body: &str) -> Vec<Value> {
     let prompt = system_prompt(body);
-    let Some(start) = prompt.find("<turn_assets") else {
+    let Some(start) = prompt.find(INVENTORY_OPEN) else {
         return Vec::new();
     };
     let Some(open_end) = prompt[start..].find('>').map(|at| start + at + 1) else {
@@ -506,7 +509,7 @@ async fn a01_a09_later_turn_and_selection_reuse_embed_pixels_offline() -> TestRe
     let bodies = app.stub.bodies();
     let second_body = bodies.get(1).ok_or("missing model request")?;
     assert!(
-        system_prompt(second_body).contains("<turn_assets"),
+        system_prompt(second_body).contains(INVENTORY_OPEN),
         "compact asset inventory must be injected"
     );
     assert!(
@@ -551,7 +554,7 @@ async fn a01_a09_later_turn_and_selection_reuse_embed_pixels_offline() -> TestRe
     app.turn(owner, fresh, json!({"content": "hello"})).await?;
     let fresh_bodies = app.stub.bodies();
     let fresh_body = fresh_bodies.last().ok_or("fresh body")?;
-    assert!(!system_prompt(fresh_body).contains("<turn_assets"));
+    assert!(!system_prompt(fresh_body).contains(INVENTORY_OPEN));
     assert!(handle_for_label(fresh_body, "Brand logo").is_none());
 
     // Explicit selection via project scope in a fresh chat (owner positive control).
@@ -1275,7 +1278,7 @@ async fn a11_cross_tenant_other_user_incognito_denied_with_owner_controls() -> T
     .await?;
     let incognito_body = app.stub.bodies();
     let last_incognito = incognito_body.last().ok_or("incognito body")?;
-    assert!(!system_prompt(last_incognito).contains("<turn_assets"));
+    assert!(!system_prompt(last_incognito).contains(INVENTORY_OPEN));
     let req: Value = serde_json::from_str(last_incognito).unwrap_or(Value::Null);
     let has_search_tool = req["tools"]
         .as_array()
