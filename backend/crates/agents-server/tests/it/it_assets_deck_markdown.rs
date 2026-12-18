@@ -551,8 +551,9 @@ async fn deck_without_visual_keeps_layout_and_pins_no_unused_images() -> TestRes
         "<section class=\"slide slide--title is-active\" data-slide=\"1\" aria-label=\"Slide 1 of 2\"><div class=\"slide__inner\">"
     ), "plain deck slide markup changed: {html}");
     assert!(!html.contains("<figure"), "plain deck gained visual markup");
+    // The visual classes always ship in the stylesheet; only an element would mean an image.
     assert!(
-        !html.contains("slide__visual-img"),
+        !html.contains("<img class=\"slide__visual-img") && !html.contains("class=\"slide__visual"),
         "plain deck gained an image"
     );
     let (status, diagnostics) = app.wait_validation(owner, prism, version).await?;
