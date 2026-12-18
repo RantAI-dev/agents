@@ -41,7 +41,20 @@ const LEASE_SECS: i64 = 3_600;
 
 /// Rows no longer reachable through the product. Nothing restores a deleted chat, project or agent,
 /// so their files go with them. A suspended member can be let back in, so that photo stays.
-const PURGE_STATEMENTS: [&str; 4] = [
+const PURGE_STATEMENTS: [&str; 5] = [
+    // Assets whose last scope binding is gone and which no saved version pins, no live lease
+    // and no retention hold still need. Revoked assets become eligible once pins are released;
+    // a pinned asset is never deleted here. Re-running deletes nothing and is safe.
+    "DELETE FROM assets WHERE (tenant_id, id) IN ( \
+       SELECT a.tenant_id, a.id FROM assets a \
+       WHERE (a.lease_until IS NULL OR a.lease_until <= now()) \
+         AND NOT EXISTS ( \
+           SELECT 1 FROM asset_bindings b \
+           WHERE b.tenant_id = a.tenant_id AND b.asset_id = a.id AND b.revoked_at IS NULL) \
+         AND NOT EXISTS ( \
+           SELECT 1 FROM prism_version_assets p \
+           WHERE p.tenant_id = a.tenant_id AND p.asset_id = a.id) \
+       LIMIT $1)",
     "DELETE FROM chat_attachments WHERE (tenant_id, id) IN ( \
        SELECT tenant_id, id FROM chat_attachments WHERE expires_at < now() LIMIT $1)",
     // A file can be sent in a second chat by id, and then it lives as long as the last of them. A
@@ -303,6 +316,8 @@ async fn claim(
         "SELECT object_key FROM avatar_images WHERE tenant_id = $1 AND object_key = ANY($2) \
          UNION \
          SELECT object_key FROM project_files WHERE tenant_id = $1 AND object_key = ANY($2) \
+         UNION \
+         SELECT object_key FROM asset_renditions WHERE tenant_id = $1 AND object_key = ANY($2) \
          UNION \
          SELECT object_key FROM chat_attachments WHERE tenant_id = $1 AND object_key = ANY($2) \
          UNION \

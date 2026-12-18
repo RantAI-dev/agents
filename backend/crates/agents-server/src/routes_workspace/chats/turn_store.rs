@@ -77,6 +77,7 @@ async fn save_artifact(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     chat_id: Uuid,
+    run_id: Uuid,
     message_id: MessageId,
     chat: &ChatContext,
     artifact: &ParsedArtifact,
@@ -98,6 +99,8 @@ async fn save_artifact(
         design_snapshot: chat.design_snapshot.clone(),
         refresh_design: chat.refresh_design,
         replace_newer: false,
+        turn_run_id: Some(run_id),
+        turn_message_id: Some(message_id.as_uuid()),
         model: Some(model.to_owned()),
         known_prisms: Some(
             chat.prism_turn
@@ -408,6 +411,37 @@ pub(super) async fn store_turn(
         .await
         .map_err(|_| ())?;
     }
+    if !chat.is_incognito {
+        let base_handle_offset = crate::routes_assets::registration::base_handle_max(
+            &mut tx,
+            chat.prism_turn.edit_target.as_ref(),
+        )
+        .await
+        .map_err(|_| ())?;
+        let selections = chat
+            .request_context
+            .asset_selections
+            .as_deref()
+            .unwrap_or(&[]);
+        let asset_message_id = if has_answer {
+            assistant_message_id.as_uuid()
+        } else {
+            user_message_id.as_uuid()
+        };
+        crate::routes_assets::registration::register_turn_assets(
+            &mut tx,
+            principal,
+            key.session_id,
+            key.run_id.as_uuid(),
+            user_message_id.as_uuid(),
+            asset_message_id,
+            &attachments,
+            selections,
+            base_handle_offset,
+        )
+        .await
+        .map_err(|_| ())?;
+    }
     for (ordinal, body) in &storyboard_artifacts {
         if sqlx::query("SAVEPOINT storyboard_save")
             .execute(tx.conn())
@@ -452,6 +486,7 @@ pub(super) async fn store_turn(
             &mut tx,
             principal,
             key.session_id,
+            key.run_id.as_uuid(),
             assistant_message_id,
             chat,
             artifact,

@@ -3529,6 +3529,324 @@
         ]
       }
     },
+    "/v1/asset-catalog": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "list_asset_catalog",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetCatalogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/assets/{id}": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "get_asset",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Asset UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "patch_asset",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Asset UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAssetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/assets/{id}/revoke": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "revoke_asset",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Asset UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeAssetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Delivery blocked everywhere and deletion queued"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "Impact confirmation missing"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/assets/{id}/thumbnail": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "get_asset_thumbnail",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Asset UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Normalized PNG thumbnail bytes"
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/assets/{id}/usage": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "get_asset_usage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Asset UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetUsageDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/auth/login": {
       "post": {
         "tags": [
@@ -4377,6 +4695,88 @@
           },
           "404": {
             "description": "Chat not found for this user"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/chats/{id}/assets": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "list_chat_assets",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
           }
         },
         "security": [
@@ -5520,6 +5920,24 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "assetPins",
+            "in": "query",
+            "description": "When saved artifact pins exist: keep or revoke",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmToken",
+            "in": "query",
+            "description": "Token from the 409 approval_required impact response",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5528,6 +5946,9 @@
           },
           "404": {
             "description": "File not found"
+          },
+          "409": {
+            "description": "Saved artifact pins exist; confirm with assetPins and confirmToken"
           }
         },
         "security": [
@@ -12703,6 +13124,62 @@
         ]
       }
     },
+    "/v1/prisms/{id}/versions/{version}/assets": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "list_prism_version_assets",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Prism UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Version number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrismVersionAssetPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/versions/{version}/exports": {
       "post": {
         "tags": [
@@ -13261,6 +13738,215 @@
         ]
       }
     },
+    "/v1/projects/{id}/assets": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "list_project_assets",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "promote_project_asset",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Target project UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Caller-generated idempotency key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteAssetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing Idempotency-Key or malformed request"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "Asset not ready, approval missing, or idempotency conflict"
+          },
+          "413": {
+            "description": "Source file exceeds the 10 MiB project cap"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/projects/{id}/assets/{assetId}": {
+      "delete": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "remove_project_asset",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "assetId",
+            "in": "path",
+            "description": "Project asset UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Project binding removed and derivatives revoked"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/projects/{id}/files": {
       "get": {
         "tags": [
@@ -13389,6 +14075,23 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "assetPins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmToken",
+            "in": "query",
+            "description": "Token from the 409 approval_required impact response",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -13400,6 +14103,9 @@
           },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "Saved artifact pins exist; confirm with assetPins and confirmToken"
           }
         },
         "security": [
@@ -15989,6 +16695,296 @@
           },
           "toolName": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetCatalogEntry": {
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "family",
+          "aliases",
+          "tags",
+          "renderers",
+          "colorOptions",
+          "sizeOptions",
+          "sourceRevision",
+          "digest",
+          "license",
+          "attribution"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "attribution": {
+            "type": "string"
+          },
+          "colorOptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "digest": {
+            "type": "string"
+          },
+          "family": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "renderers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sizeOptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sourceRevision": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetCatalogPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetCatalogEntry"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "role",
+          "origin",
+          "status",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "allowedUse": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One of `place` or `reference_only` for the scope requested, when known."
+          },
+          "byteSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "failureCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "description": "One of `chat`, `project` or `generated`."
+          },
+          "role": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "One of `pending`, `ready`, `failed` or `revoked`."
+          },
+          "thumbnailUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetSelection": {
+        "type": "object",
+        "required": [
+          "assetId",
+          "use"
+        ],
+        "properties": {
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "use": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetUsageDto": {
+        "type": "object",
+        "required": [
+          "assetId",
+          "status",
+          "chatBindings",
+          "projectBindings",
+          "versionPins",
+          "affectedPrisms"
+        ],
+        "properties": {
+          "affectedPrisms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetUsagePrismDto"
+            }
+          },
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "chatBindings": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "projectBindings": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          },
+          "versionPins": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetUsagePrismDto": {
+        "type": "object",
+        "required": [
+          "prismId",
+          "title",
+          "versions",
+          "latestVersion"
+        ],
+        "properties": {
+          "latestVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "prismId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
           }
         },
         "additionalProperties": false
@@ -23850,6 +24846,15 @@
             ],
             "format": "uuid"
           },
+          "assetSelections": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AssetSelection"
+            }
+          },
           "attachmentIds": {
             "type": [
               "array",
@@ -24494,6 +25499,86 @@
         },
         "additionalProperties": false
       },
+      "PrismVersionAssetDto": {
+        "type": "object",
+        "required": [
+          "handle",
+          "label",
+          "role",
+          "origin",
+          "mimeType",
+          "width",
+          "height",
+          "digest",
+          "allowedUse",
+          "placement",
+          "isAvailable"
+        ],
+        "properties": {
+          "allowedUse": {
+            "type": "string"
+          },
+          "assetId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "isAvailable": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "placement": {},
+          "role": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrismVersionAssetPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismVersionAssetDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "PrismVersionDto": {
         "type": "object",
         "required": [
@@ -25029,6 +26114,26 @@
             "items": {
               "$ref": "#/components/schemas/ProjectShareDirectoryEntryDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PromoteAssetRequest": {
+        "type": "object",
+        "required": [
+          "assetId"
+        ],
+        "properties": {
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "confirmToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Echoes the `confirmToken` from the `409 approval_required` response that showed the\ndestination project's audience."
           }
         },
         "additionalProperties": false
@@ -25824,6 +26929,19 @@
           "hash",
           "encrypted"
         ]
+      },
+      "RevokeAssetRequest": {
+        "type": "object",
+        "properties": {
+          "confirmToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Echoes the `confirmToken` from the `409 approval_required` response that showed the\nrevocation impact."
+          }
+        },
+        "additionalProperties": false
       },
       "RevokeOtherSessionsResponse": {
         "type": "object",
@@ -27736,6 +28854,24 @@
           },
           "policy": {
             "$ref": "#/components/schemas/AiPolicyPatch"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateAssetRequest": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false

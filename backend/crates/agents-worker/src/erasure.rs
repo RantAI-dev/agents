@@ -5,10 +5,13 @@
 
 use std::collections::HashSet;
 
+use agents_db::DbPool;
 use agents_kernel::TenantId;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::WorkerError;
 
 /// Mandatory grace window between an erasure request and the start of physical purging.
 pub const ERASURE_GRACE_DAYS: i64 = 30;
@@ -186,6 +189,72 @@ impl PostRestoreDeletionLog {
     ) -> Vec<TenantId> {
         replay_deletions_after_pitr_restore(&self.tombstones, restored_tenant_ids)
     }
+}
+
+/// Revokes every asset of a tenant and removes durable references that would otherwise outlive an
+/// account erasure or policy takedown. Delivery is blocked immediately by the revocation; the
+/// stored objects are queued for deletion by the rendition triggers when the rows are removed.
+///
+/// # Errors
+/// Returns a database error when the tenant sweep cannot commit.
+pub async fn revoke_and_purge_tenant_assets(
+    pool: &DbPool,
+    tenant: TenantId,
+) -> Result<u64, WorkerError> {
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let legal_hold: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM tenant_retention_policies \
+         WHERE tenant_id = $1 AND legal_hold)",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_one(tx.conn())
+    .await?;
+    if legal_hold {
+        tx.commit().await?;
+        return Ok(0);
+    }
+    // Revoke first so any concurrent read fails closed before rows disappear.
+    sqlx::query(
+        "UPDATE assets SET status = 'revoked', revoked_at = COALESCE(revoked_at, now()), \
+                           lease_until = NULL, updated_at = now() \
+         WHERE tenant_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(tenant.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "UPDATE asset_renditions SET revoked_at = COALESCE(revoked_at, now()), updated_at = now() \
+         WHERE tenant_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(tenant.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "UPDATE asset_bindings SET revoked_at = COALESCE(revoked_at, now()), updated_at = now() \
+         WHERE tenant_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(tenant.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query("DELETE FROM prism_version_assets WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    sqlx::query("DELETE FROM turn_assets WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    sqlx::query("DELETE FROM asset_bindings WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    let deleted = sqlx::query("DELETE FROM assets WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .execute(tx.conn())
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(deleted)
 }
 
 /// Returns every tombstoned tenant that the PITR restore brought back, de-duplicated in log order.

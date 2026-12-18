@@ -29,6 +29,7 @@ enum Profile {
     Proof720,
     Delivery1080,
     Prepare,
+    Normalize,
 }
 
 impl Profile {
@@ -37,6 +38,7 @@ impl Profile {
             "proof720" => Some(Self::Proof720),
             "delivery1080" => Some(Self::Delivery1080),
             "prepare" => Some(Self::Prepare),
+            "normalize" => Some(Self::Normalize),
             _ => None,
         }
     }
@@ -64,21 +66,21 @@ impl Profile {
 
     fn preset(self) -> &'static str {
         match self {
-            Self::Proof720 | Self::Prepare => "veryfast",
+            Self::Proof720 | Self::Prepare | Self::Normalize => "veryfast",
             Self::Delivery1080 => "medium",
         }
     }
 
     fn crf(self) -> &'static str {
         match self {
-            Self::Proof720 | Self::Prepare => "23",
+            Self::Proof720 | Self::Prepare | Self::Normalize => "23",
             Self::Delivery1080 => "18",
         }
     }
 
     fn max_mse(self) -> f64 {
         match self {
-            Self::Proof720 | Self::Prepare => 25.886_918_765_241_163,
+            Self::Proof720 | Self::Prepare | Self::Normalize => 25.886_918_765_241_163,
             Self::Delivery1080 => 10.305_767_983_978_393,
         }
     }
@@ -425,6 +427,7 @@ fn parse_job(raw: &[u8]) -> Result<JobSpec, String> {
                         matches!(name, "poster.png" | "stills" | "audio")
                             || frame_output.as_deref() == Some(name)
                     }
+                    Profile::Normalize => name == "normalized.png",
                     Profile::Proof720 | Profile::Delivery1080 => {
                         matches!(name, "film.mp4" | "report.json")
                     }
@@ -723,6 +726,10 @@ fn render_child() -> Result<(), String> {
         prepare::prepare_child(&in_dir, &out_dir, &ffmpeg, &spec)?;
         return transfer::emit_outputs(&out_dir, &spec);
     }
+    if profile == Profile::Normalize {
+        prepare::normalize_child(&in_dir, &out_dir, &ffmpeg, &spec)?;
+        return transfer::emit_outputs(&out_dir, &spec);
+    }
     let scene_raw = std::fs::read(in_dir.join("scene.json"))
         .map_err(|_| "render_input_unavailable".to_owned())?;
     let scene = validate_scene(&scene_raw, ValidateOptions { max_schema: 2 })
@@ -926,6 +933,7 @@ fn render_child() -> Result<(), String> {
             Profile::Proof720 => "proof720",
             Profile::Delivery1080 => "delivery1080",
             Profile::Prepare => "prepare",
+            Profile::Normalize => "normalize",
         },
         width,
         height,
@@ -1282,6 +1290,17 @@ mod tests {
             )
             .err()
             .as_deref(),
+            Some("invalid_request")
+        );
+        let normalize =
+            parse_job(br#"{"profile":"normalize","audio":false,"outputs":["normalized.png"]}"#)
+                .expect("normalize output allowed");
+        assert_eq!(normalize.profile, Profile::Normalize);
+        assert_eq!(normalize.outputs, ["normalized.png"]);
+        assert_eq!(
+            parse_job(br#"{"profile":"normalize","audio":false,"outputs":["poster.png"]}"#)
+                .err()
+                .as_deref(),
             Some("invalid_request")
         );
     }

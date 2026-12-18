@@ -566,6 +566,7 @@ async fn post_chat_message(
             body.design_system_id = ctx.design_system_id;
             body.focus_prism = ctx.focus_prism;
             body.prisms_enabled_override = ctx.prisms_enabled;
+            body.asset_selections = ctx.asset_selections;
             body.refresh_design = false;
         }
         let has_attachment_ids = body
@@ -587,6 +588,16 @@ async fn post_chat_message(
                 "invalid_value",
                 "runId must be a UUID v7.",
             )]));
+        }
+        let validated_selections = crate::routes_assets::registration::validate_chat_selections(
+            &state,
+            &principal,
+            id,
+            body.asset_selections.as_deref(),
+        )
+        .await?;
+        if body.asset_selections.is_some() {
+            body.asset_selections = Some(validated_selections);
         }
         turn::start(turn::Turn {
             run_id: body.run_id.map_or_else(RunId::new, RunId::from_uuid),

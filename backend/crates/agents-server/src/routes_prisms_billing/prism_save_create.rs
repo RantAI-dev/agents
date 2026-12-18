@@ -140,6 +140,22 @@ pub(super) async fn create_prism_for_artifact(
         .await
         .map_err(|_| internal())?;
     }
+    crate::routes_assets::pins::resolve_and_pin_version_assets(
+        tx,
+        principal,
+        &crate::routes_assets::pins::VersionPinRequest {
+            prism_id,
+            version: 1,
+            chat_id: Some(chat),
+            run_id: base.turn_run_id,
+            message_id: base.turn_message_id,
+            base_prism_id: None,
+            base_version: None,
+            selected_handles: base.selected_handles.clone(),
+            require_source_access_for_base: false,
+        },
+    )
+    .await?;
     RbacStore::upsert_resource_grant(
         tx,
         "prism",

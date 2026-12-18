@@ -863,6 +863,17 @@ async fn create_prism_version(
     {
         return ApiError::new(ErrorCode::Conflict).into_response(&req_id);
     }
+    if let Err(err) = crate::routes_assets::pins::carry_version_pins(
+        &mut tx,
+        &principal,
+        id,
+        version,
+        latest_version,
+    )
+    .await
+    {
+        return err.into_response(&req_id);
+    }
     if let Err(err) = super::motion_version_identity::persist_version_identity(
         tx.conn(),
         kind == PrismKind::Motion,

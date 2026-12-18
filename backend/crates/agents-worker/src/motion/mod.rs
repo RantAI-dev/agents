@@ -37,6 +37,7 @@ mod storyboard_media;
 mod storyboard_sweep;
 mod sweep;
 mod switches;
+mod temp_root;
 mod version_artifacts;
 
 use std::sync::OnceLock;
@@ -105,6 +106,7 @@ pub use proposal_validate::{
 };
 pub use proposal_verify::{promote_verified_proposal, proposal_visual_proof_in_conn};
 pub use rearm::rearm_unavailable_artifacts;
+pub(crate) use render::normalize_media_in_boundary;
 pub use render::render_motion_proof_frame;
 pub use storyboard_generate::{
     StoryboardClaim, StoryboardRunOutcome, generate_motion_storyboard_claimed,

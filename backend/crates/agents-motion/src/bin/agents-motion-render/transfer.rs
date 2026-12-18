@@ -217,7 +217,7 @@ fn collect_entries(out_dir: &Path, spec: &JobSpec) -> Result<Vec<ManifestEntry>,
                 add_file_entry(&mut entries, out_dir, name, &mut total)?;
             }
         }
-        Profile::Proof720 | Profile::Delivery1080 => {
+        Profile::Normalize | Profile::Proof720 | Profile::Delivery1080 => {
             for name in &spec.outputs {
                 add_file_entry(&mut entries, out_dir, name, &mut total)?;
             }

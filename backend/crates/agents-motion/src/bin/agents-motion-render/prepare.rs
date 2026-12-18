@@ -120,6 +120,65 @@ pub(super) fn prepare_child(
     Ok(())
 }
 
+/// Decodes one untrusted JPEG/WebP upload to PNG without applying orientation; the supervisor
+/// applies the recorded EXIF orientation after this bounded decode.
+fn image_normalize_args(input: &str, output: &str) -> Vec<String> {
+    vec![
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-noautorotate",
+        "-i",
+        input,
+        "-frames:v",
+        "1",
+        "-map_metadata",
+        "-1",
+        "-vf",
+        "format=rgba",
+        "-c:v",
+        "png",
+        "-f",
+        "image2",
+        output,
+    ]
+    .into_iter()
+    .map(ToOwned::to_owned)
+    .collect()
+}
+
+pub(super) fn normalize_child(
+    in_dir: &Path,
+    out_dir: &Path,
+    ffmpeg: &str,
+    spec: &JobSpec,
+) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(out_dir);
+    if !spec.outputs.iter().any(|name| name == "normalized.png") {
+        return Err("invalid_request".into());
+    }
+    let source = in_dir.join("source");
+    if !source.is_file() {
+        return Err("render_input_unavailable".into());
+    }
+    let output = out_dir.join("normalized.png");
+    let status = Command::new(ffmpeg)
+        .args(image_normalize_args(
+            &source.to_string_lossy(),
+            &output.to_string_lossy(),
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "decode_failed".to_owned())?;
+    if !status.success() || !output.is_file() {
+        return Err("decode_failed".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(

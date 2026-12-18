@@ -334,6 +334,22 @@ async fn duplicate_prism(
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         }
+        crate::routes_assets::pins::resolve_and_pin_version_assets(
+            &mut tx,
+            &principal,
+            &crate::routes_assets::pins::VersionPinRequest {
+                prism_id: new_id,
+                version: 1,
+                chat_id: None,
+                run_id: None,
+                message_id: None,
+                base_prism_id: Some(source_id),
+                base_version: Some(target_version),
+                selected_handles: Vec::new(),
+                require_source_access_for_base: true,
+            },
+        )
+        .await?;
 
         RbacStore::upsert_resource_grant(
             &mut tx,

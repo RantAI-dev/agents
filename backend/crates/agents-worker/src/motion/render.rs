@@ -94,25 +94,7 @@ impl Drop for RenderCommand {
     }
 }
 
-pub(crate) struct TempRoot {
-    path: PathBuf,
-}
-
-impl TempRoot {
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
+pub(crate) use super::temp_root::TempRoot;
 
 async fn remove_container_with_timeout(docker_bin: &str, name: &str, timeout: Duration) {
     let mut command = Command::new(docker_bin);
@@ -625,6 +607,59 @@ pub(crate) fn preflight_output_dir(out_dir: &Path) -> Result<(), RenderFailure> 
         .map_err(|_| RenderFailure::new("sandbox_unavailable"))
 }
 
+fn container_command(
+    image: &str,
+    in_dir: &Path,
+    out_dir: &Path,
+    job_id: &str,
+    attempt: i32,
+) -> Result<RenderCommand, RenderFailure> {
+    preflight_output_dir(out_dir)?;
+    if !is_digest_pinned(image) {
+        return Err(RenderFailure::new("sandbox_unavailable"));
+    }
+    let (uid, gid) = render_identity();
+    let (cpus, memory_mib) = motion_limits_from_env();
+    let mut env = vec![
+        (
+            "MOTION_RENDER_FFMPEG",
+            env_string("MOTION_RENDER_FFMPEG", "ffmpeg"),
+        ),
+        (
+            "MOTION_RENDER_FFPROBE",
+            env_string("MOTION_RENDER_FFPROBE", "ffprobe"),
+        ),
+        ("MOTION_RENDER_CPUS", cpus.clone()),
+        ("MOTION_ENCODER", env_string("MOTION_ENCODER", "libx264")),
+    ];
+    if DEV_RENDER_MODES && std::env::var("MOTION_RENDER_SKIP_SELFTEST").ok().as_deref() == Some("1")
+    {
+        env.push(("MOTION_RENDER_SKIP_SELFTEST", "1".to_owned()));
+    }
+    let name = container_name(job_id, attempt);
+    let docker = docker_bin();
+    let mut command = Command::new(&docker);
+    command.args(
+        MotionRenderBoundary {
+            name: &name,
+            image,
+            in_dir,
+            cpus: &cpus,
+            memory_mib: &memory_mib,
+            uid,
+            gid,
+            env: &env,
+        }
+        .docker_args(),
+    );
+    Ok(RenderCommand {
+        command,
+        docker_bin: Some(docker),
+        container_name: Some(name),
+        cleanup_armed: true,
+    })
+}
+
 /// Builds the isolated render child command, either inside the retained digest-pinned image for
 /// `engine_fingerprint` or through a debug-only development binary override.
 pub(crate) fn render_command(
@@ -637,50 +672,7 @@ pub(crate) fn render_command(
     preflight_output_dir(out_dir)?;
     let image = configured_image(engine_fingerprint)?;
     if let Some(image) = image {
-        if !is_digest_pinned(&image) {
-            return Err(RenderFailure::new("sandbox_unavailable"));
-        }
-        let (uid, gid) = render_identity();
-        let (cpus, memory_mib) = motion_limits_from_env();
-        let mut env = vec![
-            (
-                "MOTION_RENDER_FFMPEG",
-                env_string("MOTION_RENDER_FFMPEG", "ffmpeg"),
-            ),
-            (
-                "MOTION_RENDER_FFPROBE",
-                env_string("MOTION_RENDER_FFPROBE", "ffprobe"),
-            ),
-            ("MOTION_RENDER_CPUS", cpus.clone()),
-            ("MOTION_ENCODER", env_string("MOTION_ENCODER", "libx264")),
-        ];
-        if DEV_RENDER_MODES
-            && std::env::var("MOTION_RENDER_SKIP_SELFTEST").ok().as_deref() == Some("1")
-        {
-            env.push(("MOTION_RENDER_SKIP_SELFTEST", "1".to_owned()));
-        }
-        let name = container_name(job_id, attempt);
-        let docker = docker_bin();
-        let mut command = Command::new(&docker);
-        command.args(
-            MotionRenderBoundary {
-                name: &name,
-                image: &image,
-                in_dir,
-                cpus: &cpus,
-                memory_mib: &memory_mib,
-                uid,
-                gid,
-                env: &env,
-            }
-            .docker_args(),
-        );
-        return Ok(RenderCommand {
-            command,
-            docker_bin: Some(docker),
-            container_name: Some(name),
-            cleanup_armed: true,
-        });
+        return container_command(&image, in_dir, out_dir, job_id, attempt);
     }
     if !DEV_RENDER_MODES {
         return Err(RenderFailure::new("sandbox_unavailable"));
@@ -819,6 +811,57 @@ pub(crate) async fn render_prepare(
     };
     drop(root);
     result
+}
+
+/// Decodes one untrusted JPEG/WebP source to PNG inside the same digest-pinned container boundary
+/// as Motion renders (§7.6). Missing or invalid image configuration returns `sandbox_unavailable`.
+pub(crate) async fn normalize_media_in_boundary(
+    bytes: &[u8],
+    job_id: &str,
+    attempt: i32,
+) -> Result<Vec<u8>, &'static str> {
+    const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+    let image = configured_image(ENGINE_FINGERPRINT)
+        .map_err(|failure| failure.code)?
+        .ok_or("sandbox_unavailable")?;
+    let root = TempRoot::new(std::env::temp_dir().join(format!(
+        "rantai-asset-normalize-{}",
+        Uuid::now_v7().simple()
+    )));
+    let result: Result<Vec<u8>, RenderFailure> = {
+        let root_path = root.path();
+        async {
+            prepare_private_root(root_path).map_err(|_| RenderFailure::new("internal"))?;
+            let in_dir = root_path.join("in");
+            let out_dir = root_path.join("out");
+            prepare_private_dir(&in_dir).map_err(|_| RenderFailure::new("internal"))?;
+            prepare_private_dir(&out_dir).map_err(|_| RenderFailure::new("internal"))?;
+            write_input_file(&in_dir.join("source"), bytes)
+                .map_err(|_| RenderFailure::new("internal"))?;
+            let job = json!({
+                "profile": "normalize",
+                "audio": false,
+                "outputs": ["normalized.png"],
+            });
+            write_input_file(&in_dir.join("job.json"), job.to_string().as_bytes())
+                .map_err(|_| RenderFailure::new("internal"))?;
+            let command = container_command(&image, &in_dir, &out_dir, job_id, attempt)?;
+            let mut expected = BTreeMap::new();
+            expected.insert("normalized.png".to_owned(), OutputKind::File);
+            let timeout = timeout_duration().min(Duration::from_secs(120));
+            run_child(command, &out_dir, expected.clone(), timeout).await?;
+            check_output_quota(&out_dir, MOTION_OUTPUT_QUOTA_BYTES)
+                .map_err(|_| RenderFailure::new("verify_failed"))?;
+            let entries = list_output_entries(&out_dir)?;
+            if entries != expected {
+                return Err(RenderFailure::new("verify_failed"));
+            }
+            read_bounded(&out_dir.join("normalized.png"), MAX_OUTPUT_BYTES)
+        }
+        .await
+    };
+    drop(root);
+    result.map_err(|failure| failure.code)
 }
 
 /// Renders one confirmed proof frame through the retained digest-matched child (§7.6).

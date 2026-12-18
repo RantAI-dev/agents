@@ -1629,3 +1629,102 @@ async fn motion_proposal_main_chat_is_private_and_replay_safe() -> Result<(), Bo
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn motion_proposal_accept_copies_base_version_pins() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_motion_prism(&scene_multi()).await?;
+    let asset_id = Uuid::now_v7();
+    let rendition_id = Uuid::now_v7();
+    let digest = format!("{:064x}", Uuid::now_v7().as_u128());
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query(
+            "INSERT INTO assets \
+               (id, tenant_id, created_by_user_id, origin_kind, source_kind, source_id, \
+                source_sha256, source_mime, source_byte_size, label, status) \
+             VALUES ($1, $2, $3, 'chat', 'promotion', $1, $4, 'image/png', 10, 'pinned', 'ready')",
+        )
+        .bind(asset_id)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(fx.owner.as_uuid())
+        .bind(&digest)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO asset_renditions \
+               (id, tenant_id, asset_id, variant, normalization_revision, mime, width, height, \
+                byte_size, sha256, object_key) \
+             VALUES ($1, $2, $3, 'canonical', 1, 'image/png', 10, 10, 10, $4, 'pinned-key')",
+        )
+        .bind(rendition_id)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(asset_id)
+        .bind(&digest)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO prism_version_assets \
+               (id, tenant_id, prism_id, version, handle, asset_id, rendition_id, digest, mime, \
+                width, height, byte_size, allowed_use, authorizing_user_id) \
+             VALUES ($1, $2, $3, 1, 'asset:a1', $4, $5, $6, 'image/png', 10, 10, 10, 'place', $7)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_id)
+        .bind(asset_id)
+        .bind(rendition_id)
+        .bind(&digest)
+        .bind(fx.owner.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let root = fx
+        .add_root(prism_id, &can_anchor(), "Rotate the can slightly.")
+        .await?;
+    fx.stub.enqueue(&motion_reply(
+        vec![rotation_op(10.0)],
+        vec![(root.id, "addressed", "Rotated the can.")],
+    ))?;
+    let refs = vec![thread_ref(&root)];
+    let proposal = fx.create_ready_proposal(prism_id, refs, json!({})).await?;
+    let proposal_id: Uuid =
+        serde_json::from_value(proposal.get("id").cloned().ok_or("proposal id")?)?;
+    let digest_value = proposal
+        .get("candidateDigest")
+        .cloned()
+        .ok_or("candidate digest")?;
+    let (status, accepted) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/motion/proposals/{proposal_id}/accept"),
+            Some(&fx.tok_owner),
+            Some(json!({
+                "expectedBaseVersion": 1,
+                "candidateDigest": digest_value,
+                "resolveRootIds": [root.id],
+            })),
+            Some(&format!("accept-pin-{}", Uuid::now_v7())),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{accepted}");
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let pin_v2: Option<(String, Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT handle, asset_id, rendition_id, digest FROM prism_version_assets \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = 2",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(prism_id)
+    .fetch_optional(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(
+        pin_v2,
+        Some(("asset:a1".to_owned(), asset_id, rendition_id, digest)),
+        "accepted Motion revision must copy the base version's pins unchanged"
+    );
+    Ok(())
+}
