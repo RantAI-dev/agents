@@ -63,6 +63,7 @@ pub struct WorkspaceImageSettings {
     pub per_job_credit_cap: Option<i64>,
     pub monthly_credit_cap: Option<i64>,
     pub default_settings_json: Value,
+    pub fallback_order: Vec<String>,
 }
 
 impl Default for WorkspaceImageSettings {
@@ -71,6 +72,7 @@ impl Default for WorkspaceImageSettings {
             per_job_credit_cap: None,
             monthly_credit_cap: None,
             default_settings_json: Value::Object(serde_json::Map::new()),
+            fallback_order: Vec::new(),
         }
     }
 }
@@ -353,27 +355,28 @@ pub async fn load_workspace_settings(
     tx: &mut TenantTx<'_>,
     tenant: TenantId,
 ) -> Result<WorkspaceImageSettings, ApiError> {
-    let row: Option<(Option<i64>, Option<i64>, Json<Value>)> = sqlx::query_as(
-        "SELECT per_job_credit_cap, monthly_credit_cap, default_settings_json \
+    type SettingsRow = (Option<i64>, Option<i64>, Json<Value>, Json<Value>);
+    let row: Option<SettingsRow> = sqlx::query_as(
+        "SELECT per_job_credit_cap, monthly_credit_cap, default_settings_json, fallback_order_json \
          FROM image_generation_workspace_settings WHERE tenant_id = $1",
     )
     .bind(tenant.as_uuid())
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())?;
-    Ok(
-        row.map_or_else(WorkspaceImageSettings::default, |(job, month, settings)| {
-            WorkspaceImageSettings {
-                per_job_credit_cap: job,
-                monthly_credit_cap: month,
-                default_settings_json: if settings.0.is_null() {
-                    serde_json::json!({})
-                } else {
-                    settings.0
-                },
-            }
-        }),
-    )
+    Ok(row.map_or_else(
+        WorkspaceImageSettings::default,
+        |(job, month, settings, fallback)| WorkspaceImageSettings {
+            per_job_credit_cap: job,
+            monthly_credit_cap: month,
+            default_settings_json: if settings.0.is_null() {
+                serde_json::json!({})
+            } else {
+                settings.0
+            },
+            fallback_order: serde_json::from_value::<Vec<String>>(fallback.0).unwrap_or_default(),
+        },
+    ))
 }
 
 /// # Errors

@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod admission;
 pub mod catalog;
+pub mod decline;
 pub mod dto;
 pub mod jobs;
 pub mod preferences;
@@ -20,5 +21,6 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(preferences::router())
         .merge(admission::router())
         .merge(requote::router())
+        .merge(decline::router())
         .merge(jobs::router())
 }

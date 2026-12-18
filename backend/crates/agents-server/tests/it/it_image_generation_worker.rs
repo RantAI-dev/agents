@@ -21,7 +21,7 @@ async fn tokenhub_seedream_sync_downloads_once_and_settles_quoted_credits() -> T
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(
@@ -148,7 +148,7 @@ async fn openrouter_decodes_base64_and_settles_reported_tokens_capped() -> TestR
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("openrouter/google/gemini-3.1-flash-image", true, 1)
+    fx.enable_model("openrouter/google/gemini-3.1-flash-image", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let args = json!({
@@ -226,7 +226,7 @@ async fn kling_async_resumes_on_stored_task_id_without_resubmitting() -> TestRes
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/kling-image-v4", true, 1).await?;
+    fx.enable_model("tokenhub/kling-image-v4", true).await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let args = json!({
         "purpose": "background",
@@ -349,7 +349,7 @@ async fn sync_timeout_reconciles_then_fails_closed_without_redispatch() -> TestR
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(
@@ -474,7 +474,7 @@ async fn cancel_races_success_leaving_one_terminal_outcome_and_no_double_settlem
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(
@@ -617,9 +617,9 @@ async fn model_failure_and_disabling_during_job_never_switch_provider() -> TestR
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
-    fx.enable_model("tokenhub/hy-image-v3.5", false, 2).await?;
+    fx.enable_model("tokenhub/hy-image-v3.5", false).await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(
         &fx,
@@ -656,7 +656,7 @@ async fn model_failure_and_disabling_during_job_never_switch_provider() -> TestR
     assert_eq!(fx.available_credits(fx.tenant).await?, 650);
 
     // Disable the chosen model while an async job is in flight: the result fails closed.
-    fx.enable_model("tokenhub/kling-image-v4", false, 3).await?;
+    fx.enable_model("tokenhub/kling-image-v4", false).await?;
     let args = json!({
         "purpose": "background",
         "prompt": "Photographic product shot on a sunlit wooden table",
@@ -753,7 +753,7 @@ async fn onprem_job_records_usage_without_charging_credits() -> TestResult {
     let Some(fx) = Fixture::new(false).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(
@@ -812,7 +812,7 @@ async fn tokenhub_hunyuan_sync_maps_fields_and_matches_golden_fixture() -> TestR
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/hy-image-v3.5", true, 1).await?;
+    fx.enable_model("tokenhub/hy-image-v3.5", true).await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let args = json!({
         "purpose": "logo_plate",
@@ -884,7 +884,7 @@ async fn cancel_after_success_returns_succeeded_without_refund() -> TestResult {
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(

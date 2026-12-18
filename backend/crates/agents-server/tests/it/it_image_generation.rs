@@ -47,31 +47,29 @@ async fn image_catalog_admin_preferences_and_capability_visibility() -> TestResu
         .await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
     assert_eq!(error_code(&denied), "permission_denied");
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
-    fx.enable_model("tokenhub/hy-image-v3.5", false, 2).await?;
+    fx.enable_model("tokenhub/hy-image-v3.5", false).await?;
     let (status, admin) = fx
-        .call_json(
-            Method::PUT,
-            "/v1/admin/image-models/tokenhub/seedream-image-v5.5",
-            Some(&fx.owner.token),
-            Some(json!({"perJobCreditCap": 200, "monthlyCreditCap": 2000})),
-            None,
+        .put_image_settings(
+            &fx.owner.token,
+            json!({"perJobCreditCap": 200, "monthlyCreditCap": 2000}),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{admin}");
-    assert_eq!(admin.get("isDefault"), Some(&json!(true)));
     assert_eq!(admin.get("perJobCreditCap"), Some(&json!(200)));
+    assert_eq!(admin.get("monthlyCreditCap"), Some(&json!(2000)));
     let (status, encoded) = fx
         .call_json(
             Method::PUT,
             "/v1/admin/image-models/tokenhub%2Fseedream-image-v5.5",
             Some(&fx.owner.token),
-            Some(json!({"fallbackOrder": 1})),
+            Some(json!({"isDefault": true})),
             None,
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{encoded}");
+    assert_eq!(encoded.get("isDefault"), Some(&json!(true)));
     let (status, unknown) = fx
         .call_json(
             Method::PUT,
@@ -224,9 +222,9 @@ async fn image_tools_list_validate_and_propose_without_dispatch() -> TestResult 
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
-    fx.enable_model("tokenhub/hy-image-v3.5", false, 2).await?;
+    fx.enable_model("tokenhub/hy-image-v3.5", false).await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let before_credits = fx.available_credits(fx.tenant).await?;
 
@@ -422,7 +420,7 @@ async fn image_approval_requires_idempotency_and_tenancy_pairs_owner_controls() 
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
     let (proposal_id, quote_id) = propose_with_tool(
@@ -609,9 +607,9 @@ async fn quote_expiry_preflight_credit_denial_and_model_change_new_quote() -> Te
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
-    fx.enable_model("tokenhub/hy-image-v3.5", false, 2).await?;
+    fx.enable_model("tokenhub/hy-image-v3.5", false).await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
 
     // Expired quote is refused before metering.
@@ -803,7 +801,7 @@ async fn concurrent_approvals_with_equal_and_different_keys_create_one_job() -> 
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
     let chat = fx.create_chat(&fx.owner.token).await?;
 
@@ -920,18 +918,15 @@ async fn tool_merges_tool_user_and_workspace_defaults() -> TestResult {
     let Some(fx) = Fixture::new(true).await? else {
         return Ok(());
     };
-    fx.enable_model("tokenhub/seedream-image-v5.5", true, 1)
+    fx.enable_model("tokenhub/seedream-image-v5.5", true)
         .await?;
-    fx.enable_model("tokenhub/hy-image-v3.5", false, 2).await?;
+    fx.enable_model("tokenhub/hy-image-v3.5", false).await?;
     let (status, admin) = fx
-        .call_json(
-            Method::PUT,
-            "/v1/admin/image-models/tokenhub/seedream-image-v5.5",
-            Some(&fx.owner.token),
-            Some(json!({
+        .put_image_settings(
+            &fx.owner.token,
+            json!({
                 "defaultSettings": {"size": "1K", "background": "opaque", "seed": 11}
-            })),
-            None,
+            }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{admin}");
