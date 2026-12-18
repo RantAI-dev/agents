@@ -364,6 +364,7 @@ async fn follow_indexing(
 
 /// Claims and advances due image-generation jobs with the configured provider adapters.
 async fn image_generations(pool: &agents_db::DbPool) {
+    let store = ObjectStore::from_env_explicit().map_err(WorkerError::StoreNotConfigured);
     let provider: Arc<dyn agents_runtime::image_generation::ImageProviderPort> = Arc::new(
         agents_runtime::image_generation::HttpImageProvider::from_env(Arc::new(
             agents_runtime::image_generation::ReqwestImageTransport::default(),
@@ -372,7 +373,15 @@ async fn image_generations(pool: &agents_db::DbPool) {
     let mut ticker = ticker(Duration::from_secs(2));
     loop {
         ticker.tick().await;
-        match image_generation::sweep_image_generations(pool, Arc::clone(&provider), 4).await {
+        let store = match &store {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::error!(error = %error, "image generation waits for object storage");
+                continue;
+            }
+        };
+        match image_generation::sweep_image_generations(pool, store, Arc::clone(&provider), 4).await
+        {
             Ok(0) => {}
             Ok(processed) => tracing::info!(processed, "processed image generation work"),
             Err(error) => tracing::error!(error = %error, "image generation sweep failed"),

@@ -13,8 +13,10 @@ use serde_json::{Value, json};
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use super::asset::{register_generated_asset, sha256_hex};
-use super::billing::{debits_to_json, parse_debits, release_image_credits, settle_image_credits};
+use super::asset::{NewGeneratedAsset, register_generated_asset};
+use super::billing::{debits_to_json, parse_debits, release_image_credits};
+use super::finalize::quarantine_if_terminal;
+use agents_storage::sha256_hex;
 
 pub const JOB_LEASE_SECONDS: i64 = 180;
 
@@ -122,6 +124,7 @@ impl ImageJob {
 pub enum ClaimAction {
     Fresh,
     Poll { task_id: String },
+    Finalize,
     FailAmbiguous,
     Scheduled,
 }
@@ -162,7 +165,7 @@ impl From<&ImageJob> for JobSnapshot {
     }
 }
 
-async fn load_job_for_update(
+pub(super) async fn load_job_for_update(
     tx: &mut TenantTx<'_>,
     job_id: Uuid,
 ) -> Result<Option<ImageJob>, sqlx::Error> {
@@ -192,6 +195,9 @@ pub async fn claim_next_job(
            OR (status = 'running' AND provider_state = 'ambiguous' \
                AND reconcile_deadline IS NOT NULL AND reconcile_deadline <= now()) \
            OR (status = 'running' AND provider_state IN ('pending', 'dispatched', 'submitted') \
+               AND (lease_until IS NULL OR lease_until <= now()) \
+               AND (next_poll_at IS NULL OR next_poll_at <= now())) \
+           OR (status = 'running' AND provider_state = 'completed' \
                AND (lease_until IS NULL OR lease_until <= now()) \
                AND (next_poll_at IS NULL OR next_poll_at <= now())) \
          ) \
@@ -297,6 +303,14 @@ pub async fn claim_next_job(
             } else {
                 Ok(None)
             }
+        }
+        "completed" => {
+            set_claim_fence(tx, tenant, &mut job, claim_token).await?;
+            Ok(Some(ClaimedJob {
+                job,
+                claim_token,
+                action: ClaimAction::Finalize,
+            }))
         }
         _ => Ok(None),
     }
@@ -445,6 +459,32 @@ pub async fn schedule_poll(
     Ok(())
 }
 
+/// Schedules another finalization check while the shared asset normalization job is still working.
+///
+/// # Errors
+/// Returns a database error when the update fails.
+pub async fn schedule_finalization(
+    tx: &mut TenantTx<'_>,
+    job: &ImageJob,
+    claim_token: Uuid,
+    delay_seconds: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE image_generation_jobs \
+         SET lease_until = NULL, claim_token = NULL, \
+             next_poll_at = now() + make_interval(secs => $3), updated_at = now() \
+         WHERE tenant_id = $1 AND id = $2 AND status = 'running' \
+           AND provider_state = 'completed' AND claim_token = $4",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(job.id)
+    .bind(f64::from(i32::try_from(delay_seconds.max(0)).unwrap_or(2)))
+    .bind(claim_token)
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
 /// Marks a claimed job ambiguous before releasing the lease.
 ///
 /// # Errors
@@ -511,7 +551,7 @@ pub async fn model_is_enabled(tx: &mut TenantTx<'_>, model_key: &str) -> Result<
     .await
 }
 
-async fn chat_still_authorized(
+pub(super) async fn chat_still_authorized(
     tx: &mut TenantTx<'_>,
     chat_id: Uuid,
     actor: Uuid,
@@ -539,7 +579,7 @@ async fn release_hold(tx: &mut TenantTx<'_>, job: &ImageJob) -> Result<(), sqlx:
     Ok(())
 }
 
-async fn mark_failed_locked(
+pub(super) async fn mark_failed_locked(
     tx: &mut TenantTx<'_>,
     job: &ImageJob,
     code: &str,
@@ -555,9 +595,9 @@ async fn mark_failed_locked(
     sqlx::query(
         "UPDATE image_generation_jobs \
          SET status = 'failed', charged_credits = 0, reservation_status = $3, \
-             error_code = $4, error_message = $5, provider_cost_review = $6, \
-             lease_until = NULL, claim_token = NULL, next_poll_at = NULL, \
-             completed_at = now(), updated_at = now() \
+             output_asset_id = NULL, error_code = $4, error_message = $5, \
+             provider_cost_review = $6, lease_until = NULL, claim_token = NULL, \
+             next_poll_at = NULL, completed_at = now(), updated_at = now() \
          WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tx.tenant_id().as_uuid())
@@ -612,22 +652,37 @@ pub async fn cancel_job(
     if matches!(job.status.as_str(), "succeeded" | "failed" | "cancelled") {
         return Ok(Some(JobSnapshot::from(&job)));
     }
+    if let Some(asset_id) = job.output_asset_id {
+        // A staged generated asset must not remain visible after cancellation wins.
+        sqlx::query("DELETE FROM assets WHERE tenant_id = $1 AND id = $2")
+            .bind(tx.tenant_id().as_uuid())
+            .bind(asset_id)
+            .execute(tx.conn())
+            .await?;
+    }
     release_hold(tx, &job).await?;
     let next_reservation = if job.reservation_status == "reserved" {
         "released"
     } else {
         job.reservation_status.as_str()
     };
+    let next_provider_state = if job.provider_state == "completed" {
+        "quarantined"
+    } else {
+        job.provider_state.as_str()
+    };
     sqlx::query(
         "UPDATE image_generation_jobs \
          SET status = 'cancelled', charged_credits = 0, reservation_status = $3, \
-             error_code = NULL, error_message = NULL, lease_until = NULL, claim_token = NULL, \
+             provider_state = $4, output_asset_id = NULL, error_code = NULL, \
+             error_message = NULL, lease_until = NULL, claim_token = NULL, \
              next_poll_at = NULL, completed_at = now(), updated_at = now() \
          WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tx.tenant_id().as_uuid())
     .bind(job.id)
     .bind(next_reservation)
+    .bind(next_provider_state)
     .execute(tx.conn())
     .await?;
     update_chat_message(tx, job.chat_id, job.id, "Image generation cancelled.").await?;
@@ -650,59 +705,35 @@ pub enum CompletionOutcome {
         asset_id: Uuid,
         charged_credits: i64,
     },
+    Staged {
+        asset_id: Uuid,
+    },
+    Finalizing,
     Superseded,
     Failed {
         code: String,
     },
 }
 
-async fn insert_usage_event(
-    tx: &mut TenantTx<'_>,
-    job: &ImageJob,
-    output_tokens: u64,
-) -> Result<(), sqlx::Error> {
-    let tenant_id = tx.tenant_id().as_uuid();
-    sqlx::query(
-        "INSERT INTO usage_events \
-           (id, tenant_id, user_id, run_id, provider_family, catalog_model, \
-            input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, \
-            agent_id, purpose, cost_micro_usd, occurred_at) \
-         VALUES ($1, $2, $3, NULL, $4, $5, 0, 0, $6, 0, NULL, 'image_generation', 0, now())",
-    )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(job.actor_user_id)
-    .bind(job.provider_family())
-    .bind(&job.model_key)
-    .bind(i64::try_from(output_tokens).unwrap_or(i64::MAX))
-    .execute(tx.conn())
-    .await?;
-    Ok(())
-}
-
-/// Commits a successful result once, settling credits and registering the generated asset in the
-/// same terminal transition. A cancel that won first makes the late result quarantined.
+/// Stages a successful provider result once: registers the real pending asset with its chat
+/// binding and shared normalization job, then keeps the job `running` in the `completed` /
+/// finalizing phase. Settlement happens only after normalization produces a ready asset.
 ///
 /// # Errors
-/// Returns a database error when locking, asset registration, settlement or update fails.
+/// Returns a database error when locking, asset registration or the state update fails.
 pub async fn complete_claimed_job(
     tx: &mut TenantTx<'_>,
     job_id: Uuid,
     claim_token: Uuid,
+    asset_id: Uuid,
+    source_object_key: &str,
     image: &ImageProviderImage,
 ) -> Result<CompletionOutcome, sqlx::Error> {
     let Some(job) = load_job_for_update(tx, job_id).await? else {
         return Ok(CompletionOutcome::Superseded);
     };
     if matches!(job.status.as_str(), "failed" | "cancelled") {
-        sqlx::query(
-            "UPDATE image_generation_jobs SET provider_state = 'quarantined', updated_at = now() \
-             WHERE tenant_id = $1 AND id = $2 AND status IN ('failed', 'cancelled')",
-        )
-        .bind(tx.tenant_id().as_uuid())
-        .bind(job.id)
-        .execute(tx.conn())
-        .await?;
+        quarantine_if_terminal(tx, job.id).await?;
         return Ok(CompletionOutcome::Superseded);
     }
     if job.status != "running" || job.claim_token != Some(claim_token) {
@@ -736,61 +767,51 @@ pub async fn complete_claimed_job(
     }
     let tenant = TenantId::from_uuid(tx.tenant_id().as_uuid());
     let actor = UserId::from_uuid(job.actor_user_id);
-    let asset_id =
-        register_generated_asset(tx, tenant, actor, job.chat_id, &image.bytes, &image.mime).await?;
-    let settings = job.settings();
-    let basis = job.price_basis();
-    let actual = u64::try_from(basis.settle_credits(
-        &settings.size,
-        image.usage.output_tokens,
-        job.max_credits,
-    ))
-    .unwrap_or(0);
-    let charged = if job.reservation_status == "reserved" {
-        let debits = job.debits();
-        settle_image_credits(tx, job.reservation_id, &debits, actual).await?
-    } else {
-        0
-    };
-    let next_reservation = if job.reservation_status == "reserved" {
-        "settled"
-    } else {
-        job.reservation_status.as_str()
-    };
     let digest = sha256_hex(&image.bytes);
+    let byte_size = i64::try_from(image.bytes.len()).unwrap_or(i64::MAX);
+    register_generated_asset(
+        tx,
+        &NewGeneratedAsset {
+            tenant,
+            actor,
+            chat_id: job.chat_id,
+            job_id: job.id,
+            asset_id,
+            source_object_key,
+            sha256: &digest,
+            mime: &image.mime,
+            byte_size,
+            purpose: &job.purpose,
+        },
+    )
+    .await?;
     let reported = json!({
         "images": image.usage.images,
         "outputTokens": image.usage.output_tokens,
     });
     let updated = sqlx::query(
         "UPDATE image_generation_jobs \
-         SET status = 'succeeded', charged_credits = $4, reservation_status = $5, \
-             output_asset_id = $6, output_mime = $7, output_sha256 = $8, \
-             provider_state = 'completed', reported_usage_json = $9, \
-             error_code = NULL, error_message = NULL, lease_until = NULL, claim_token = NULL, \
-             next_poll_at = NULL, completed_at = now(), updated_at = now() \
+         SET provider_state = 'completed', output_asset_id = $4, output_mime = $5, \
+             output_sha256 = $6, reported_usage_json = $7, lease_until = NULL, \
+             claim_token = NULL, next_poll_at = now(), updated_at = now() \
          WHERE tenant_id = $1 AND id = $2 AND status = 'running' AND claim_token = $3",
     )
     .bind(tx.tenant_id().as_uuid())
     .bind(job.id)
     .bind(claim_token)
-    .bind(charged)
-    .bind(next_reservation)
     .bind(asset_id)
     .bind(&image.mime)
     .bind(&digest)
     .bind(&reported)
     .execute(tx.conn())
     .await?;
-    if updated.rows_affected() == 0 {
-        return Ok(CompletionOutcome::Superseded);
+    if updated.rows_affected() != 1 {
+        return Err(sqlx::Error::Protocol(
+            "image generation job changed while staging its result".to_owned(),
+        ));
     }
-    update_chat_message(tx, job.chat_id, job.id, "Image generation succeeded.").await?;
-    insert_usage_event(tx, &job, image.usage.output_tokens.unwrap_or(0)).await?;
-    Ok(CompletionOutcome::Succeeded {
-        asset_id,
-        charged_credits: charged,
-    })
+    update_chat_message(tx, job.chat_id, job.id, "Image generation finalizing.").await?;
+    Ok(CompletionOutcome::Staged { asset_id })
 }
 
 /// Stores the raw quoted debit plan on the job at admission.

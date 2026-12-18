@@ -579,7 +579,7 @@ impl JobSnapshotRow {
         let active = matches!(self.status.as_str(), "queued" | "running");
         let phase = super::dto::ImageGenerationDto::phase(&self.status, &self.provider_state);
         let asset_thumbnail_url =
-            super::dto::ImageGenerationDto::asset_thumbnail_url(self.id, self.output_asset_id);
+            super::dto::ImageGenerationDto::asset_thumbnail_url(self.output_asset_id);
         super::dto::ImageGenerationDto {
             id: self.id,
             proposal_id: self.proposal_id,
@@ -620,8 +620,9 @@ pub async fn load_job_snapshot(
         Option<String>,
         DateTime<Utc>,
     )> = sqlx::query_as(
-        "SELECT id, proposal_id, status, provider_state, output_asset_id, reserved_credits, \
-                charged_credits, error_code, error_message, created_at \
+        "SELECT id, proposal_id, status, provider_state, \
+                CASE WHEN status = 'succeeded' THEN output_asset_id ELSE NULL END, \
+                reserved_credits, charged_credits, error_code, error_message, created_at \
          FROM image_generation_jobs \
          WHERE tenant_id = $1 AND id = $2 AND ($3::uuid IS NULL OR actor_user_id = $3)",
     )
