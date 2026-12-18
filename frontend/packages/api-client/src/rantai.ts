@@ -3,6 +3,7 @@
 
 import type { components, paths } from "@rantai/contracts";
 import createClient from "openapi-fetch";
+import { createAssetMethods } from "./assetApi";
 import { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./chatStream";
 import { ApiRequestError, errorFromEnvelope, errorFromResponse, networkError } from "./errors";
 import { createFeedbackMethods } from "./feedbackApi";
@@ -529,6 +530,7 @@ export function createRantaiApi(config: ApiClientConfig) {
       ),
     ...createPrismCommentMethods(client, unwrap, unwrapEmpty),
     ...createImageGenerationMethods(client, unwrap, rawJson, (p) => joinUrl(config.baseUrl, p)),
+    ...createAssetMethods(client, unwrap, unwrapEmpty, (p) => joinUrl(config.baseUrl, p)),
     ...createMotionMethods(client, unwrap, unwrapEmpty, rawResponse, (path) =>
       joinUrl(config.baseUrl, path),
     ),

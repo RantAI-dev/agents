@@ -1,6 +1,7 @@
 import type { ImageGenerationDto, ImageModelDto, ImageProposalDto } from "@rantai/api-client";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RantaiApi } from "../../lib/api";
+import type { ImageAssetApi } from "./ImageAssetActions";
 import { type JobApi, watchImageJob } from "./jobWatch";
 import {
   type ProposalApi,
@@ -10,7 +11,8 @@ import {
 
 export type ImageCardApi = ProposalApi &
   JobApi &
-  Pick<RantaiApi, "cancelImageGeneration" | "listImageModels" | "imageGenerationOutputUrl">;
+  Pick<RantaiApi, "cancelImageGeneration" | "listImageModels" | "imageGenerationOutputUrl"> &
+  ImageAssetApi;
 
 /** One controller per mounted card; an unmount drops its pending re-quote. */
 export function useProposalController(

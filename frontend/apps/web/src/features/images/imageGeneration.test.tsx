@@ -7,6 +7,8 @@ import { type SeenRequest, errorEnvelope, json, mockApi } from "../../lib/testin
 import { ChatThreadView } from "../workspace/ChatThreadView";
 import { threadFromDetail } from "../workspace/chatThread";
 import type { ImageGenerationHandlers } from "./ImageGenerationCard";
+import { JobBody } from "./ImageJobStatus";
+import { imageAssetActions } from "./assetActions";
 import { capFromText, imageAdminWrites, moveInFallback } from "./imageAdmin";
 import { indexImageCards } from "./imageThread";
 import { watchImageJob } from "./jobWatch";
@@ -523,3 +525,34 @@ function detail(rows: Row[]): ChatDetailDto {
     messages: rows.map((r, i) => ({ ...r, seq: i + 1 })),
   } as ChatDetailDto;
 }
+
+describe("generated image asset actions", () => {
+  const done = job("succeeded", { assetId: "a-1", assetThumbnailUrl: "/out" });
+  const project = { id: "p-1", name: "Parapedia", canEdit: true };
+  const reason = (ctx: Parameters<typeof imageAssetActions>[1]) =>
+    imageAssetActions(done as never, ctx).find((a) => a.id === "project");
+
+  test("add_to_project_needs_a_project_edit_access_and_a_library_asset", () => {
+    expect(reason({ project: null, inLibrary: true })?.reason).toContain("into a project");
+    expect(reason({ project: { ...project, canEdit: false }, inLibrary: true })?.reason).toContain(
+      "edit access",
+    );
+    expect(reason({ project, inLibrary: null })?.available).toBe(false);
+    expect(reason({ project, inLibrary: false })?.reason).toContain("isn’t in the asset library");
+    expect(reason({ project, inLibrary: true })).toMatchObject({ available: true, reason: "" });
+    const use = imageAssetActions(done as never, { project, inLibrary: true })[0];
+    expect(use).toMatchObject({ id: "use", available: false });
+  });
+
+  test("a_finished_card_names_why_each_action_is_off", () => {
+    const { api } = mockApi(() => json({}));
+    const view = { job: done as never, error: null, cancelling: false, cancel() {}, retry() {} };
+    const html = renderToStaticMarkup(
+      <JobBody view={view} api={api} prompt="Blue shapes" project={null} />,
+    );
+    expect(html).toMatch(/aria-disabled="true"[^>]*>Use in artifact</);
+    expect(html).toMatch(/aria-disabled="true"[^>]*>Add to project</);
+    expect(html).toContain("Artifacts can’t take a generated image directly yet.");
+    expect(html).toContain("Move this chat into a project to share the image there.");
+  });
+});
