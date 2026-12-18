@@ -489,6 +489,52 @@ pub(crate) fn scan_react(body: &str) -> ScanResult {
     super::source_refs_react::scan_react(body)
 }
 
+/// Handles embedded in source that does not support asset placement (Mermaid, runnable code, SVG).
+pub(crate) fn unsupported_asset_refs(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for needle in ["asset:a", "icon:lucide/"] {
+        let mut from = 0usize;
+        while let Some(at) = body.get(from..).and_then(|rest| rest.find(needle)) {
+            let start = from.saturating_add(at);
+            let after = body.get(start.saturating_add(needle.len())..).unwrap_or("");
+            let valid = if needle == "asset:a" {
+                after
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_digit() && ch != '0')
+            } else {
+                after
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+            };
+            if valid {
+                let end = body
+                    .get(start..)
+                    .map(|rest| {
+                        rest.char_indices()
+                            .take_while(|(_, ch)| {
+                                ch.is_ascii_alphanumeric() || matches!(ch, ':' | '/' | '-' | '_')
+                            })
+                            .map(|(index, ch)| index.saturating_add(ch.len_utf8()))
+                            .last()
+                            .unwrap_or(needle.len())
+                    })
+                    .unwrap_or(needle.len());
+                let handle = body
+                    .get(start..start.saturating_add(end))
+                    .unwrap_or(needle)
+                    .to_owned();
+                if !out.iter().any(|existing| existing == &handle) {
+                    out.push(handle);
+                }
+            }
+            from = start.saturating_add(needle.len());
+        }
+    }
+    out
+}
+
 pub(crate) fn scan_kind(kind: &str, body: &str) -> ScanResult {
     match kind {
         "html" => scan_html(body),

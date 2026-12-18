@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::chat_context::ChatContext;
 use super::common::PrismIntent;
 use crate::AppState;
+use crate::routes_assets::motion::MotionTurnScope;
 use crate::routes_prisms_billing::motion_body::MOTION_JSON_BODY_LIMIT;
 use crate::routes_prisms_billing::motion_storyboard_turn::validate_followup;
 
@@ -91,7 +92,12 @@ pub(super) struct Completion {
 }
 
 // A recovery may supply only the missing checkpoint. In particular, it may never build a film.
-async fn only_storyboard(state: &AppState, actor: &ActorRef, text: &str) -> Option<String> {
+async fn only_storyboard(
+    state: &AppState,
+    principal: &agents_auth::sessions::Principal,
+    scope: MotionTurnScope,
+    text: &str,
+) -> Option<String> {
     let artifacts = parse_answer_artifacts(text);
     let [board] = artifacts.as_slice() else {
         return None;
@@ -99,7 +105,9 @@ async fn only_storyboard(state: &AppState, actor: &ActorRef, text: &str) -> Opti
     if board.kind != PrismKind::Motion || !board.saveable {
         return None;
     }
-    validate_followup(state, actor, &board.body).await.ok()?;
+    validate_followup(state, principal, scope, &board.body)
+        .await
+        .ok()?;
     let tag = next_tag(text, 0)?;
     text.get(tag.start..tag.end).map(|tag| format!("\n\n{tag}"))
 }
@@ -110,7 +118,9 @@ pub(super) async fn complete(
     client: &LlmClient,
     mut request: LlmRequest,
     cancel: Cancel,
+    scope: MotionTurnScope,
 ) -> Completion {
+    let principal = agents_auth::sessions::Principal::background(*actor);
     request.tools.clear();
     // The last tool step may have closed XML output along with tool calling.
     if request.messages.last().is_some_and(|last| {
@@ -139,7 +149,7 @@ pub(super) async fn complete(
                 output = usage.output_tokens;
             }
             Some(Ok(LlmDelta::Done)) => {
-                break only_storyboard(state, actor, &text)
+                break only_storyboard(state, &principal, scope, &text)
                     .await
                     .ok_or(LlmError::InvalidResponse);
             }

@@ -66,20 +66,28 @@ pub(crate) async fn resolve_direct_operations(
             .unwrap_or_else(|| ("unknown_operation".to_owned(), "/operations/0".to_owned()));
         return Err(motion_invalid(&code, &path));
     }
-    for value in operations {
-        if value.get("op").and_then(Value::as_str) != Some("replaceApprovedAsset") {
-            continue;
+    let normalized_operations: Vec<Value> = {
+        let mut out = Vec::with_capacity(operations.len());
+        for value in operations {
+            if value.get("op").and_then(Value::as_str) == Some("replaceApprovedAsset") {
+                let normalized = agents_worker::motion::normalize_replacement_asset_op(
+                    conn,
+                    tenant_id,
+                    actor_user_id,
+                    value,
+                )
+                .await
+                .map_err(|_| {
+                    ApiError::new(ErrorCode::InvalidRequest)
+                        .message("The replacement asset is not available in this workspace.")
+                })?;
+                out.push(normalized);
+            } else {
+                out.push(value.clone());
+            }
         }
-        let Some(_file_id) = value.get("fileId").and_then(Value::as_str) else {
-            return Err(motion_invalid("unknown_field", "/operations"));
-        };
-        super::motion_admission::authorize_replacement_asset(conn, tenant_id, actor_user_id, value)
-            .await
-            .map_err(|_| {
-                ApiError::new(ErrorCode::InvalidRequest)
-                    .message("The replacement asset is not available in this workspace.")
-            })?;
-    }
+        out
+    };
     let base_scene = agents_prism::validate_scene(
         base_body.as_bytes(),
         agents_prism::ValidateOptions {
@@ -87,7 +95,7 @@ pub(crate) async fn resolve_direct_operations(
         },
     )
     .map_err(|err| motion_invalid(err.code(), err.path()))?;
-    let op_structs: Vec<Operation> = operations
+    let op_structs: Vec<Operation> = normalized_operations
         .iter()
         .map(|value| {
             serde_json::from_value::<Operation>(value.clone())

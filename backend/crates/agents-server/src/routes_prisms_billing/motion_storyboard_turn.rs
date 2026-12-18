@@ -1,15 +1,17 @@
 //! Chat-turn persistence for Motion storyboards: the agent returns the typed storyboard inside a
 //! `motion` artifact, and the finished turn stores it durably before the creator confirms it (§3).
 
-use agents_auth::sessions::{ActorRef, Principal};
+use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode};
+use agents_storage::ObjectStore;
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::motion_storyboard_dto::{MotionStoryboardAudio, MotionStoryboardShot};
 use super::motion_storyboard_validate::validate_storyboard_content;
+use crate::routes_assets::motion::{MotionTurnScope, resolve_storyboard_value_refs};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -22,17 +24,21 @@ struct StoryboardBody {
 
 async fn validated_storyboard(
     tx: &mut TenantTx<'_>,
-    actor: &ActorRef,
+    storage: &ObjectStore,
+    principal: &Principal,
+    scope: MotionTurnScope,
     body: &str,
 ) -> Result<StoryboardBody, ApiError> {
-    let parsed: StoryboardBody = serde_json::from_str(body).map_err(|_| {
+    let mut value: Value = serde_json::from_str(body).map_err(|_| {
         ApiError::new(ErrorCode::InvalidRequest).message("Invalid storyboard JSON.")
     })?;
-    let tenant = actor.tenant_id.as_uuid();
+    resolve_storyboard_value_refs(tx, storage, principal, scope, &mut value).await?;
+    let parsed: StoryboardBody = serde_json::from_value(value).map_err(|_| {
+        ApiError::new(ErrorCode::InvalidRequest).message("Invalid storyboard JSON.")
+    })?;
     validate_storyboard_content(
-        tx.conn(),
-        tenant,
-        actor.user_id.as_uuid(),
+        tx,
+        principal,
         &parsed.title,
         &parsed.shots,
         &parsed.audio,
@@ -46,11 +52,12 @@ async fn validated_storyboard(
 // because an attachment grant can change between the last delta and the commit.
 pub(crate) async fn validate_followup(
     state: &crate::AppState,
-    actor: &ActorRef,
+    principal: &Principal,
+    scope: MotionTurnScope,
     body: &str,
 ) -> Result<(), ApiError> {
-    let mut tx = super::shared::tenant_tx_for_actor(state, actor).await?;
-    validated_storyboard(&mut tx, actor, body).await?;
+    let mut tx = super::shared::tenant_tx_for_actor(state, &principal.actor()).await?;
+    validated_storyboard(&mut tx, &state.storage, principal, scope, body).await?;
     tx.commit()
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))
@@ -72,8 +79,10 @@ pub(crate) fn is_storyboard_body(body: &str) -> bool {
 )]
 pub(crate) async fn save_turn_storyboard(
     tx: &mut TenantTx<'_>,
+    storage: &ObjectStore,
     principal: &Principal,
     chat_id: Uuid,
+    run_id: Uuid,
     message_id: Uuid,
     ordinal: i32,
     body: &str,
@@ -86,7 +95,12 @@ pub(crate) async fn save_turn_storyboard(
         principal.tenant_id,
     )?;
     let tenant = principal.tenant_id.as_uuid();
-    let parsed = validated_storyboard(tx, &principal.actor(), body).await?;
+    let scope = MotionTurnScope {
+        run_id: Some(run_id),
+        chat_id: Some(chat_id),
+        message_id: Some(message_id),
+    };
+    let parsed = validated_storyboard(tx, storage, principal, scope, body).await?;
     let shots_json =
         serde_json::to_value(&parsed.shots).map_err(|_| ApiError::new(ErrorCode::Internal))?;
     let audio_json =

@@ -1,6 +1,7 @@
 import { ApiRequestError, type MeProfileDto } from "@rantai/api-client";
 import { useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
+import { setRenderCacheScope } from "../prisms/prismRuntime";
 import { type CurrentUser, PENDING_USER, userFromMe } from "./data";
 
 const listeners = new Set<(user: CurrentUser) => void>();
@@ -32,7 +33,9 @@ export function useCurrentUser(
     let active = true;
     api.getMe().then(
       (me) => {
-        if (active) setUser(userFromMe(me));
+        if (!active) return;
+        setRenderCacheScope({ tenantId: me.tenantId });
+        setUser(userFromMe(me));
       },
       (err: unknown) => {
         if (active && isSignedOut(err)) signedOut.current();

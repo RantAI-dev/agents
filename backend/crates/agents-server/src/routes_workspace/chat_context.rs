@@ -1174,7 +1174,7 @@ mod tests {
         for rev in [
             "platform_rules@1",
             "default_style@1",
-            "artifact_contract@6",
+            "artifact_contract@7",
             "canvas_craft@2",
             "art_direction@3",
             "answer_length@1",
@@ -1491,7 +1491,9 @@ mod tests {
     /// kind can run, and the deck schema, which models otherwise had to guess.
     /// Raised from 7,240 for artifact_contract@4: states the 10 MiB per-file output limit.
     /// Raised from 7,265 for artifact_contract@6: documents the `motion` scene JSON contract.
-    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 8_503;
+    /// Raised from 8,503 for artifact_contract@7: documents Motion asset handles and that the
+    /// server derives media metadata, with the cap at the new composed size plus 10%.
+    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 9_602;
 
     #[test]
     fn default_chat_prompt_stays_within_budget() {

@@ -21,6 +21,7 @@ pub mod fonts;
 #[cfg(feature = "render-cli")]
 pub mod frame_pool;
 pub mod geometry;
+pub mod icon_raster;
 pub mod image_normalize;
 pub mod operation_schema;
 pub mod ops;

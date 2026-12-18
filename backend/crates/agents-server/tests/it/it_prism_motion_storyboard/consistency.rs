@@ -85,7 +85,7 @@ async fn promised_storyboard_is_completed_in_the_same_turn_once() -> TestResult 
     .await?;
     tx.commit().await?;
     assert_eq!((input, output), (20, 10));
-    assert!(revs.contains("prism_motion_storyboard_complete@1"));
+    assert!(revs.contains("prism_motion_storyboard_complete@2"));
     Ok(())
 }
 

@@ -368,6 +368,9 @@ pub async fn resolve_and_pin_saved_artifact(
     body: &str,
 ) -> Result<Vec<VersionAssetPin>, ApiError> {
     if !matches!(kind, "html" | "react") {
+        if matches!(kind, "mermaid" | "code" | "svg" | "motion") {
+            return Ok(Vec::new());
+        }
         return resolve_and_pin_version_assets(tx, principal, request).await;
     }
     let used = super::source_refs::used_handles(kind, body);

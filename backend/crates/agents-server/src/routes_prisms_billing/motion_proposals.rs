@@ -730,7 +730,7 @@ async fn accept_motion_proposal(
                 .message("This proposal has no changes to accept."));
         }
         let op_values: Vec<Value> = raw_ops.iter().map(strip_derived_fields).collect();
-        agents_worker::motion::check_in_conn(
+        let op_values = agents_worker::motion::check_in_conn(
             tx.conn(),
             tenant,
             principal.user_id.as_uuid(),

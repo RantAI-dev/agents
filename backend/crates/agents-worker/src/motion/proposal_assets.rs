@@ -6,7 +6,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::files::{MotionFileError, authorize_replacement_asset};
+use super::files::{MotionFileError, normalize_replacement_asset_op};
 use super::proposal_validate::CandidateError;
 
 pub async fn check_in_conn(
@@ -14,9 +14,11 @@ pub async fn check_in_conn(
     tenant_id: Uuid,
     actor_user_id: Uuid,
     op_values: &[Value],
-) -> Result<(), CandidateError> {
+) -> Result<Vec<Value>, CandidateError> {
+    let mut out = Vec::with_capacity(op_values.len());
     for (index, op) in op_values.iter().enumerate() {
         if op.get("op").and_then(Value::as_str) != Some("replaceApprovedAsset") {
+            out.push(op.clone());
             continue;
         }
         let Some(file_id) = op.get("fileId").and_then(Value::as_str) else {
@@ -28,8 +30,8 @@ pub async fn check_in_conn(
         if Uuid::parse_str(file_id).is_err() {
             return Err(asset_unavailable());
         }
-        match authorize_replacement_asset(conn, tenant_id, actor_user_id, op).await {
-            Ok(_) => {}
+        match normalize_replacement_asset_op(conn, tenant_id, actor_user_id, op).await {
+            Ok(normalized) => out.push(normalized),
             Err(MotionFileError::NotFound) => return Err(asset_unavailable()),
             Err(MotionFileError::Internal) => {
                 return Err(CandidateError {
@@ -39,7 +41,7 @@ pub async fn check_in_conn(
             }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 fn asset_unavailable() -> CandidateError {
@@ -56,7 +58,7 @@ pub async fn check_approved_assets(
     tenant: TenantId,
     user: UserId,
     op_values: &[Value],
-) -> Result<(), CandidateError> {
+) -> Result<Vec<Value>, CandidateError> {
     let mut tx = pool
         .begin_tenant(tenant, Some(user))
         .await

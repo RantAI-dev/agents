@@ -446,8 +446,10 @@ pub(super) async fn store_turn(
         }
         if let Err(err) = motion_storyboard_turn::save_turn_storyboard(
             &mut tx,
+            &state.storage,
             principal,
             key.session_id,
+            key.run_id.as_uuid(),
             assistant_message_id.as_uuid(),
             *ordinal,
             body,
