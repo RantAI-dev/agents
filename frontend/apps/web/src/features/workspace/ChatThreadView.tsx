@@ -1,6 +1,8 @@
 import type { ChatAttachmentDto, McpApprovalRequest } from "@rantai/api-client";
 import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
 import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { ImageGenerationCard, type ImageGenerationHandlers } from "../images/ImageGenerationCard";
+import { indexImageCards } from "../images/imageThread";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { withhold } from "../knowledge/citations";
@@ -81,6 +83,8 @@ export interface ChatThreadViewProps {
     | undefined;
   /** Persists denial of a durable MCP approval request. */
   onDenyTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
+  /** Image proposal cards and the jobs they approved; absent where nothing is stored. */
+  imageGeneration?: ImageGenerationHandlers | undefined;
 }
 
 export interface ArtifactHandlers {
@@ -242,6 +246,7 @@ export function ChatThreadView({
   onScore,
   onSwitchAgent,
   offSwitch,
+  imageGeneration,
 }: ChatThreadViewProps) {
   // Off still shows tagged ones: the model sends those only to someone who asked for a Prism.
   const prismsOn = usePrismsEnabled();
@@ -269,6 +274,16 @@ export function ChatThreadView({
   const viewerCitations = withhold(viewing?.citations ?? [], deniedDocs);
   const lastAssistant = lastAssistantIndex(thread.messages);
   const viewerOpen = !canvasOpen && open !== null && viewerCitations.length > 0;
+  const images = indexImageCards(thread.messages);
+  const imageCard = (card: ReturnType<typeof images.forAnswer>[number]) =>
+    imageGeneration ? (
+      <ImageGenerationCard
+        key={`img-${card.key}`}
+        card={card}
+        handlers={imageGeneration}
+        busy={thread.streaming}
+      />
+    ) : null;
 
   return (
     <div
@@ -303,6 +318,14 @@ export function ChatThreadView({
           ) : null}
           <ol className="thread__list">
             {thread.messages.map((m, i) => {
+              if (m.role === "tool" && (m.imageProposal || m.imageJobId)) {
+                const card = images.forTool(m);
+                return card ? (
+                  <li key={m.id} className="msg msg--assistant">
+                    <div className="msg__body">{imageCard(card)}</div>
+                  </li>
+                ) : null;
+              }
               if (m.role === "tool")
                 return m.motionPrismId ? (
                   <MotionPreviewMessage
@@ -374,6 +397,7 @@ export function ChatThreadView({
                               ) : null,
                             )
                         : null}
+                      {images.forAnswer(m).map(imageCard)}
                       {m.retracted ? (
                         <output className="msg__retracted">
                           <Icon name="shield" size={15} />

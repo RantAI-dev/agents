@@ -388,6 +388,7 @@ mod tests {
                 ok: Some(ok),
                 elapsed_ms: None,
                 approval_request: None,
+                image_proposal: None,
             },
         };
         if approval {
@@ -398,6 +399,7 @@ mod tests {
                 ok: Some(false),
                 elapsed_ms: None,
                 approval_request: Some(json!({ "requestId": "r1" })),
+                image_proposal: None,
             };
         }
         frame

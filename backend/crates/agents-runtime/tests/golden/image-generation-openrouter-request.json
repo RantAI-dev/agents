@@ -1,0 +1,20 @@
+{
+  "model": "google/gemini-3.1-flash-image",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Editorial hero illustration of a knowledge workspace"
+        }
+      ]
+    }
+  ],
+  "modalities": ["image", "text"],
+  "image_config": {
+    "aspect_ratio": "16:9",
+    "image_size": "2K"
+  },
+  "background": "opaque"
+}

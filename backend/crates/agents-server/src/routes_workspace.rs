@@ -24,7 +24,7 @@ pub mod file_extract;
 pub mod files;
 pub(crate) mod grant_principals;
 pub(crate) mod kb_citations;
-mod kb_tool_output;
+pub(crate) mod kb_tool_output;
 mod kb_tool_schemas;
 pub(crate) mod kb_tools;
 pub(crate) mod kb_turn_result;

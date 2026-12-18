@@ -65,9 +65,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The agents the policy save would accept as the default agent: published and granted to the
+        /**
+         * The agents the policy save would accept as the default agent: published and granted to the
          *     whole tenant, exactly the rule [`is_tenant_published_agent`] enforces on save, so the picker
-         *     never offers an agent the save would reject (`routing-examples.md`). */
+         *     never offers an agent the save would reject (`routing-examples.md`).
+         */
         get: operations["list_default_agents"];
         put?: never;
         post?: never;
@@ -189,6 +191,54 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["request_tenant_erasure"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/image-generation/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_get_image_generation_settings"];
+        put: operations["admin_put_image_generation_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/image-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_list_image_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/image-models/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["admin_update_image_model"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1176,6 +1226,22 @@ export interface paths {
         patch: operations["update_chat"];
         trace?: never;
     };
+    "/v1/chats/{id}/image-generations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_image_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/messages": {
         parameters: {
             query?: never;
@@ -1457,6 +1523,102 @@ export interface paths {
             cookie?: never;
         };
         get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-generation-proposals/{id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["decline_image_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-generation-proposals/{id}/quotes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["requote_image_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-generations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_image_generation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-generations/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_image_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-generations/{id}/output": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_image_generation_output"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_image_models"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2553,6 +2715,22 @@ export interface paths {
         patch: operations["patch_personalization"];
         trace?: never;
     };
+    "/v1/me/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_preferences"];
+        put: operations["put_preferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/sessions": {
         parameters: {
             query?: never;
@@ -3523,6 +3701,61 @@ export interface components {
             allowed: boolean;
             decision: string;
         };
+        AdminImageCatalogEntryDto: {
+            capabilities: components["schemas"]["ImageCapabilitiesDto"];
+            costTier: string;
+            displayName: string;
+            /** @description Workspace flag for this tenant. */
+            enabled: boolean;
+            /** Format: int32 */
+            fallbackOrder?: number | null;
+            isDefault: boolean;
+            /** @description Global catalog flag; a disabled catalog entry never reaches users or tools. */
+            isEnabled: boolean;
+            key: string;
+            strengthNote: string;
+        };
+        AdminImageCatalogResponse: {
+            data: components["schemas"]["AdminImageCatalogEntryDto"][];
+            defaultSettings: unknown;
+            /** Format: int64 */
+            monthlyCreditCap?: number | null;
+            /** Format: int64 */
+            perJobCreditCap?: number | null;
+        };
+        AdminImageGenerationSettingsDto: {
+            defaultSettings: unknown;
+            fallbackOrder: string[];
+            /** Format: int64 */
+            monthlyCreditCap?: number | null;
+            /** Format: int64 */
+            perJobCreditCap?: number | null;
+        };
+        AdminImageGenerationSettingsUpdateRequest: {
+            /** @description `None` keeps stored settings; an explicit `null` resets them to `{}`. */
+            defaultSettings?: unknown;
+            /** @description Ordered workspace fallback keys; `null` or `[]` clears the order. */
+            fallbackOrder?: string[] | null;
+            /**
+             * Format: int64
+             * @description `None` keeps the stored cap; an explicit `null` clears it (no cap).
+             */
+            monthlyCreditCap?: number | null;
+            /**
+             * Format: int64
+             * @description `None` keeps the stored cap; an explicit `null` clears it (no cap).
+             */
+            perJobCreditCap?: number | null;
+        };
+        AdminImageModelDto: {
+            isDefault: boolean;
+            isEnabled: boolean;
+            key: string;
+        };
+        AdminUpdateImageModelRequest: {
+            isDefault?: boolean | null;
+            isEnabled?: boolean | null;
+        };
         AdminUserRow: {
             /** Format: int32 */
             authzEpoch: number;
@@ -3645,9 +3878,11 @@ export interface components {
             status: string;
             systemPrompt: string;
             toolIds: string[];
-            /** @description Whether this is a seeded default agent answering with RantAI's registry persona
+            /**
+             * @description Whether this is a seeded default agent answering with RantAI's registry persona
              *     instead of stored text (§4): its live `systemPrompt` is empty or a legacy seed.
-             *     "Reset to default" clears the edit through the normal update (`systemPrompt: ""`). */
+             *     "Reset to default" clears the edit through the normal update (`systemPrompt: ""`).
+             */
             usesDefaultPrompt?: boolean;
             /** Format: int32 */
             version: number;
@@ -3675,8 +3910,10 @@ export interface components {
             /** Format: int32 */
             completedTrials: number;
             createdAt: string;
-            /** @description True when someone else ran this: reply previews, failure reasons, tool details and judge
-             *     notes are empty because they come from what the runner could reach. */
+            /**
+             * @description True when someone else ran this: reply previews, failure reasons, tool details and judge
+             *     notes are empty because they come from what the runner could reach.
+             */
             detailsHidden: boolean;
             /** Format: int32 */
             draftRevision: number;
@@ -3831,18 +4068,24 @@ export interface components {
         };
         /** @description What this deployment can actually enforce, independent of the tenant's document. */
         AiPolicyCapabilities: {
-            /** @description A decision-model key is configured, so `routing.engine = decision_model` can be selected and
-             *     a `routing.decisionModel` means something. Never carries the URL or the key. */
+            /**
+             * @description A decision-model key is configured, so `routing.engine = decision_model` can be selected and
+             *     a `routing.decisionModel` means something. Never carries the URL or the key.
+             */
             decisionModel: boolean;
-            /** @description `RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean
-             *     something on this deployment. Never carries the URL itself. */
+            /**
+             * @description `RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean
+             *     something on this deployment. Never carries the URL itself.
+             */
             safetyModel: boolean;
         };
         AiPolicyDto: {
             capabilities: components["schemas"]["AiPolicyCapabilities"];
-            /** @description Read-only: which backend this policy actually uses here. `routing.engine` is `null` for
+            /**
+             * @description Read-only: which backend this policy actually uses here. `routing.engine` is `null` for
              *     "automatic", and this is what automatic resolves to on this deployment, so Admin can show
-             *     "Automatic (Decision model)" without repeating the rule. */
+             *     "Automatic (Decision model)" without repeating the rule.
+             */
             effectiveEngine: components["schemas"]["RouterEngine"];
             policy: components["schemas"]["AiPolicy"];
             updatedAt?: string | null;
@@ -3851,10 +4094,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
-        /** @description The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the
+        /**
+         * @description The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the
          *     whole document, so a client built before the field existed must not wipe saved text by omission.
          *     Absent keeps the stored value; `{"text": ""}` clears it (`organization-instructions.md` §2).
-         *     `defaults` follows the same never-clear-by-omission rule, with `null` resetting an override. */
+         *     `defaults` follows the same never-clear-by-omission rule, with `null` resetting an override.
+         */
         AiPolicyPatch: {
             defaults?: null | components["schemas"]["DefaultOverridesPatch"];
             instructions?: null | components["schemas"]["OrgInstructions"];
@@ -3876,8 +4121,10 @@ export interface components {
         };
         ApiErrorBody: {
             code: string;
-            /** @description Facts a client needs for this code (for `conflict` on a Prism save: `prismId` and
-             *     `latestVersion`). Absent unless the handler that raised the error set them. */
+            /**
+             * @description Facts a client needs for this code (for `conflict` on a Prism save: `prismId` and
+             *     `latestVersion`). Absent unless the handler that raised the error set them.
+             */
             details?: unknown;
             errors?: components["schemas"]["FieldError"][];
             message: string;
@@ -4026,9 +4273,11 @@ export interface components {
             nextCursor?: string | null;
         };
         ChatCitationDto: {
-            /** @description Whether the reader may open this source now. Worked out for every response and never taken
+            /**
+             * @description Whether the reader may open this source now. Worked out for every response and never taken
              *     from what is stored. When `false`, `title`, `filename` and `snippet` are empty, `evidenceId`
-             *     is `null` and `score` is 0; `index` still matches the marker in the answer. */
+             *     is `null` and `score` is 0; `index` still matches the marker in the answer.
+             */
             available?: boolean;
             /** Format: uuid */
             docId: string;
@@ -4069,13 +4318,26 @@ export interface components {
             content: string;
             createdAt: string;
             excludeFromMemory: boolean;
-            /** @description How an assistant answer ended: `completed`, `failed` or `truncated` (cut off at the model
+            /**
+             * @description How an assistant answer ended: `completed`, `failed` or `truncated` (cut off at the model
              *     output limit), so a partial never reads as finished after a reload. `null` on user rows, on
              *     stopped and retracted answers, and on rows written before this was stored; `null` reads as
-             *     `completed`. A stopped answer is told apart by `is_stopped`. */
+             *     `completed`. A stopped answer is told apart by `is_stopped`.
+             */
             finishOutcome?: string | null;
             /** Format: uuid */
             id: string;
+            /**
+             * Format: uuid
+             * @description Set on the durable job tool message written by `insert_job_tool_message`.
+             */
+            imageGenerationJobId?: string | null;
+            imageProposal?: null | components["schemas"]["ImageProposalDto"];
+            /**
+             * Format: uuid
+             * @description The proposal that approved the durable job tool message.
+             */
+            imageProposalId?: string | null;
             /** @description The person stopped the turn this message ends: a partial answer, or a question that got none. */
             isStopped?: boolean;
             /**
@@ -4109,8 +4371,10 @@ export interface components {
             nextCursor?: string | null;
         };
         ChatPrismBindingDto: {
-            /** @description The binding key this chat versions by (same value as `slug` today): a tag id, or a
-             *     message-scoped key for an unnamed tag, a repeated id in one answer, or a fence. */
+            /**
+             * @description The binding key this chat versions by (same value as `slug` today): a tag id, or a
+             *     message-scoped key for an unnamed tag, a repeated id in one answer, or a fence.
+             */
             bindingKey: string;
             /**
              * Format: int32
@@ -4126,8 +4390,10 @@ export interface components {
             /** @description Repair outcome for the occurrence that last saved onto this binding. */
             repairStatus?: string | null;
             slug: string;
-            /** @description `saved` when this binding still names the Prism's head, `conflict` when the head has
-             *     moved past what this chat last knew, `failed` when the Prism is gone. */
+            /**
+             * @description `saved` when this binding still names the Prism's head, `conflict` when the head has
+             *     moved past what this chat last knew, `failed` when the Prism is gone.
+             */
             status: string;
             validationDiagnostics?: string[];
             /** @description Build-check state of the binding's version. */
@@ -4174,8 +4440,10 @@ export interface components {
             isIncognito: boolean;
             /** Format: uuid */
             projectId?: string | null;
-            /** @description `auto` when the router picks an agent per turn, `fixed` when one agent answers the whole
-             *     chat (`docs/design/decision-engine.md` §3.4). */
+            /**
+             * @description `auto` when the router picks an agent per turn, `fixed` when one agent answers the whole
+             *     chat (`docs/design/decision-engine.md` §3.4).
+             */
             routingMode: string;
             title: string;
             updatedAt: string;
@@ -4291,6 +4559,15 @@ export interface components {
             kind: string;
             pendingDomain?: string | null;
         };
+        CreateImageGenerationRequest: {
+            applyOnSuccess: boolean;
+            model?: string | null;
+            /** Format: uuid */
+            proposalId: string;
+            /** Format: uuid */
+            quoteId: string;
+            settings?: null | components["schemas"]["ImageSettingsDto"];
+        };
         CreateKbConnectorRequest: {
             configJson?: unknown;
             kind: string;
@@ -4400,8 +4677,10 @@ export interface components {
             title: string;
         };
         CreatePrismVersionRequest: {
-            /** @description Allowlist operations in `operations` that need explicit approval (`replaceApprovedAsset`,
-             *     `setShotDuration`, `setParent`). */
+            /**
+             * @description Allowlist operations in `operations` that need explicit approval (`replaceApprovedAsset`,
+             *     `setShotDuration`, `setParent`).
+             */
             approvedOperations?: string[] | null;
             baseHtml?: string | null;
             bodyContent?: string | null;
@@ -4526,8 +4805,10 @@ export interface components {
         };
         /** @description The decision models this deployment offers, and which one a tenant gets by default (§5.1). */
         DecisionModelsDto: {
-            /** @description Whether a decision model can be selected at all. `false` means the tenant stays on the
-             *     language model, which is not an outage. */
+            /**
+             * @description Whether a decision model can be selected at all. `false` means the tenant stays on the
+             *     language model, which is not an outage.
+             */
             available: boolean;
             /** @description The id `routing.decisionModel = null` resolves to. */
             defaultModel: string;
@@ -4552,6 +4833,11 @@ export interface components {
             slideNumber: number;
             speakerNotes?: string | null;
         };
+        DeclineImageGenerationRequest: {
+            reason: components["schemas"]["DeclineReason"];
+        };
+        /** @enum {string} */
+        DeclineReason: "use_existing" | "skip";
         /** @description One agent the policy save would accept as the default agent (`routing-examples.md`). */
         DefaultAgentChoiceDto: {
             /** Format: uuid */
@@ -4658,10 +4944,12 @@ export interface components {
             toolStatuses: components["schemas"]["EvalToolStatusDto"][];
             toolsCalled: string[];
         };
-        /** @description One citation receipt plus the context needed to verify it without trusting the cache.
+        /**
+         * @description One citation receipt plus the context needed to verify it without trusting the cache.
          *
          *     `pageText` is re-derived from the live document at read time, so a caller who lost the KB grant
-         *     or the document ACL cannot read a quote out of a stored evidence row. */
+         *     or the document ACL cannot read a quote out of a stored evidence row.
+         */
         EvidenceDetailDto: {
             createdAt: string;
             /** Format: uuid */
@@ -4766,6 +5054,93 @@ export interface components {
         };
         IdentityProvidersPage: {
             data: components["schemas"]["IdentityProviderDto"][];
+        };
+        ImageCapabilitiesDto: {
+            aspectRatios: string[];
+            /** Format: int32 */
+            maxHeight?: number | null;
+            /** Format: int32 */
+            maxPromptLength: number;
+            /** Format: int32 */
+            maxReferences: number;
+            /** Format: int32 */
+            maxWidth?: number | null;
+            /** Format: int32 */
+            minHeight?: number | null;
+            /** Format: int32 */
+            minWidth?: number | null;
+            sizeTiers: string[];
+            supportsNegativePrompt: boolean;
+            supportsReferenceInput: boolean;
+            supportsSeed: boolean;
+            supportsTextToImage: boolean;
+            supportsTransparentBackground: boolean;
+        };
+        ImageGenerationDto: {
+            /** Format: uuid */
+            assetId?: string | null;
+            /** @description Owner-only route that serves the generated bytes; absent until an asset exists. */
+            assetThumbnailUrl?: string | null;
+            /** Format: int64 */
+            chargedCredits?: number | null;
+            error?: null | components["schemas"]["ImageJobErrorDto"];
+            /** Format: uuid */
+            id: string;
+            /**
+             * @description Display phase derived from `status` and the provider state:
+             *     `queued | generating | finalizing | done`.
+             */
+            phase: string;
+            /** Format: uuid */
+            proposalId: string;
+            /** Format: int64 */
+            reservedCredits: number;
+            /** Format: int64 */
+            retryAfterMs?: number | null;
+            status: string;
+        };
+        ImageJobErrorDto: {
+            code: string;
+            message: string;
+        };
+        ImageModelDto: {
+            capabilities: components["schemas"]["ImageCapabilitiesDto"];
+            /** @description Relative cost tier (`low`, `medium`, `high`), never a raw price. */
+            costTier: string;
+            displayName: string;
+            isDefault: boolean;
+            key: string;
+            releaseState: string;
+            strengthNote: string;
+        };
+        ImageModelListResponse: {
+            data: components["schemas"]["ImageModelDto"][];
+            nextCursor?: string | null;
+        };
+        ImageProposalDto: {
+            aspectRatio: string;
+            /** Format: int64 */
+            maxCredits: number;
+            /** @description Catalog key, for example `tokenhub/seedream-image-v5.5`. */
+            model: string;
+            placement?: string | null;
+            prompt: string;
+            /** Format: uuid */
+            proposalId: string;
+            purpose: string;
+            quoteExpiresAt: string;
+            /** Format: uuid */
+            quoteId: string;
+            settings: components["schemas"]["ImageSettingsDto"];
+            /** @description `proposed`, `approved`, `declined` or `expired`. */
+            status: string;
+        };
+        ImageSettingsDto: {
+            background?: string | null;
+            negativePrompt?: string | null;
+            /** Format: int64 */
+            seed?: number | null;
+            size?: string | null;
         };
         InviteUserRequest: {
             displayName: string;
@@ -5188,8 +5563,10 @@ export interface components {
         };
         McpDecisionRequest: {
             decision: string;
-            /** @description Approve and execute in one round trip, so a one-click approval does not need a second
-             *     model turn (or a client-side "Proceed" message) to actually run the tool. */
+            /**
+             * @description Approve and execute in one round trip, so a one-click approval does not need a second
+             *     model turn (or a client-side "Proceed" message) to actually run the tool.
+             */
             execute?: boolean | null;
             /** Format: int64 */
             expectedRevision?: number | null;
@@ -5294,8 +5671,10 @@ export interface components {
             valid: boolean;
         };
         McpServerDto: {
-            /** @description `true` when this caller may change the server's configuration: a tenant admin, or the
-             *     owner/manager of a non-global (personal or individually shared) server. */
+            /**
+             * @description `true` when this caller may change the server's configuration: a tenant admin, or the
+             *     owner/manager of a non-global (personal or individually shared) server.
+             */
             canAdminServer?: boolean;
             canEdit?: boolean;
             canManageAccess?: boolean;
@@ -5309,8 +5688,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             isEnabled: boolean;
-            /** @description Workspace-level integration (built-in catalog app or `tenant_service` server). Its
-             *     configuration is tenant-admin-only; every member may still connect and use it. */
+            /**
+             * @description Workspace-level integration (built-in catalog app or `tenant_service` server). Its
+             *     configuration is tenant-admin-only; every member may still connect and use it.
+             */
             isGlobal?: boolean;
             lastSyncAt?: string | null;
             lastSyncError?: string | null;
@@ -5354,8 +5735,10 @@ export interface components {
             toolCount: number;
         };
         McpToolDto: {
-            /** @description Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
-             *     input: `readOnlyHint` alone cannot widen what the write floor allows. */
+            /**
+             * @description Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
+             *     input: `readOnlyHint` alone cannot widen what the write floor allows.
+             */
             annotations?: unknown;
             /** @description Per-action approval policy: `automatic`, `ask` (default), or `disabled`. */
             approvalPolicy: string;
@@ -5578,8 +5961,10 @@ export interface components {
         MotionProposalDto: {
             /** Format: int32 */
             acceptedVersion?: number | null;
-            /** @description Derived candidate scope. Its `frames` uses the same candidate FINAL timeline as each
-             *     operation's `affectedFrames`. */
+            /**
+             * @description Derived candidate scope. Its `frames` uses the same candidate FINAL timeline as each
+             *     operation's `affectedFrames`.
+             */
             affectedScope: unknown;
             allowAssetReplacement: boolean;
             allowDurationChange: boolean;
@@ -5596,12 +5981,16 @@ export interface components {
             expiresAt: string;
             /** Format: uuid */
             id: string;
-            /** @description Explicit lineage from `baseVersion` to this candidate: per-shot old/new frame maps,
-             *     declared retime flags and deleted-shot tombstones. `null` until a valid candidate exists. */
+            /**
+             * @description Explicit lineage from `baseVersion` to this candidate: per-shot old/new frame maps,
+             *     declared retime flags and deleted-shot tombstones. `null` until a valid candidate exists.
+             */
             lineage?: unknown;
-            /** @description Validated operations. Each operation's `affectedFrames` is a list of half-open
+            /**
+             * @description Validated operations. Each operation's `affectedFrames` is a list of half-open
              *     `[startFrame, endFrameExclusive)` spans on the candidate's FINAL timeline (film frames),
-             *     after every `setShotDuration` ripple; it is never an intermediate-operation timeline. */
+             *     after every `setShotDuration` ripple; it is never an intermediate-operation timeline.
+             */
             operations: unknown[];
             outcomes: components["schemas"]["MotionProposalOutcomeDto"][];
             /** Format: int64 */
@@ -5718,8 +6107,10 @@ export interface components {
             proposals: boolean;
             review: boolean;
         };
-        /** @description Trustworthy saved-build identity of one Motion version, resolved server-side. A non-ready or
-         *     unverifiable saved build stays explicit unavailable and never names the running engine. */
+        /**
+         * @description Trustworthy saved-build identity of one Motion version, resolved server-side. A non-ready or
+         *     unverifiable saved build stays explicit unavailable and never names the running engine.
+         */
         MotionVersionIdentityDto: {
             buildKey?: string | null;
             designRevision: string;
@@ -5752,8 +6143,10 @@ export interface components {
             basedOn?: string | null;
             text: string;
         };
-        /** @description Organization instructions every agent in the tenant follows (`organization-instructions.md` §2).
-         *     Empty text means none set. */
+        /**
+         * @description Organization instructions every agent in the tenant follows (`organization-instructions.md` §2).
+         *     Empty text means none set.
+         */
         OrgInstructions: {
             /** @default  */
             text: string;
@@ -5826,8 +6219,10 @@ export interface components {
         PinAgentRequest: {
             /** Format: uuid */
             agentId: string;
-            /** @description True only when the switch is on the newest reply: records a routing correction when the
-             *     server-side conditions hold (F3). Absent or false records nothing. */
+            /**
+             * @description True only when the switch is on the newest reply: records a routing correction when the
+             *     server-side conditions hold (F3). Absent or false records nothing.
+             */
             correctsLatest?: boolean | null;
         };
         PipelineDto: {
@@ -5848,9 +6243,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             idempotencyKey?: string | null;
-            /** @description `true` when this response was projected for a viewer other than the run's runner, so
+            /**
+             * @description `true` when this response was projected for a viewer other than the run's runner, so
              *     outputs, step errors, invocation handles and the idempotency key were withheld. `null`
-             *     (absent) for the runner and for the responses returned by start/resume/cancel. */
+             *     (absent) for the runner and for the responses returned by start/resume/cancel.
+             */
             outputsRedacted?: boolean | null;
             /** Format: uuid */
             pipelineId: string;
@@ -5869,12 +6266,16 @@ export interface components {
             argsHash?: string | null;
             /** Format: int32 */
             index?: number | null;
-            /** @description Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
-             *     `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`. */
+            /**
+             * @description Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
+             *     `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`.
+             */
             inputMapping?: unknown;
-            /** @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
+            /**
+             * @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
              *     it can only ever narrow, never widen. An explicitly empty list restricts the step to zero
-             *     KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics. */
+             *     KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics.
+             */
             kbIds?: string[] | null;
             name: string;
             requiresApproval?: boolean | null;
@@ -5901,11 +6302,15 @@ export interface components {
              * @description `mcp_invocations` row the step paused on, so a resume can inspect the human decision.
              */
             invocationId?: string | null;
-            /** @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
-             *     because a step may have used that runner's personal MCP credentials or private KBs. */
+            /**
+             * @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
+             *     because a step may have used that runner's personal MCP credentials or private KBs.
+             */
             output?: unknown;
-            /** @description `true` when the runner's own `output` is left out because the step was made from a source
-             *     they can no longer read; absent otherwise. */
+            /**
+             * @description `true` when the runner's own `output` is left out because the step was made from a source
+             *     they can no longer read; absent otherwise.
+             */
             outputWithheld?: boolean | null;
             status: string;
         };
@@ -5946,8 +6351,10 @@ export interface components {
             prismIntent?: null | components["schemas"]["PrismIntent"];
             /** @description The attached Prisms, optionally at a chosen version; a superset of `prismIds`. */
             prismRefs?: components["schemas"]["PrismRef"][] | null;
-            /** @description Re-pin the design system snapshot on the next saved version even when the same design
-             *     system id is repeated. */
+            /**
+             * @description Re-pin the design system snapshot on the next saved version even when the same design
+             *     system id is repeated.
+             */
             refreshDesign?: boolean;
             /**
              * Format: uuid
@@ -5955,8 +6362,10 @@ export interface components {
              *     anything else in the body, except the model and run id.
              */
             retryOf?: string | null;
-            /** @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
-             *     Only the first message of an empty session can set it (§3.4). */
+            /**
+             * @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
+             *     Only the first message of an empty session can set it (§3.4).
+             */
             routing?: string | null;
             /**
              * Format: uuid
@@ -5967,6 +6376,12 @@ export interface components {
             runId?: string | null;
             toolIds?: string[] | null;
             useMemory?: boolean | null;
+        };
+        PreferencesResponse: {
+            defaultImageModel?: string | null;
+        };
+        PreferencesUpdateRequest: {
+            defaultImageModel?: string | null;
         };
         PreviewUrlRequest: {
             /** Format: int64 */
@@ -6056,15 +6471,19 @@ export interface components {
              *     save); `null` when no version qualifies.
              */
             publishedVersion?: number | null;
-            /** @description Repair outcome for the current version of an answer artifact (`first_pass`, `repaired`,
-             *     `failed`); `null` when no repair was attempted or needed. */
+            /**
+             * @description Repair outcome for the current version of an answer artifact (`first_pass`, `repaired`,
+             *     `failed`); `null` when no repair was attempted or needed.
+             */
             repairStatus?: string | null;
             title: string;
             updatedAt?: string | null;
             /** @description Short build-check diagnostics for the current version; empty when it passed. */
             validationDiagnostics?: string[];
-            /** @description Build-check state of the published version (`pending`, `checking`, `ok`, `invalid`,
-             *     `unavailable`, `unchecked`); `unchecked` only for legacy rows and unchecked kinds. */
+            /**
+             * @description Build-check state of the published version (`pending`, `checking`, `ok`, `invalid`,
+             *     `unavailable`, `unchecked`); `unchecked` only for legacy rows and unchecked kinds.
+             */
             validationStatus?: string;
         };
         PrismEditIntent: {
@@ -6093,9 +6512,11 @@ export interface components {
             /** Format: uuid */
             tenantId: string;
         };
-        /** @description What this turn asks for in Prisms, when the person says so outright instead of leaving
+        /**
+         * @description What this turn asks for in Prisms, when the person says so outright instead of leaving
          *     the model to guess from the chat text: a new Prism, or an edit of one version of an
-         *     existing Prism. */
+         *     existing Prism.
+         */
         PrismIntent: {
             create: components["schemas"]["PrismCreateIntent"];
         } | {
@@ -6127,12 +6548,16 @@ export interface components {
             entryFile?: string | null;
             /** Format: uuid */
             id: string;
-            /** @description Script runtime stored for this version (`python`, `javascript`, `typescript`); `null`
-             *     for non-code kinds and on rows written before it was recorded. */
+            /**
+             * @description Script runtime stored for this version (`python`, `javascript`, `typescript`); `null`
+             *     for non-code kinds and on rows written before it was recorded.
+             */
             language?: string | null;
-            /** @description Motion transition lineage from the previous version: per-shot frame maps, declared
+            /**
+             * @description Motion transition lineage from the previous version: per-shot frame maps, declared
              *     `setShotDuration` retimes and deleted-shot tombstones. `null` for non-Motion kinds, the first
-             *     version, historical rows and versions whose transition could not be recorded. */
+             *     version, historical rows and versions whose transition could not be recorded.
+             */
             lineage?: unknown;
             manifestObjectKey: string;
             /** @description The model that wrote this version, when an AI did; an AI edit of it asks for the same one. */
@@ -6140,15 +6565,19 @@ export interface components {
             motionIdentity?: null | components["schemas"]["MotionVersionIdentityDto"];
             /** @description Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`). */
             repairStatus?: string | null;
-            /** @description This version's resolved theme as `--ds-*` names and values, so a viewer outside the
-             *     app (the web SVG viewer) can paint `var(--ds-*)` references with the pinned palette. */
+            /**
+             * @description This version's resolved theme as `--ds-*` names and values, so a viewer outside the
+             *     app (the web SVG viewer) can paint `var(--ds-*)` references with the pinned palette.
+             */
             resolvedTheme?: {
                 [key: string]: string;
             };
             /** @description Short build-check diagnostics; empty when the version passed or was not checked. */
             validationDiagnostics?: string[];
-            /** @description Build-check state of this version (`pending`, `checking`, `ok`, `invalid`, `unavailable`,
-             *     `unchecked`); rows from before validation existed read as `unchecked`. */
+            /**
+             * @description Build-check state of this version (`pending`, `checking`, `ok`, `invalid`, `unavailable`,
+             *     `unchecked`); rows from before validation existed read as `unchecked`.
+             */
             validationStatus?: string;
             /** Format: int32 */
             version: number;
@@ -6303,8 +6732,10 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
-        /** @description The publish gate's verdict. `reason` is one of `no_cases`, `no_run`, `latest_failed`,
-         *     `suite_changed`, `unsaved`, or `ok`. */
+        /**
+         * @description The publish gate's verdict. `reason` is one of `no_cases`, `no_run`, `latest_failed`,
+         *     `suite_changed`, `unsaved`, or `ok`.
+         */
         PublishCheckDto: {
             reason: string;
             satisfied: boolean;
@@ -6440,8 +6871,10 @@ export interface components {
             tableId: string;
             title?: string | null;
         };
-        /** @description The public shape of a user turn's stored request context. The database row also keeps the
-         *     resolved design snapshot internally so a later manual save of a fence carries it. */
+        /**
+         * @description The public shape of a user turn's stored request context. The database row also keeps the
+         *     resolved design snapshot internally so a later manual save of a fence carries it.
+         */
         RequestContextDto: {
             /** Format: uuid */
             designSystemId?: string | null;
@@ -6451,12 +6884,32 @@ export interface components {
             /** @description Whether Prisms were enabled for this turn; `None` on legacy rows written before A4. */
             prismsEnabled?: boolean | null;
         };
+        RequoteImageGenerationRequest: {
+            aspectRatio?: string | null;
+            model?: string | null;
+            prompt?: string | null;
+            /** @description Sparse settings patch; unknown keys are rejected as `unknown_setting`. */
+            settings?: unknown;
+        };
+        RequoteImageGenerationResponse: {
+            aspectRatio: string;
+            expiresAt: string;
+            /** Format: int64 */
+            maxCredits: number;
+            model: string;
+            prompt: string;
+            /** Format: uuid */
+            quoteId: string;
+            settings: components["schemas"]["ImageSettingsDto"];
+        };
         ResumePipelineRunRequest: {
             /** @description Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied. */
             approvedStepIndices?: number[] | null;
         };
-        /** @description One retained answer as an audit reader sees it. `content` is present only for the encrypted
-         *     mode, which is the only mode that kept the text at all. */
+        /**
+         * @description One retained answer as an audit reader sees it. `content` is present only for the encrypted
+         *     mode, which is the only mode that kept the text at all.
+         */
         RetractedAnswerDto: {
             content?: string | null;
             createdAt: string;
@@ -6520,14 +6973,18 @@ export interface components {
         };
         RoutingPolicy: {
             autoEnabled: boolean;
-            /** @description Run the other backend beside the tenant's own and record what it would have said (§5.1).
-             *     Off by default: it doubles the cost of every routed turn. */
+            /**
+             * @description Run the other backend beside the tenant's own and record what it would have said (§5.1).
+             *     Off by default: it doubles the cost of every routed turn.
+             */
             compare?: boolean;
-            /** @description The decision model this tenant picked, as the provider's own id (`~typesafe/jev-latest`,
+            /**
+             * @description The decision model this tenant picked, as the provider's own id (`~typesafe/jev-latest`,
              *     `google/gemini-decision-1`, …). `None` means the platform default from
              *     `RANTAI_DECISION_MODEL`. Only read when the effective engine is
              *     [`RouterEngine::DecisionModel`]; defaulted so a stored policy predating the choice still
-             *     loads, where it behaved as `None`. */
+             *     loads, where it behaved as `None`.
+             */
             decisionModel?: string | null;
             defaultAgentId?: null | components["schemas"]["AgentId"];
             engine?: null | components["schemas"]["RouterEngine"];
@@ -6580,8 +7037,10 @@ export interface components {
             after: components["schemas"]["RoutingResultDto"];
             before: components["schemas"]["RoutingResultDto"];
         };
-        /** @description The paired totals of a finished preview. The source test (and any test whose message equals
-         *     the proposal) is in none of these counts; it is reported in `source` instead. */
+        /**
+         * @description The paired totals of a finished preview. The source test (and any test whose message equals
+         *     the proposal) is in none of these counts; it is reported in `source` instead.
+         */
         RoutingPreviewSummaryDto: {
             /** Format: int32 */
             broken: number;
@@ -6615,8 +7074,10 @@ export interface components {
             /** Format: int32 */
             latencyMs?: number | null;
             model: string;
-            /** @description `passed`, `wrong_agent`, `blocked`, `no_answer` or `unavailable`; `null` for a try,
-             *     which has no expectation to judge against. */
+            /**
+             * @description `passed`, `wrong_agent`, `blocked`, `no_answer` or `unavailable`; `null` for a try,
+             *     which has no expectation to judge against.
+             */
             outcome?: string | null;
             /** Format: uuid */
             pickedAgentId?: string | null;
@@ -6649,8 +7110,10 @@ export interface components {
             nextCursor?: string | null;
         };
         RoutingTestRunDto: {
-            /** @description The engine and model behind every answer, null when the run was mixed or got no answer.
-             *     Two runs are comparable only when this and `suiteSha256` match. */
+            /**
+             * @description The engine and model behind every answer, null when the run was mixed or got no answer.
+             *     Two runs are comparable only when this and `suiteSha256` match.
+             */
             answeredEngine?: string | null;
             answeredModel?: string | null;
             /** Format: int32 */
@@ -6692,21 +7155,27 @@ export interface components {
             approvedStepIndices?: number[] | null;
             /** @description Collapses repeated starts into one run for the same (pipeline, actor, key). */
             idempotencyKey?: string | null;
-            /** @description The run's initial input. Any JSON value: a string is passed through verbatim, and an object
+            /**
+             * @description The run's initial input. Any JSON value: a string is passed through verbatim, and an object
              *     or array can be addressed from a step's `inputMapping` (`{{input.field}}`) with its types
-             *     preserved. */
+             *     preserved.
+             */
             input?: unknown;
-            /** @description Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
+            /**
+             * @description Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
              *     to zero KBs; omitting the field leaves the run unrestricted. The distinction is persisted
-             *     (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope. */
+             *     (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope.
+             */
             kbScopeIds?: string[] | null;
         };
         RunPrismCodeRequest: {
             language?: null | components["schemas"]["CodeLanguage"];
             /** @description When true with `session_id`, destroys any existing microVM for that session and starts fresh. */
             resetSession?: boolean;
-            /** @description Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
-             *     persistent CubeSandbox KVM microVM with auto-pause across turns. */
+            /**
+             * @description Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
+             *     persistent CubeSandbox KVM microVM with auto-pause across turns.
+             */
             sessionId?: string | null;
             /** @description Optional unsaved code buffer to execute (requires Edit access on the Prism). */
             sourceOverride?: string | null;
@@ -6866,8 +7335,10 @@ export interface components {
         /** @description A file the run produced that was not kept, with the reason why. */
         SkippedOutputDto: {
             filename: string;
-            /** @description Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,
-             *     `hidden`, `unreadable`, `unsaved`). */
+            /**
+             * @description Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,
+             *     `hidden`, `unreadable`, `unsaved`).
+             */
             reason: string;
         };
         /** @enum {string} */
@@ -6895,8 +7366,10 @@ export interface components {
             message?: string | null;
             /** @description `oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise. */
             mode: string;
-            /** @description Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,
-             *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`. */
+            /**
+             * @description Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,
+             *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`.
+             */
             reasonCode?: string | null;
             state?: string | null;
         };
@@ -7017,8 +7490,10 @@ export interface components {
         UpdateChatRequest: {
             title: string;
         };
-        /** @description Tri-state patch: absent keeps the stored value, `null` clears it (where clearing is
-         *     allowed), a value sets it. `name` and `prompt` cannot be cleared. */
+        /**
+         * @description Tri-state patch: absent keeps the stored value, `null` clears it (where clearing is
+         *     allowed), a value sets it. `name` and `prompt` cannot be cleared.
+         */
         UpdateEvalCaseRequest: {
             criteria?: string[] | null;
             expectedContains?: string[] | null;
@@ -7067,8 +7542,10 @@ export interface components {
         UpdateMcpServerRequest: {
             isEnabled?: boolean | null;
             name?: string | null;
-            /** @description Built-in LLM guidance for this integration. Capped so prompt size stays an availability
-             *     control rather than an admin footgun. */
+            /**
+             * @description Built-in LLM guidance for this integration. Capped so prompt size stays an availability
+             *     control rather than an admin footgun.
+             */
             skillMd?: string | null;
             toolUpdates?: components["schemas"]["UpdateMcpToolInput"][] | null;
         };
@@ -7081,8 +7558,10 @@ export interface components {
         UpdateMcpToolRequest: {
             approvalPolicy?: string | null;
             approveObservedSchema?: boolean | null;
-            /** @description Admin-owned capability label. The write floor requires approval for every value except an
-             *     explicit `read_only`, so this is the only way to let a tool run without a prompt. */
+            /**
+             * @description Admin-owned capability label. The write floor requires approval for every value except an
+             *     explicit `read_only`, so this is the only way to let a tool run without a prompt.
+             */
             capabilityClassification?: string | null;
             isDelegatedEnabled?: boolean | null;
             pinnedParams?: unknown;
@@ -7831,6 +8310,174 @@ export interface operations {
             };
             /** @description A legal hold vetoes erasure */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    admin_get_image_generation_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace image-generation caps, default settings and fallback order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImageGenerationSettingsDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workspace admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    admin_put_image_generation_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminImageGenerationSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated workspace image-generation settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImageGenerationSettingsDto"];
+                };
+            };
+            /** @description Invalid cap, settings or fallback order */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workspace admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    admin_list_image_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every image catalog entry with global and workspace flags, plus workspace caps and default settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImageCatalogResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workspace admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    admin_update_image_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Catalog model key, for example tokenhub/seedream-image-v5.5 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUpdateImageModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated workspace model flags */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImageModelDto"];
+                };
+            };
+            /** @description No flag supplied */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workspace admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Catalog model not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10941,6 +11588,68 @@ export interface operations {
             };
         };
     };
+    create_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateImageGenerationRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved and enqueued image generation job */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationDto"];
+                };
+            };
+            /** @description Invalid request or missing Idempotency-Key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient credits or quota */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat or proposal not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stale or expired quote, disabled model or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     post_chat_message: {
         parameters: {
             query?: never;
@@ -11803,6 +12512,252 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
                 };
+            };
+        };
+    };
+    decline_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation proposal UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeclineImageGenerationRequest"];
+            };
+        };
+        responses: {
+            /** @description Proposal declined; repeating the call returns the same state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageProposalDto"];
+                };
+            };
+            /** @description Invalid reason or missing Idempotency-Key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Proposal not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Proposal was already approved or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    requote_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation proposal UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequoteImageGenerationRequest"];
+            };
+        };
+        responses: {
+            /** @description Fresh quote superseding any previous quote */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequoteImageGenerationResponse"];
+                };
+            };
+            /** @description Invalid settings, prompt, aspect ratio or missing Idempotency-Key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Proposal not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Proposal is no longer editable or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation job UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Job status, asset and settlement summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation job UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current job state. Repeating cancel returns the terminal state unchanged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_image_generation_output: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation job UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Generated asset bytes for the job owner */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job or output not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_image_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller workspace's enabled image models with capabilities and relative cost tiers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageModelListResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -14985,6 +15940,71 @@ export interface operations {
                 };
             };
             /** @description Invalid personalization fields */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller preferences */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated caller preferences */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesResponse"];
+                };
+            };
+            /** @description Selected image model is not enabled for this workspace */
             400: {
                 headers: {
                     [name: string]: unknown;

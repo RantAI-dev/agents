@@ -1,0 +1,10 @@
+{
+  "model": "hy-image-v3.5",
+  "prompt": "Batik pattern logo plate with a transparent margin",
+  "resolution": "2K",
+  "aspect_ratio": "1:1",
+  "background": "opaque",
+  "logo_add": false,
+  "seed": 42,
+  "negative_prompt": "blur, watermark"
+}

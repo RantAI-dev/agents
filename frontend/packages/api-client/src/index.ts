@@ -52,6 +52,7 @@ export {
 } from "./chatStream";
 export { newRunId } from "./runId";
 export * from "./feedbackApi";
+export * from "./imageGenerationApi";
 export type { InviteMotionDto, MotionFrameProof, MotionProofProblem } from "./motionApi";
 export { MotionProofError } from "./motionApi";
 export * from "./rantai";

@@ -440,6 +440,13 @@ impl ChatContext {
         if !memory_tools.is_empty() {
             tools.extend(memory_tools);
         }
+        let tenant_id = tx.tenant_id();
+        let has_image_models = !is_incognito
+            // Propagate: a failed query leaves the transaction aborted for every later read.
+            && crate::routes_image_generation::catalog::has_enabled_models(tx, tenant_id).await?;
+        if has_image_models {
+            tools.extend(crate::routes_image_generation::tools::image_tool_definitions());
+        }
         let cite_sources = agent.as_ref().is_none_or(|agent| agent.cite_sources);
         // `today` is a platform value passed in, never read from the clock inside the builder,
         // so golden tests stay deterministic (§5).
@@ -468,7 +475,21 @@ impl ChatContext {
             prisms_enabled,
             today: &today,
         });
-        let system_prompt = built.text;
+        let mut system_prompt = built.text;
+        if has_image_models
+            && let Some(block) =
+                crate::routes_image_generation::store::load_declined_proposals_context(
+                    tx,
+                    id,
+                    user.as_uuid(),
+                )
+                .await?
+        {
+            if !system_prompt.is_empty() {
+                system_prompt.push_str("\n\n");
+            }
+            system_prompt.push_str(&block);
+        }
         let prompt_revs = Some(built.prompt_revs);
         let design_system_id = body.design_system_id.filter(|_| design_snapshot.is_some());
         let known_prisms: Vec<StoredKnownPrism> = prism_turn

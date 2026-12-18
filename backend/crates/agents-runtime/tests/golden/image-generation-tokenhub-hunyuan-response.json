@@ -1,0 +1,8 @@
+{
+  "result": {
+    "images": [
+      {"url": "https://cdn.tokenhub.example/generated/hunyuan.png"}
+    ]
+  },
+  "usage": {"images": 1}
+}

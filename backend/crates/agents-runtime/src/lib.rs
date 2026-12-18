@@ -4,6 +4,7 @@
 
 pub mod compact;
 pub mod harness;
+pub mod image_generation;
 pub mod routing;
 pub mod stream;
 

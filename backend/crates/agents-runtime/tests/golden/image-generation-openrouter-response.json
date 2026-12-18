@@ -1,0 +1,17 @@
+{
+  "choices": [
+    {
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "images": [
+          {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64,aGVsbG8="}
+          }
+        ]
+      }
+    }
+  ],
+  "usage": {"output_tokens": 128}
+}
