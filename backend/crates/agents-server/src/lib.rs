@@ -8,6 +8,7 @@ pub mod oauth_config;
 pub mod routes;
 pub mod routes_auth_admin;
 pub mod routes_federation;
+pub mod routes_image_generation;
 mod routes_kb_mcp;
 pub mod routes_me;
 pub mod routes_parity;
@@ -303,6 +304,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .merge(routes_kb_mcp::router())
         .merge(routes_workspace::router())
         .merge(routes_prisms_billing::router())
+        .merge(routes_image_generation::router())
         .merge(routes_me::router())
         .merge(routes_telemetry::router())
         .merge(routes_parity::router())
@@ -334,6 +336,12 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         )
         .with_state(state)
         .split_for_parts();
+    let mut api = api;
+    if let Some(item) = api.paths.paths.remove("/v1/admin/image-models/{*key}") {
+        api.paths
+            .paths
+            .insert("/v1/admin/image-models/{key}".to_owned(), item);
+    }
     let router = router.layer(middleware::from_fn(http::request_id::middleware));
     (router, api)
 }

@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "data": {
+    "task_id": "kling-task-0001",
+    "task_status": "succeed",
+    "task_result": {
+      "images": [{"url": "https://cdn.tokenhub.example/generated/kling.png"}]
+    },
+    "usage": {"images": 1}
+  }
+}

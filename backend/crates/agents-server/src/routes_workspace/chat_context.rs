@@ -440,6 +440,14 @@ impl ChatContext {
         if !memory_tools.is_empty() {
             tools.extend(memory_tools);
         }
+        let tenant_id = tx.tenant_id();
+        if !is_incognito
+            && crate::routes_image_generation::catalog::has_enabled_models(tx, tenant_id)
+                .await
+                .unwrap_or(false)
+        {
+            tools.extend(crate::routes_image_generation::tools::image_tool_definitions());
+        }
         let cite_sources = agent.as_ref().is_none_or(|agent| agent.cite_sources);
         // `today` is a platform value passed in, never read from the clock inside the builder,
         // so golden tests stay deterministic (§5).

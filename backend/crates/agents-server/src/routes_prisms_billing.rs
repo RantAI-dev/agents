@@ -23,7 +23,7 @@ mod billing;
 pub(crate) mod default_agents;
 pub mod dto;
 mod erasure;
-mod idempotency;
+pub(crate) mod idempotency;
 mod motion_admission;
 pub(crate) mod motion_body;
 mod motion_direct;

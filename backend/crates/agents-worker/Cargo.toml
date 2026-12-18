@@ -14,7 +14,9 @@ agents-db = { path = "../agents-db" }
 agents-guard = { path = "../agents-guard" }
 agents-llm = { path = "../agents-llm" }
 agents-kb = { path = "../agents-kb" }
+agents-billing = { path = "../agents-billing" }
 agents-kernel.workspace = true
+agents-runtime.workspace = true
 agents-motion.workspace = true
 agents-prism.workspace = true
 agents-sandbox.workspace = true

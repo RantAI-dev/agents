@@ -195,6 +195,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/image-models/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["admin_update_image_model"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/mcp-policy": {
         parameters: {
             query?: never;
@@ -1176,6 +1192,22 @@ export interface paths {
         patch: operations["update_chat"];
         trace?: never;
     };
+    "/v1/chats/{id}/image-generations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_image_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/messages": {
         parameters: {
             query?: never;
@@ -1457,6 +1489,54 @@ export interface paths {
             cookie?: never;
         };
         get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-generations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_image_generation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-generations/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_image_generation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/image-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_image_models"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2553,6 +2633,22 @@ export interface paths {
         patch: operations["patch_personalization"];
         trace?: never;
     };
+    "/v1/me/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_preferences"];
+        put: operations["put_preferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/sessions": {
         parameters: {
             query?: never;
@@ -3523,6 +3619,29 @@ export interface components {
             allowed: boolean;
             decision: string;
         };
+        AdminImageModelDto: {
+            defaultSettings: unknown;
+            /** Format: int32 */
+            fallbackOrder?: number | null;
+            isDefault: boolean;
+            isEnabled: boolean;
+            key: string;
+            /** Format: int64 */
+            monthlyCreditCap?: number | null;
+            /** Format: int64 */
+            perJobCreditCap?: number | null;
+        };
+        AdminUpdateImageModelRequest: {
+            defaultSettings?: unknown;
+            /** Format: int32 */
+            fallbackOrder?: number | null;
+            isDefault?: boolean | null;
+            isEnabled?: boolean | null;
+            /** Format: int64 */
+            monthlyCreditCap?: number | null;
+            /** Format: int64 */
+            perJobCreditCap?: number | null;
+        };
         AdminUserRow: {
             /** Format: int32 */
             authzEpoch: number;
@@ -4291,6 +4410,15 @@ export interface components {
             kind: string;
             pendingDomain?: string | null;
         };
+        CreateImageGenerationRequest: {
+            applyOnSuccess: boolean;
+            model?: string | null;
+            /** Format: uuid */
+            proposalId: string;
+            /** Format: uuid */
+            quoteId: string;
+            settings?: null | components["schemas"]["ImageSettingsDto"];
+        };
         CreateKbConnectorRequest: {
             configJson?: unknown;
             kind: string;
@@ -4766,6 +4894,66 @@ export interface components {
         };
         IdentityProvidersPage: {
             data: components["schemas"]["IdentityProviderDto"][];
+        };
+        ImageCapabilitiesDto: {
+            aspectRatios: string[];
+            /** Format: int32 */
+            maxHeight?: number | null;
+            /** Format: int32 */
+            maxPromptLength: number;
+            /** Format: int32 */
+            maxReferences: number;
+            /** Format: int32 */
+            maxWidth?: number | null;
+            /** Format: int32 */
+            minHeight?: number | null;
+            /** Format: int32 */
+            minWidth?: number | null;
+            sizeTiers: string[];
+            supportsNegativePrompt: boolean;
+            supportsReferenceInput: boolean;
+            supportsSeed: boolean;
+            supportsTextToImage: boolean;
+            supportsTransparentBackground: boolean;
+        };
+        ImageGenerationDto: {
+            /** Format: uuid */
+            assetId?: string | null;
+            /** Format: int64 */
+            chargedCredits?: number | null;
+            error?: null | components["schemas"]["ImageJobErrorDto"];
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            reservedCredits: number;
+            /** Format: int64 */
+            retryAfterMs?: number | null;
+            status: string;
+        };
+        ImageJobErrorDto: {
+            code: string;
+            message: string;
+        };
+        ImageModelDto: {
+            capabilities: components["schemas"]["ImageCapabilitiesDto"];
+            /** @description Relative cost tier (`low`, `medium`, `high`), never a raw price. */
+            costTier: string;
+            displayName: string;
+            isDefault: boolean;
+            key: string;
+            releaseState: string;
+            strengthNote: string;
+        };
+        ImageModelListResponse: {
+            data: components["schemas"]["ImageModelDto"][];
+            nextCursor?: string | null;
+        };
+        ImageSettingsDto: {
+            background?: string | null;
+            negativePrompt?: string | null;
+            /** Format: int64 */
+            seed?: number | null;
+            size?: string | null;
         };
         InviteUserRequest: {
             displayName: string;
@@ -5967,6 +6155,12 @@ export interface components {
             runId?: string | null;
             toolIds?: string[] | null;
             useMemory?: boolean | null;
+        };
+        PreferencesResponse: {
+            defaultImageModel?: string | null;
+        };
+        PreferencesUpdateRequest: {
+            defaultImageModel?: string | null;
         };
         PreviewUrlRequest: {
             /** Format: int64 */
@@ -7831,6 +8025,61 @@ export interface operations {
             };
             /** @description A legal hold vetoes erasure */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    admin_update_image_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Catalog model key, for example tokenhub/seedream-image-v5.5 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUpdateImageModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated workspace model settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImageModelDto"];
+                };
+            };
+            /** @description Invalid settings or caps */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workspace admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Catalog model not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10941,6 +11190,68 @@ export interface operations {
             };
         };
     };
+    create_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateImageGenerationRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved and enqueued image generation job */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationDto"];
+                };
+            };
+            /** @description Invalid request or missing Idempotency-Key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient credits or quota */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat or proposal not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stale or expired quote, disabled model or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     post_chat_message: {
         parameters: {
             query?: never;
@@ -11803,6 +12114,107 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
                 };
+            };
+        };
+    };
+    get_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation job UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Job status, asset and settlement summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_image_generation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation job UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current job state. Repeating cancel returns the terminal state unchanged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_image_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller workspace's enabled image models with capabilities and relative cost tiers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageModelListResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -14985,6 +15397,71 @@ export interface operations {
                 };
             };
             /** @description Invalid personalization fields */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller preferences */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated caller preferences */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesResponse"];
+                };
+            };
+            /** @description Selected image model is not enabled for this workspace */
             400: {
                 headers: {
                     [name: string]: unknown;

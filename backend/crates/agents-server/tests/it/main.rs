@@ -8,6 +8,7 @@
 
 mod common;
 
+mod image_generation_support;
 mod it_agent_evals_v2;
 mod it_agent_hardening;
 mod it_agents_phase_bc;
@@ -22,6 +23,8 @@ mod it_data_exposure;
 mod it_decision_model;
 mod it_decision_routing;
 mod it_default_behaviour;
+mod it_image_generation;
+mod it_image_generation_worker;
 mod it_kb_sota;
 mod it_kb_wave2_3;
 mod it_knowledge_access;
