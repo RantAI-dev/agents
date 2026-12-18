@@ -263,7 +263,7 @@ The P1 starting set, to be confirmed against each provider's live model list and
 
 | Key | Use it for |
 |---|---|
-| `tokenhub/seedream-image-v5.5` | Default for quality. Hero images and illustrations. |
+| `tokenhub/seedream-image-v5.5` | Best quality. Hero images and illustrations. |
 | `tokenhub/seedream-image-v5.0-flash` | Fast and cheap drafts. Transparent background. |
 | `tokenhub/hy-image-v3.5` | Hunyuan. Strong with Chinese and Indonesian text prompts. |
 | `tokenhub/kling-image-v4` | Photographic style. Asynchronous. |

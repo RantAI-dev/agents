@@ -26,7 +26,7 @@ INSERT INTO image_models
 VALUES
   (
     'tokenhub/seedream-image-v5.5', 1, 'Seedream Image 5.5',
-    'Default for quality. Hero images and illustrations.', 'tokenhub', 'tokenhub_seedream',
+    'Best quality. Hero images and illustrations.', 'tokenhub', 'tokenhub_seedream',
     '{"supportsTextToImage":true,"supportsReferenceInput":true,"maxReferences":1,"supportsTransparentBackground":false,"aspectRatios":["1:1","4:3","3:4","16:9","9:16","21:9"],"sizeTiers":["1K","2K","4K"],"supportsSeed":true,"supportsNegativePrompt":true,"maxPromptLength":4000}'::jsonb,
     'per_image_size_tier', true, true, 'pilot'
   ),
@@ -44,7 +44,7 @@ VALUES
   ),
   (
     'tokenhub/kling-image-v4', 1, 'Kling Image v4',
-    'Photographic style. Asynchronous task polling.', 'tokenhub', 'tokenhub_kling',
+    'Photographic style.', 'tokenhub', 'tokenhub_kling',
     '{"supportsTextToImage":true,"supportsReferenceInput":false,"maxReferences":0,"supportsTransparentBackground":false,"aspectRatios":["16:9","9:16","1:1"],"sizeTiers":["1K","2K"],"supportsSeed":true,"supportsNegativePrompt":true,"maxPromptLength":2500}'::jsonb,
     'per_image_size_tier', false, true, 'pilot'
   ),

@@ -466,7 +466,7 @@ async fn execute_generate(
             "settings": spec.settings,
             "maxCredits": calculation.quote.max_credits,
             "expiresAt": format_iso_utc(expires_at),
-            "message": "No provider call or credit hold happens until the user approves.",
+            "message": "The user now sees an approval card with the prompt, model, settings and cost. Nothing is generated or charged until they approve. Reply in one short sentence; do not repeat the card details or any ids.",
         }),
     ))
 }
