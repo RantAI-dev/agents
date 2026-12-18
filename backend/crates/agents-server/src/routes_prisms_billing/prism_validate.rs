@@ -165,6 +165,7 @@ fn deck_diagnostics(body: &str) -> Vec<String> {
 /// Checks one stored body by kind: HTML, React and Mermaid open their compiled preview in the
 /// real browser sandbox, while SVG and deck run their source checks. A checker that could not run
 /// is `unavailable`, never `ok`.
+#[cfg(test)]
 pub(crate) async fn validate_body(
     state: &AppState,
     kind: &str,
@@ -172,13 +173,42 @@ pub(crate) async fn validate_body(
     body: &str,
     design_snapshot: Option<&Value>,
 ) -> ValidationOutcome {
+    validate_body_with_assets(state, kind, title, body, design_snapshot, None).await
+}
+
+/// Asset-aware validation: resolves literal handles against the version's immutable pins and
+/// reports every unknown, reference-only, revoked, dynamic or external reference as invalid.
+pub(crate) async fn validate_body_with_assets(
+    state: &AppState,
+    kind: &str,
+    title: &str,
+    body: &str,
+    design_snapshot: Option<&Value>,
+    asset_pins: Option<&[crate::routes_assets::render::VersionPinMedia]>,
+) -> ValidationOutcome {
     let palette = ResolvedDesignPalette::from_snapshot(design_snapshot);
-    match kind {
-        "react" => {
-            if body.trim().is_empty() {
-                return outcome("invalid", vec!["empty React source".to_owned()], body);
-            }
-            if !has_mountable_react_export(body) {
+    if matches!(kind, "html" | "react") {
+        if body.trim().is_empty() {
+            return outcome(
+                "invalid",
+                vec![if kind == "react" {
+                    "empty React source".to_owned()
+                } else {
+                    "empty HTML".to_owned()
+                }],
+                body,
+            );
+        }
+        let pins = asset_pins.unwrap_or(&[]);
+        let prepared =
+            crate::routes_assets::render::resolve_artifact_source(&state.storage, pins, kind, body)
+                .await;
+        if !prepared.diagnostics.is_empty() {
+            return outcome("invalid", prepared.diagnostics, body);
+        }
+        let effective = prepared.source.as_str();
+        if kind == "react" {
+            if !has_mountable_react_export(effective) {
                 return outcome(
                     "invalid",
                     vec![
@@ -188,9 +218,9 @@ pub(crate) async fn validate_body(
                     body,
                 );
             }
-            match state
+            return match state
                 .sandbox
-                .build_react_preview_with_palette(body, title, &palette)
+                .build_react_preview_with_palette(effective, title, &palette)
                 .await
             {
                 Ok(built) => browser_preview_outcome(state, &built.html, false, body).await,
@@ -202,16 +232,12 @@ pub(crate) async fn validate_body(
                     vec!["could not be checked: the sandbox build was unavailable".to_owned()],
                     body,
                 ),
-            }
+            };
         }
-        "html" => {
-            if body.trim().is_empty() {
-                outcome("invalid", vec!["empty HTML".to_owned()], body)
-            } else {
-                let html = wrap_html_preview_with_palette(body, title, &palette);
-                browser_preview_outcome(state, &html, false, body).await
-            }
-        }
+        let html = wrap_html_preview_with_palette(effective, title, &palette);
+        return browser_preview_outcome(state, &html, false, body).await;
+    }
+    match kind {
         "svg" => {
             let diagnostics = svg_diagnostics(body);
             if diagnostics.is_empty() {
@@ -291,6 +317,7 @@ pub struct CheckInput {
     pub title: String,
     pub body: String,
     pub design_snapshot: Option<Value>,
+    pub asset_pins: Vec<crate::routes_assets::render::VersionPinMedia>,
 }
 
 /// Loads what checking one version needs, inside an open tenant transaction.
@@ -311,11 +338,14 @@ pub(crate) async fn load_check_input(
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
+    let asset_pins =
+        crate::routes_assets::render::load_version_pin_media(tx, prism_id, version).await?;
     Ok(row.map(|(kind, title, body, design_snapshot)| CheckInput {
         kind,
         title,
         body,
         design_snapshot,
+        asset_pins,
     }))
 }
 
@@ -488,12 +518,13 @@ pub(crate) async fn validate_and_store(
         // Already checked, or another caller holds the claim: report what is stored.
         return version_view(state, principal, prism_id, version).await;
     };
-    let checked = validate_body(
+    let checked = validate_body_with_assets(
         state,
         &input.kind,
         &input.title,
         &input.body,
         input.design_snapshot.as_ref(),
+        Some(&input.asset_pins),
     )
     .await;
     let (_applied, view) = finish_validation(

@@ -13923,6 +13923,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveProjectAssetRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {
             "description": "Project binding removed and derivatives revoked"
@@ -13935,6 +13945,9 @@
           },
           "404": {
             "description": ""
+          },
+          "409": {
+            "description": "Impact confirmation missing or stale"
           }
         },
         "security": [
@@ -26754,6 +26767,19 @@
             ]
           }
         }
+      },
+      "RemoveProjectAssetRequest": {
+        "type": "object",
+        "properties": {
+          "confirmToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Echoes the `confirmToken` from the `409 approval_required` response that showed the\nremoval impact. Sent in the `DELETE` JSON body, matching the other confirmation routes."
+          }
+        },
+        "additionalProperties": false
       },
       "RequestContextDto": {
         "type": "object",

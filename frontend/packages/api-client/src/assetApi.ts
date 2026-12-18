@@ -192,11 +192,16 @@ export function createAssetMethods(
           body,
         }),
       ),
-    /** Removes a project asset and revokes what was derived from it. */
-    removeProjectAsset: (projectId: string, assetId: string) =>
+    /**
+     * Removes a project asset and revokes what was derived from it. Without a valid
+     * `confirmToken` the server answers `409 approval_required` with the impact; send the token
+     * in the `DELETE` JSON body like the other confirmation routes.
+     */
+    removeProjectAsset: (projectId: string, assetId: string, confirmToken?: string | null) =>
       unwrapEmpty(
         client.DELETE("/v1/projects/{id}/assets/{assetId}", {
           params: { path: { id: projectId, assetId } },
+          body: confirmToken ? { confirmToken } : {},
         }),
       ),
     /** Blocks delivery everywhere. The first call returns the impact as `409 approval_required`. */

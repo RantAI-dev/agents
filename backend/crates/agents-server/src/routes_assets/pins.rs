@@ -10,7 +10,8 @@ use agents_kernel::{ApiError, ErrorCode, FieldError};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::access::{load_asset, source_access};
+use super::access::source_access;
+use super::catalog;
 use super::dto::internal;
 
 pub const MAX_VERSION_IMAGES: usize = 24;
@@ -81,12 +82,18 @@ fn invalid_handle(handle: &str, message: &str) -> ApiError {
     )])
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "base pin filters belong beside the exact version they scope"
+)]
 async fn load_base_pins(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     prism_id: Uuid,
     version: i32,
     require_source_access: bool,
+    only_handles: Option<&[String]>,
+    ignore_invalid: bool,
 ) -> Result<Vec<Candidate>, ApiError> {
     let tenant = tx.tenant_id().as_uuid();
     type BasePinRow = (
@@ -141,22 +148,39 @@ async fn load_base_pins(
         rendition_revoked,
     ) in rows
     {
+        if let Some(allowed) = only_handles
+            && !allowed.iter().any(|wanted| wanted == &handle)
+        {
+            continue;
+        }
         if allowed_use == "reference_only" {
+            if ignore_invalid {
+                continue;
+            }
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         }
         if let Some(asset_id) = asset_id {
             let Some(rendition_id) = rendition_id else {
+                if ignore_invalid {
+                    continue;
+                }
                 return Err(ApiError::new(ErrorCode::NotFound));
             };
             if asset_status.as_deref() != Some("ready")
                 || asset_revoked.is_some()
                 || rendition_revoked.is_some()
             {
+                if ignore_invalid {
+                    continue;
+                }
                 return Err(ApiError::new(ErrorCode::NotFound));
             }
             if require_source_access {
                 let access = source_access(tx, principal, asset_id).await?;
                 if !access.can_view || !access.can_place {
+                    if ignore_invalid {
+                        continue;
+                    }
                     return Err(ApiError::new(ErrorCode::NotFound));
                 }
             }
@@ -224,187 +248,58 @@ async fn resolve_selected(
     request: &VersionPinRequest,
     handle: &str,
 ) -> Result<Candidate, ApiError> {
-    if !is_valid_asset_handle(handle) {
-        return Err(invalid_handle(handle, "Unknown asset handle"));
+    if handle.starts_with("icon:") {
+        let Some(entry) = catalog::lookup(handle) else {
+            return Err(invalid_handle(handle, "Unknown built-in icon"));
+        };
+        return Ok(Candidate {
+            handle: handle.to_owned(),
+            asset_id: None,
+            rendition_id: None,
+            built_in_revision: Some(format!("{}:{}", entry.source_revision, entry.key)),
+            digest: entry.digest.clone(),
+            mime: entry.mime.clone(),
+            width: entry.width,
+            height: entry.height,
+            byte_size: entry.byte_size,
+            allowed_use: "place".to_owned(),
+            placement: json!({}),
+            provenance: json!({
+                "source": "built_in",
+                "revision": entry.source_revision,
+                "license": entry.license,
+                "attribution": entry.attribution,
+            }),
+        });
     }
-    let tenant = tx.tenant_id().as_uuid();
-    let row: Option<(Option<Uuid>, String, Uuid, bool)> = sqlx::query_as(
-        "SELECT t.asset_id, t.allowed_use, t.chat_id, s.is_incognito \
-         FROM turn_assets t \
-         JOIN chat_sessions s ON s.tenant_id = t.tenant_id AND s.id = t.chat_id \
-         WHERE t.tenant_id = $1 AND t.handle = $2 AND t.actor_user_id = $3 \
-           AND ($4::uuid IS NULL OR t.run_id = $4) \
-           AND ($5::uuid IS NULL OR t.chat_id = $5) \
-           AND ($6::uuid IS NULL OR t.message_id = $6) \
-         ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
+    let resolved = super::turn::resolve_turn_handle(
+        tx,
+        principal,
+        request.run_id,
+        request.chat_id,
+        request.message_id,
+        handle,
     )
-    .bind(tenant)
-    .bind(handle)
-    .bind(principal.user_id.as_uuid())
-    .bind(request.run_id)
-    .bind(request.chat_id)
-    .bind(request.message_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    let Some((asset_id, allowed_use, chat_id, is_incognito)) = row else {
-        return Err(invalid_handle(handle, "Unknown asset handle"));
-    };
-    if is_incognito {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if allowed_use != "place" {
-        return Err(ApiError::new(ErrorCode::PermissionDenied));
-    }
-    let Some(asset_id) = asset_id else {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    };
-    let asset = load_asset(tx, asset_id)
-        .await?
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    if asset.revoked_at.is_some() || asset.status == "revoked" {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    let reference_only: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM asset_bindings b \
-           WHERE b.tenant_id = $1 AND b.asset_id = $2 AND b.revoked_at IS NULL \
-             AND b.scope_kind = 'chat_message' AND b.chat_id = $3 \
-             AND b.allowed_use = 'reference_only')",
-    )
-    .bind(tenant)
-    .bind(asset_id)
-    .bind(chat_id)
-    .fetch_one(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    if reference_only {
-        return Err(ApiError::new(ErrorCode::PermissionDenied));
-    }
-    let incognito_source: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-           SELECT 1 FROM chat_attachments c \
-           WHERE c.tenant_id = $1 AND c.id = ( \
-             SELECT a.source_id FROM assets a \
-             WHERE a.tenant_id = $1 AND a.id = $2 AND a.source_kind = 'chat_attachment') \
-             AND c.is_incognito)",
-    )
-    .bind(tenant)
-    .bind(asset_id)
-    .fetch_one(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    if incognito_source {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if asset.status == "failed" {
-        return Err(ApiError::new(ErrorCode::UnsupportedMediaType)
-            .message("This asset could not be verified for placement."));
-    }
-    if asset.status != "ready" {
-        return Err(
-            ApiError::new(ErrorCode::Conflict).message("This asset is still being processed.")
-        );
-    }
-    let access = source_access(tx, principal, asset_id).await?;
-    if !access.can_view {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    if !access.can_place {
-        return Err(ApiError::new(ErrorCode::PermissionDenied));
-    }
-    type CanonicalRenditionRow = (
-        Uuid,
-        String,
-        String,
-        i32,
-        i32,
-        i64,
-        Option<chrono::DateTime<chrono::Utc>>,
-    );
-    let rendition: Option<CanonicalRenditionRow> = sqlx::query_as(
-        "SELECT id, sha256, mime, width, height, byte_size, revoked_at \
-             FROM asset_renditions \
-             WHERE tenant_id = $1 AND asset_id = $2 AND variant = 'canonical' \
-             ORDER BY normalization_revision DESC, id DESC LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(asset_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    let Some((rendition_id, sha256, mime, width, height, byte_size, revoked_at)) = rendition else {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    };
-    if revoked_at.is_some() {
-        return Err(ApiError::new(ErrorCode::NotFound));
-    }
-    let pixels = u64::from(u32::try_from(width).unwrap_or(0))
-        * u64::from(u32::try_from(height).unwrap_or(0));
-    if pixels > MAX_STILL_PIXELS {
-        return Err(ApiError::new(ErrorCode::PayloadTooLarge));
-    }
+    .await?;
     Ok(Candidate {
-        handle: handle.to_owned(),
-        asset_id: Some(asset_id),
-        rendition_id: Some(rendition_id),
+        handle: resolved.handle,
+        asset_id: Some(resolved.asset_id),
+        rendition_id: Some(resolved.rendition_id),
         built_in_revision: None,
-        digest: sha256,
-        mime,
-        width,
-        height,
-        byte_size,
+        digest: resolved.digest,
+        mime: resolved.mime,
+        width: resolved.width,
+        height: resolved.height,
+        byte_size: resolved.byte_size,
         allowed_use: "place".to_owned(),
         placement: json!({}),
         provenance: json!({
             "source": "turn",
-            "chatId": chat_id,
+            "chatId": resolved.chat_id,
             "runId": request.run_id,
             "messageId": request.message_id,
             "bindingId": null,
         }),
-    })
-}
-
-/// One turn-local handle resolved for a non-pin consumer (image generation references).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvedTurnAsset {
-    pub handle: String,
-    pub asset_id: Uuid,
-    pub rendition_id: Uuid,
-    pub digest: String,
-    pub mime: String,
-}
-
-/// Resolves a turn-local handle in one chat for the current actor, enforcing the same incarnate,
-/// visibility, live-source and place-use checks as version pins.
-///
-/// # Errors
-/// Returns the resolver's `400` / `403` / `404` / `409` / `413` error for an invalid, invisible,
-/// reference-only, still-processing or oversized asset.
-pub(crate) async fn resolve_turn_asset_for_chat(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    chat_id: Uuid,
-    handle: &str,
-) -> Result<ResolvedTurnAsset, ApiError> {
-    let request = VersionPinRequest {
-        chat_id: Some(chat_id),
-        ..VersionPinRequest::default()
-    };
-    let candidate = resolve_selected(tx, principal, &request, handle).await?;
-    let asset_id = candidate
-        .asset_id
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    let rendition_id = candidate
-        .rendition_id
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    Ok(ResolvedTurnAsset {
-        handle: candidate.handle,
-        asset_id,
-        rendition_id,
-        digest: candidate.digest,
-        mime: candidate.mime,
     })
 }
 
@@ -457,6 +352,48 @@ pub async fn resolve_and_pin_version_assets(
     principal: &Principal,
     request: &VersionPinRequest,
 ) -> Result<Vec<VersionAssetPin>, ApiError> {
+    resolve_and_pin_inner(tx, principal, request, None).await
+}
+
+/// Pins only the handles an HTML or React artifact actually uses. Invalid references are left
+/// unpinned for the source validator to report rather than aborting the saved version.
+///
+/// # Errors
+/// Propagates database failures and a genuine handle rebinding conflict.
+pub async fn resolve_and_pin_saved_artifact(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    request: &VersionPinRequest,
+    kind: &str,
+    body: &str,
+) -> Result<Vec<VersionAssetPin>, ApiError> {
+    if !matches!(kind, "html" | "react") {
+        return resolve_and_pin_version_assets(tx, principal, request).await;
+    }
+    let used = super::source_refs::used_handles(kind, body);
+    resolve_and_pin_inner(
+        tx,
+        principal,
+        request,
+        Some(UsedSelection {
+            handles: &used.handles,
+            ignore_invalid: true,
+        }),
+    )
+    .await
+}
+
+struct UsedSelection<'a> {
+    handles: &'a [String],
+    ignore_invalid: bool,
+}
+
+async fn resolve_and_pin_inner(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    request: &VersionPinRequest,
+    used: Option<UsedSelection<'_>>,
+) -> Result<Vec<VersionAssetPin>, ApiError> {
     let tenant = tx.tenant_id().as_uuid();
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM prisms WHERE tenant_id = $1 AND id = $2)")
@@ -478,6 +415,9 @@ pub async fn resolve_and_pin_version_assets(
             base_prism,
             base_version,
             request.require_source_access_for_base,
+            used.as_ref().map(|selection| selection.handles),
+            used.as_ref()
+                .is_some_and(|selection| selection.ignore_invalid),
         )
         .await?;
         for candidate in base {
@@ -495,26 +435,47 @@ pub async fn resolve_and_pin_version_assets(
 
     let has_scope =
         request.chat_id.is_some() || request.run_id.is_some() || request.message_id.is_some();
-    let handles = if !request.selected_handles.is_empty() {
+    let handles: Vec<String> = if let Some(selection) = &used {
+        selection.handles.to_vec()
+    } else if !request.selected_handles.is_empty() {
         request.selected_handles.clone()
     } else if has_scope {
         scoped_handles(tx, principal, request).await?
     } else {
         Vec::new()
     };
+    let ignore_invalid = used
+        .as_ref()
+        .is_some_and(|selection| selection.ignore_invalid);
     for handle in handles {
-        let candidate = resolve_selected(tx, principal, request, &handle).await?;
+        let resolved = resolve_selected(tx, principal, request, &handle).await;
         if let Some(existing) = by_handle.iter().find(|entry| entry.handle == handle) {
-            if existing.asset_id != candidate.asset_id
-                || existing.rendition_id != candidate.rendition_id
-                || existing.digest != candidate.digest
-            {
-                return Err(ApiError::new(ErrorCode::Conflict)
-                    .message("An existing handle cannot be rebound to different bytes."));
+            match resolved {
+                Ok(candidate) => {
+                    if existing.asset_id != candidate.asset_id
+                        || existing.rendition_id != candidate.rendition_id
+                        || existing.digest != candidate.digest
+                    {
+                        return Err(ApiError::new(ErrorCode::Conflict)
+                            .message("An existing handle cannot be rebound to different bytes."));
+                    }
+                }
+                Err(err) if ignore_invalid && err.code == ErrorCode::NotFound => {
+                    // A manual save may use a base pin with no live turn mapping.
+                }
+                Err(_err) if ignore_invalid => {
+                    // Do not pin a reference-only or otherwise unavailable handle.
+                    by_handle.retain(|entry| entry.handle != handle);
+                }
+                Err(err) => return Err(err),
             }
             continue;
         }
-        by_handle.push(candidate);
+        match resolved {
+            Ok(candidate) => by_handle.push(candidate),
+            Err(err) if ignore_invalid && err.code != ErrorCode::Internal => {}
+            Err(err) => return Err(err),
+        }
     }
 
     validate_limits(&by_handle)?;

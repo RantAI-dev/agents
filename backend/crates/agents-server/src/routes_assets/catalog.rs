@@ -1,12 +1,18 @@
-//! Offline built-in catalog (spec §4): the Lucide icon keys shipped in the sandbox pin, served
-//! as data with no runtime package dependency.
+//! Offline built-in catalog (spec §4): the generated, revisioned Lucide manifest shipped with
+//! the server (no runtime package dependency). Entries carry the reviewed icon SVG, aliases,
+//! tags, digest, license and the reviewed React import name.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use agents_kernel::ApiError;
-use agents_storage::sha256_hex;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -16,314 +22,162 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
-/// Lucide 0.475.0 icon names, stored as lower-kebab keys.
-const LUCIDE_KEYS: &[&str] = &[
-    "activity",
-    "airplay",
-    "alarm-clock",
-    "alert-circle",
-    "alert-octagon",
-    "alert-triangle",
-    "align-center",
-    "align-justify",
-    "align-left",
-    "align-right",
-    "anchor",
-    "aperture",
-    "archive",
-    "arrow-down",
-    "arrow-left",
-    "arrow-right",
-    "arrow-up",
-    "at-sign",
-    "award",
-    "bar-chart",
-    "bar-chart-2",
-    "bar-chart-3",
-    "battery",
-    "bell",
-    "bell-ring",
-    "book",
-    "book-open",
-    "bookmark",
-    "box",
-    "briefcase",
-    "calendar",
-    "calendar-check",
-    "calendar-clock",
-    "camera",
-    "check",
-    "check-circle",
-    "check-square",
-    "chevron-down",
-    "chevron-left",
-    "chevron-right",
-    "chevron-up",
-    "chevrons-left",
-    "chevrons-right",
-    "circle",
-    "clapperboard",
-    "clipboard",
-    "clipboard-check",
-    "clipboard-list",
-    "clock",
-    "cloud",
-    "cloud-download",
-    "cloud-upload",
-    "code",
-    "code-2",
-    "coffee",
-    "columns",
-    "command",
-    "compass",
-    "copy",
-    "cpu",
-    "credit-card",
-    "crop",
-    "database",
-    "download",
-    "edit",
-    "edit-2",
-    "edit-3",
-    "eye",
-    "eye-off",
-    "file",
-    "file-code",
-    "file-image",
-    "file-text",
-    "film",
-    "filter",
-    "flag",
-    "folder",
-    "folder-open",
-    "frame",
-    "gauge",
-    "gift",
-    "git-branch",
-    "globe",
-    "grid",
-    "hand",
-    "hash",
-    "headphones",
-    "headset",
-    "heart",
-    "help-circle",
-    "history",
-    "home",
-    "image",
-    "inbox",
-    "info",
-    "key",
-    "layers",
-    "layout",
-    "layout-dashboard",
-    "layout-grid",
-    "layout-list",
-    "life-buoy",
-    "link",
-    "list",
-    "lock",
-    "log-in",
-    "log-out",
-    "mail",
-    "map",
-    "map-pin",
-    "maximize",
-    "menu",
-    "message-circle",
-    "message-square",
-    "mic",
-    "minus",
-    "monitor",
-    "moon",
-    "more-horizontal",
-    "more-vertical",
-    "move",
-    "music",
-    "navigation",
-    "package",
-    "paperclip",
-    "pause",
-    "pen-tool",
-    "percent",
-    "phone",
-    "pie-chart",
-    "play",
-    "plus",
-    "power",
-    "printer",
-    "refresh-cw",
-    "repeat",
-    "rotate-cw",
-    "rss",
-    "save",
-    "search",
-    "send",
-    "server",
-    "settings",
-    "share",
-    "share-2",
-    "shield",
-    "shield-check",
-    "shopping-bag",
-    "shopping-cart",
-    "sidebar",
-    "sliders",
-    "smartphone",
-    "sparkles",
-    "speaker",
-    "square",
-    "star",
-    "sun",
-    "table",
-    "tablet",
-    "tag",
-    "target",
-    "terminal",
-    "thumbs-down",
-    "thumbs-up",
-    "trash",
-    "trending-up",
-    "triangle",
-    "truck",
-    "type",
-    "umbrella",
-    "unlock",
-    "upload",
-    "user",
-    "user-check",
-    "user-minus",
-    "user-plus",
-    "users",
-    "video",
-    "volume",
-    "wallet",
-    "wifi",
-    "wrench",
-    "x",
-    "zap",
-    "zoom-in",
-    "zoom-out",
-];
+const MANIFEST_JSON: &str = include_str!("../../assets/asset-catalog.v1.json");
 
-const SOURCE_REVISION: &str = "lucide-react@0.475.0";
-
-fn label_from_key(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    for (index, word) in key.split('-').enumerate() {
-        if index > 0 {
-            out.push(' ');
-        }
-        let mut chars = word.chars();
-        if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            out.push_str(chars.as_str());
-        }
-    }
-    out
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CatalogEntry {
+    pub key: String,
+    pub icon_name: String,
+    pub label: String,
+    pub family: String,
+    pub aliases: Vec<String>,
+    pub tags: Vec<String>,
+    pub renderers: Vec<String>,
+    pub color_options: Vec<String>,
+    pub size_options: Vec<String>,
+    pub source_revision: String,
+    pub digest: String,
+    pub mime: String,
+    pub width: i32,
+    pub height: i32,
+    pub byte_size: i64,
+    pub license: String,
+    pub attribution: String,
+    pub svg: String,
 }
 
-fn semantic_aliases(key: &str) -> &'static [&'static str] {
-    match key {
-        "search" => &["find", "lookup", "knowledge search"],
-        "users" => &["team", "people", "hr team"],
-        "user" => &["person", "profile", "employee"],
-        "headset" => &["support", "it support", "help desk"],
-        "headphones" => &["audio", "support"],
-        "monitor" => &["dashboard", "display", "screen"],
-        "layout-dashboard" => &["dashboard", "overview", "HR dashboard"],
-        "database" => &["data", "storage", "IT"],
-        "server" => &["infrastructure", "IT"],
-        "shield" => &["security", "IT support", "protection"],
-        "shield-check" => &["security", "verified", "IT support"],
-        "wrench" => &["tool", "IT support", "settings"],
-        "settings" => &["configure", "preferences", "gear"],
-        "life-buoy" => &["help", "IT support"],
-        "file-text" => &["document", "policy"],
-        "image" => &["picture", "photo", "asset"],
-        "clapperboard" => &["video", "film", "motion"],
-        "sparkles" => &["magic", "generate", "illustration"],
-        _ => &[],
-    }
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LicenseRecord {
+    #[allow(dead_code, reason = "validated by manifest unit test")]
+    spdx: String,
+    #[allow(dead_code, reason = "validated by manifest unit test")]
+    attribution: String,
+    #[allow(dead_code, reason = "validated by manifest unit test")]
+    notice: String,
 }
 
-fn semantic_tags(key: &str) -> Vec<String> {
-    let mut tags = Vec::new();
-    if key == "users" {
-        tags.push("hr".to_owned());
-        tags.push("team".to_owned());
-    }
-    if key == "headset" || key == "life-buoy" || key == "wrench" {
-        tags.push("it".to_owned());
-        tags.push("support".to_owned());
-    }
-    if key == "search" {
-        tags.push("knowledge".to_owned());
-    }
-    tags
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogManifest {
+    revision: String,
+    source_revision: String,
+    #[allow(dead_code, reason = "validated by manifest unit test")]
+    license: LicenseRecord,
+    entries: Vec<CatalogEntry>,
 }
 
-fn catalog_entry(key: &str) -> AssetCatalogEntry {
-    let icon_key = format!("icon:lucide/{key}");
-    let digest_source = format!("{icon_key}@{SOURCE_REVISION}");
-    let mut aliases = vec![key.to_owned()];
-    for alias in semantic_aliases(key) {
-        if !aliases.iter().any(|existing| existing == alias) {
-            aliases.push((*alias).to_owned());
-        }
-    }
-    let mut tags = semantic_tags(key);
-    for part in key.split('-') {
-        if !tags.iter().any(|existing| existing == part) {
-            tags.push(part.to_owned());
-        }
-    }
-    AssetCatalogEntry {
-        key: icon_key,
-        label: label_from_key(key),
-        family: "lucide".to_owned(),
-        aliases,
-        tags,
-        renderers: vec![
-            "html".to_owned(),
-            "react".to_owned(),
-            "markdown".to_owned(),
-            "deck".to_owned(),
-            "motion".to_owned(),
-            "svg".to_owned(),
-        ],
-        color_options: vec![
-            "currentColor".to_owned(),
-            "brand".to_owned(),
-            "custom".to_owned(),
-        ],
-        size_options: vec![
-            "16".to_owned(),
-            "20".to_owned(),
-            "24".to_owned(),
-            "32".to_owned(),
-            "48".to_owned(),
-        ],
-        source_revision: SOURCE_REVISION.to_owned(),
-        digest: format!("sha256:{}", sha256_hex(digest_source.as_bytes())),
-        license: "ISC".to_owned(),
-        attribution: "Lucide Contributors".to_owned(),
-    }
+struct ParsedCatalog {
+    #[allow(
+        dead_code,
+        reason = "manifest revision is validated by the catalog unit test"
+    )]
+    revision: String,
+    #[allow(dead_code, reason = "source pin is validated by the catalog unit test")]
+    source_revision: String,
+    entries: Vec<CatalogEntry>,
+    by_key: HashMap<String, usize>,
+    by_icon_name: HashMap<String, usize>,
 }
 
-fn matches_query(entry: &AssetCatalogEntry, q: Option<&str>) -> bool {
-    let Some(needle) = q else {
+fn manifest_text() -> &'static str {
+    MANIFEST_JSON
+}
+
+fn parse_catalog() -> Result<ParsedCatalog, String> {
+    let manifest: CatalogManifest =
+        serde_json::from_str(manifest_text()).map_err(|err| err.to_string())?;
+    let mut entries = manifest.entries;
+    entries.sort_by(|left, right| left.key.cmp(&right.key));
+    let mut by_key = HashMap::with_capacity(entries.len());
+    let mut by_icon_name = HashMap::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        by_key.insert(entry.key.clone(), index);
+        by_icon_name.insert(entry.icon_name.clone(), index);
+    }
+    Ok(ParsedCatalog {
+        revision: manifest.revision,
+        source_revision: manifest.source_revision,
+        entries,
+        by_key,
+        by_icon_name,
+    })
+}
+
+fn catalog() -> &'static Result<ParsedCatalog, String> {
+    static CATALOG: OnceLock<Result<ParsedCatalog, String>> = OnceLock::new();
+    CATALOG.get_or_init(parse_catalog)
+}
+
+#[allow(
+    dead_code,
+    reason = "reserved for render cache keys across renderer revisions"
+)]
+pub(crate) fn catalog_revision() -> &'static str {
+    catalog()
+        .as_ref()
+        .map_or("asset-catalog-v1", |c| c.revision.as_str())
+}
+
+#[allow(
+    dead_code,
+    reason = "manifest source pin is part of the catalog contract"
+)]
+pub(crate) fn source_revision() -> &'static str {
+    catalog()
+        .as_ref()
+        .map_or("lucide-react@0.475.0", |c| c.source_revision.as_str())
+}
+
+pub(crate) fn entries() -> &'static [CatalogEntry] {
+    catalog().as_ref().map_or(&[], |c| c.entries.as_slice())
+}
+
+pub(crate) fn lookup(key: &str) -> Option<&'static CatalogEntry> {
+    let parsed = catalog().as_ref().ok()?;
+    let index = parsed.by_key.get(key)?;
+    parsed.entries.get(*index)
+}
+
+pub(crate) fn lookup_by_import_name(import_name: &str) -> Option<&'static CatalogEntry> {
+    let parsed = catalog().as_ref().ok()?;
+    if let Some(index) = parsed.by_icon_name.get(import_name) {
+        return parsed.entries.get(*index);
+    }
+    let bare = import_name.strip_suffix("Icon")?;
+    let index = parsed.by_icon_name.get(bare)?;
+    parsed.entries.get(*index)
+}
+
+#[must_use]
+pub(crate) fn is_lucide_icon_key(key: &str) -> bool {
+    lookup(key).is_some()
+}
+
+#[must_use]
+pub(crate) fn icon_data_uri(key: &str) -> Option<String> {
+    let entry = lookup(key)?;
+    Some(format!(
+        "data:{};base64,{}",
+        entry.mime,
+        STANDARD.encode(entry.svg.as_bytes())
+    ))
+}
+
+pub(crate) fn matches_query(entry: &CatalogEntry, needle: Option<&str>) -> bool {
+    let Some(needle) = needle else {
         return true;
     };
     let needle = needle.to_lowercase();
-    let key_body = entry
+    let body = entry
         .key
         .strip_prefix("icon:lucide/")
         .unwrap_or(&entry.key)
         .replace('-', " ");
     entry.key.to_lowercase().contains(&needle)
         || entry.label.to_lowercase().contains(&needle)
-        || key_body.contains(&needle)
+        || body.contains(&needle)
         || entry
             .aliases
             .iter()
@@ -332,6 +186,23 @@ fn matches_query(entry: &AssetCatalogEntry, q: Option<&str>) -> bool {
             .tags
             .iter()
             .any(|tag| tag.to_lowercase().contains(&needle))
+}
+
+fn entry_to_dto(entry: &CatalogEntry) -> AssetCatalogEntry {
+    AssetCatalogEntry {
+        key: entry.key.clone(),
+        label: entry.label.clone(),
+        family: entry.family.clone(),
+        aliases: entry.aliases.clone(),
+        tags: entry.tags.clone(),
+        renderers: entry.renderers.clone(),
+        color_options: entry.color_options.clone(),
+        size_options: entry.size_options.clone(),
+        source_revision: entry.source_revision.clone(),
+        digest: entry.digest.clone(),
+        license: entry.license.clone(),
+        attribution: entry.attribution.clone(),
+    }
 }
 
 #[utoipa::path(
@@ -374,21 +245,18 @@ async fn list_asset_catalog(
         let tx = tenant_tx(&state, &principal).await?;
         tx.commit().await.map_err(|_| internal())?;
 
-        let mut keys: Vec<&str> = LUCIDE_KEYS.to_vec();
-        keys.sort_unstable();
         let mut collected: Vec<AssetCatalogEntry> = Vec::new();
-        for key in keys {
+        for entry in entries() {
             if role_filter.is_some_and(|role| role != "icon") {
                 continue;
             }
-            let entry = catalog_entry(key);
             if let Some(after) = after.as_deref()
                 && entry.key.as_str() <= after
             {
                 continue;
             }
-            if matches_query(&entry, filter.q.as_deref()) {
-                collected.push(entry);
+            if matches_query(entry, filter.q.as_deref()) {
+                collected.push(entry_to_dto(entry));
             }
         }
         let limit_usize = usize::try_from(limit).unwrap_or(24);
@@ -428,22 +296,34 @@ mod tests {
 
     #[test]
     fn catalog_is_stable_unique_and_searchable() {
-        let entries: Vec<AssetCatalogEntry> =
-            LUCIDE_KEYS.iter().map(|key| catalog_entry(key)).collect();
-        let mut keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        let all = entries();
+        assert!(
+            all.len() >= 180,
+            "manifest should carry the reviewed Lucide set"
+        );
+        let mut keys: Vec<&str> = all.iter().map(|entry| entry.key.as_str()).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), entries.len(), "duplicate icon keys");
-        let search = entries
-            .iter()
-            .find(|entry| entry.key == "icon:lucide/search")
-            .expect("search icon");
+        assert_eq!(keys.len(), all.len(), "duplicate icon keys");
+        let search = lookup("icon:lucide/search").expect("search icon");
         assert!(matches_query(search, Some("knowledge search")));
-        let users = entries
-            .iter()
-            .find(|entry| entry.key == "icon:lucide/users")
-            .expect("users icon");
+        let users = lookup("icon:lucide/users").expect("users icon");
         assert!(matches_query(users, Some("hr team")));
+        assert_eq!(users.icon_name, "Users");
+        assert_eq!(
+            lookup_by_import_name("Users").map(|e| e.key.as_str()),
+            Some(users.key.as_str())
+        );
+        assert!(lookup_by_import_name("Calculator").is_some());
         assert!(search.digest.starts_with("sha256:"));
+        assert!(
+            icon_data_uri("icon:lucide/search")
+                .is_some_and(|uri| uri.starts_with("data:image/svg+xml;base64,"))
+        );
+        assert!(
+            catalog().is_ok(),
+            "manifest parses: {:?}",
+            catalog().as_ref().err()
+        );
     }
 }

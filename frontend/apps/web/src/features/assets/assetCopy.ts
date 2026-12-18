@@ -56,7 +56,7 @@ export function placementLabel(placement: unknown): string | null {
   return null;
 }
 
-export type ApprovalKind = "promote" | "revoke";
+export type ApprovalKind = "promote" | "revoke" | "remove";
 
 /** What the person is about to allow, one fact per line, in the order they matter. */
 export function approvalLines(
@@ -75,7 +75,11 @@ export function approvalLines(
       "The project keeps its own copy, even if this chat is deleted.",
     ];
   }
-  const lines = ["It stops loading everywhere right away and is queued for deletion."];
+  const lines = [
+    kind === "remove"
+      ? "It stops loading from this project right away and is queued for deletion."
+      : "It stops loading everywhere right away and is queued for deletion.",
+  ];
   const artifacts = approval.artifactCount;
   const pins = approval.versionPins ?? 0;
   lines.push(

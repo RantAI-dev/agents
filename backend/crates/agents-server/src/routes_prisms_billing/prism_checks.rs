@@ -15,7 +15,7 @@ use super::prism_repair::attempt_repair;
 use super::prism_save_helpers::is_active_tenant_member;
 use super::prism_validate::{
     CheckInput, OccurrenceKey, PendingPrismCheck, finish_validation, load_check_input,
-    parse_diagnostics, validate_body,
+    parse_diagnostics,
 };
 use super::shared::{authorize, resource_request};
 use crate::AppState;
@@ -350,12 +350,13 @@ async fn find_stranded_repair_in_tenant(
 
 async fn run_claimed(state: &AppState, claimed: ClaimedCheck) -> Result<(), ApiError> {
     let principal = Principal::background(ActorRef::new(claimed.tenant_id, claimed.owner_user_id));
-    let checked = validate_body(
+    let checked = super::prism_validate::validate_body_with_assets(
         state,
         &claimed.input.kind,
         &claimed.input.title,
         &claimed.input.body,
         claimed.input.design_snapshot.as_ref(),
+        Some(&claimed.input.asset_pins),
     )
     .await;
     let (applied, _) = finish_validation(

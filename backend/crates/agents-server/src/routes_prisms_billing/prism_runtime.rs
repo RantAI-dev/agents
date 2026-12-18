@@ -33,7 +33,7 @@ const MAX_BUNDLE_CACHE_ENTRIES: usize = 64;
 /// A run can leave thousands of files behind; the answer names this many of the skipped ones.
 const MAX_REPORTED_SKIPS: usize = 50;
 
-const RENDER_CACHE_REVISION: &str = "v5";
+const RENDER_CACHE_REVISION: &str = "v6";
 
 /// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox allow-scripts`
 /// WITHOUT `allow-same-origin`). Forces an opaque origin even on direct browser navigation to
@@ -324,13 +324,7 @@ async fn render_prism_version(
     let req_id = request_id::current();
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let (kind, title, body_content, content_sha256, design_snapshot): (
-            String,
-            String,
-            String,
-            String,
-            Option<Value>,
-        ) = {
+        let (kind, title, body_content, content_sha256, design_snapshot, pins) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             authorize(
                 &mut tx,
@@ -346,7 +340,7 @@ async fn render_prism_version(
                 ErrorCode::NotFound,
             )
             .await?;
-            let row = sqlx::query_as(
+            let row: (String, String, String, String, Option<Value>) = sqlx::query_as(
                 "SELECT p.kind, p.title, v.body_content, v.content_sha256, v.design_snapshot_json \
                  FROM prisms p \
                  JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
@@ -359,15 +353,25 @@ async fn render_prism_version(
             .await
             .map_err(|_| internal())?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+            let pins =
+                crate::routes_assets::render::load_version_pin_media(&mut tx, id, version).await?;
             tx.commit().await.map_err(|_| internal())?;
-            row
+            let (kind, title, body, sha, design) = row;
+            (kind, title, body, sha, design, pins)
         };
-
+        // Recheck entitlement and pinned liveness on every render/download, before cache use.
+        let resolved_body = crate::routes_assets::render::resolve_for_render(
+            &state.storage,
+            &pins,
+            &kind,
+            &body_content,
+        )
+        .await?;
         let compiled = compile_prism_html(
             &state,
             &kind,
             &title,
-            &body_content,
+            &resolved_body,
             &content_sha256,
             design_snapshot.as_ref(),
         )

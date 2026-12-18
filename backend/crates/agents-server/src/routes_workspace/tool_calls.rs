@@ -143,6 +143,25 @@ pub(super) async fn run_tool_call(
         budget.total = budget.total.saturating_add(1);
         let call = execute_image_tool(state, actor, ctx.session_id, name, args);
         run.exec = unless_stopped(stop, call).await.unwrap_or_else(stopped);
+    } else if crate::routes_assets::search::is_asset_tool(name) {
+        kind = "asset";
+        budget.total = budget.total.saturating_add(1);
+        let call = crate::routes_assets::search::execute_search_assets_tool(
+            state,
+            actor,
+            ctx.session_id,
+            ctx.run_id,
+            args,
+        );
+        run.exec = match unless_stopped(stop, call).await {
+            Some(mut out) => {
+                if let Some(rules) = ctx.policy {
+                    mask_input_json(rules, &mut out.payload);
+                }
+                out
+            }
+            None => stopped(),
+        };
     } else if let Some(tool) = ctx.mcp_tools.iter().find(|tool| tool.alias_name == name) {
         run.canonical_name = tool.tool_name.clone();
         budget.total = budget.total.saturating_add(1);

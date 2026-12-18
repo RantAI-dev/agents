@@ -99,10 +99,16 @@ describe("asset client", () => {
     await api.revokeAsset(ASSET);
     await api.revokeAsset(ASSET, "t-2");
     await api.removeProjectAsset(PROJECT, ASSET);
+    await api.removeProjectAsset(PROJECT, ASSET, "t-3");
     expect(seen.map((s) => [s.method, s.url, s.body])).toEqual([
       ["POST", `https://app.example.test/v1/assets/${ASSET}/revoke`, {}],
       ["POST", `https://app.example.test/v1/assets/${ASSET}/revoke`, { confirmToken: "t-2" }],
-      ["DELETE", `https://app.example.test/v1/projects/${PROJECT}/assets/${ASSET}`, null],
+      ["DELETE", `https://app.example.test/v1/projects/${PROJECT}/assets/${ASSET}`, {}],
+      [
+        "DELETE",
+        `https://app.example.test/v1/projects/${PROJECT}/assets/${ASSET}`,
+        { confirmToken: "t-3" },
+      ],
     ]);
   });
 

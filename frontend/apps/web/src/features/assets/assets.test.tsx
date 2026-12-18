@@ -268,6 +268,27 @@ describe("confirm-token approvals", () => {
     expect(revokes(seen)).toEqual([{}, { confirmToken: "tok-1" }]);
   });
 
+  test("project removal reads the impact and sends its token only on click", async () => {
+    const { api, seen } = revokeServer([() => approval409("remove-1")]);
+    const flow = createApprovalFlow<void>({
+      send: (token) => api.removeProjectAsset(PROJECT, "asset-1", token),
+      newKey: () => "key-remove",
+      now: () => Date.parse(T),
+    });
+    flow.start();
+    await settle();
+    expect(flow.get().phase).toBe("review");
+    expect(flow.get().approval?.confirmToken).toBe("remove-1");
+    const removes = () =>
+      seen
+        .filter((r) => r.method === "DELETE" && r.path.endsWith("/assets/asset-1"))
+        .map((r) => r.body);
+    expect(removes()).toEqual([{}]);
+    await flow.confirm();
+    expect(flow.get().phase).toBe("done");
+    expect(removes()).toEqual([{}, { confirmToken: "remove-1" }]);
+  });
+
   test("a changed impact comes back with a fresh token and waits for another click", async () => {
     const { api, seen } = revokeServer([
       () => approval409("tok-1"),
@@ -400,6 +421,9 @@ describe("confirm-token approvals", () => {
       "It disappears from 1 chat.",
       "Copies people already downloaded can’t be recalled.",
     ]);
+    expect(approvalLines("remove", parsed, "Parapedia")[0]).toBe(
+      "It stops loading from this project right away and is queued for deletion.",
+    );
     expect(
       approvalLines("promote", { ...parsed, projectGrants: 3, artifactCount: 0 }, "Parapedia")[0],
     ).toBe("Everyone with access to “Parapedia” can see this image and use it in their work.");

@@ -1086,3 +1086,146 @@ async fn permanent_asset_failure_fails_immediately_without_requeue() -> TestResu
     let _ = std::fs::remove_dir_all(&env.storage_dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn project_removal_requires_confirm_token_and_rejects_stale_token() -> TestResult {
+    let Some(env) = setup("assets-project-remove-token").await? else {
+        return Ok(());
+    };
+    let app = &env.app;
+    let project: Value = json_expect(
+        app,
+        Method::POST,
+        "/v1/projects",
+        &env.owner_token,
+        Some(json!({"name": "Removal confirmations"})),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let project_id = id(&project)?;
+    let uploaded = json_expect(
+        app,
+        Method::POST,
+        &format!("/v1/projects/{project_id}/files"),
+        &env.owner_token,
+        Some(json!({
+            "filename": "remove-me.png",
+            "dataBase64": STANDARD.encode(TINY_PNG),
+        })),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let file_id = id(&uploaded)?;
+    drain_asset_jobs(&env, env.tenant).await?;
+    let asset_id: Uuid = {
+        let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM assets \
+             WHERE tenant_id = $1 AND source_kind = 'project_file' AND source_id = $2",
+        )
+        .bind(env.tenant.as_uuid())
+        .bind(file_id)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        id
+    };
+    let path = format!("/v1/projects/{project_id}/assets/{asset_id}");
+
+    let first = call(
+        app,
+        Method::DELETE,
+        &path,
+        &env.owner_token,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(first.status(), StatusCode::CONFLICT);
+    let challenge: Value = body_json(first).await?;
+    assert_eq!(
+        challenge["error"]["code"],
+        json!("approval_required"),
+        "{challenge}"
+    );
+    assert_eq!(
+        challenge.pointer("/error/details/action"),
+        Some(&json!("asset.project.remove"))
+    );
+    assert!(
+        challenge
+            .pointer("/error/details/impact/projectBindings")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            >= 1,
+        "{challenge}"
+    );
+    assert!(
+        challenge
+            .pointer("/error/details/impact/affectedPrisms")
+            .is_some()
+    );
+    assert!(
+        challenge
+            .pointer("/error/details/audience/fingerprint")
+            .is_some()
+    );
+    assert!(
+        challenge
+            .pointer("/error/details/affectedArtifacts")
+            .is_some()
+    );
+    let stale_token = confirm_token(&challenge)?;
+
+    // Changing the project audience invalidates the previously issued token.
+    {
+        let mut tx = env.pool.begin_tenant(env.tenant, Some(env.owner)).await?;
+        agents_db::rbac::RbacStore::upsert_resource_grant(
+            &mut tx,
+            "project",
+            project_id,
+            agents_db::rbac::PrincipalKind::User,
+            env.peer.as_uuid(),
+            agents_db::rbac::AccessLevel::View,
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    let stale = call(
+        app,
+        Method::DELETE,
+        &path,
+        &env.owner_token,
+        Some(json!({"confirmToken": stale_token})),
+    )
+    .await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let refreshed: Value = body_json(stale).await?;
+    assert_eq!(
+        refreshed["error"]["code"],
+        json!("approval_required"),
+        "{refreshed}"
+    );
+    let fresh_token = confirm_token(&refreshed)?;
+    assert_ne!(fresh_token, stale_token, "stale token gets a fresh one");
+
+    let removed = call(
+        app,
+        Method::DELETE,
+        &path,
+        &env.owner_token,
+        Some(json!({"confirmToken": fresh_token})),
+    )
+    .await?;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let gone = call(
+        app,
+        Method::GET,
+        &format!("/v1/assets/{asset_id}"),
+        &env.owner_token,
+        None,
+    )
+    .await?;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&env.storage_dir);
+    Ok(())
+}

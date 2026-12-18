@@ -126,6 +126,12 @@ const ACTION_COPY: Record<
     confirm: "Revoke everywhere",
     busy: "Revoking…",
   },
+  remove: {
+    title: (label, project) =>
+      `Remove “${label}” from ${project ? `“${project}”` : "the project"}?`,
+    confirm: "Remove from project",
+    busy: "Removing…",
+  },
 };
 
 /** The confirmation for a token-guarded action, driven by its flow's state. */
@@ -174,7 +180,7 @@ export function AssetApprovalDialog<R>({
       error={state.error}
       confirmLabel={stale ? "Check again" : copy.confirm}
       busyLabel={copy.busy}
-      danger={kind === "revoke"}
+      danger={kind !== "promote"}
       onConfirm={() => void flow.confirm()}
       onClose={flow.cancel}
     />

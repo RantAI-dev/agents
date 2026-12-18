@@ -97,6 +97,15 @@ pub struct RevokeAssetRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveProjectAssetRequest {
+    /// Echoes the `confirmToken` from the `409 approval_required` response that showed the
+    /// removal impact. Sent in the `DELETE` JSON body, matching the other confirmation routes.
+    #[serde(default)]
+    pub confirm_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssetUsagePrismDto {
     pub prism_id: Uuid,
     pub title: String,

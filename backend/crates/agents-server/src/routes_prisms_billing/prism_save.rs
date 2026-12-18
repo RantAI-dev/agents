@@ -853,7 +853,7 @@ async fn existing_version(
     } else {
         Some(head_version)
     };
-    crate::routes_assets::pins::resolve_and_pin_version_assets(
+    crate::routes_assets::pins::resolve_and_pin_saved_artifact(
         tx,
         principal,
         &crate::routes_assets::pins::VersionPinRequest {
@@ -867,6 +867,8 @@ async fn existing_version(
             selected_handles: base.selected_handles.clone(),
             require_source_access_for_base: false,
         },
+        kind,
+        &artifact.body,
     )
     .await?;
     sqlx::query(

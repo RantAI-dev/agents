@@ -2,7 +2,7 @@ import type { AssetDto, AssetUse } from "@rantai/api-client";
 import { Button, Icon, Segmented, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RantaiApi } from "../../lib/api";
-import { AssetApprovalDialog, AssetConfirmDialog, useApprovalFlow } from "./AssetApprovalDialog";
+import { AssetApprovalDialog, useApprovalFlow } from "./AssetApprovalDialog";
 import {
   type AssetBrowseApi,
   type AssetPick,
@@ -14,10 +14,7 @@ import { USE_OPTIONS, assetMeta, defaultUse, originLabel } from "./assetCopy";
 import "./assets.css";
 
 export type AssetPickerApi = AssetBrowseApi &
-  Pick<
-    RantaiApi,
-    "promoteAssetToProject" | "removeProjectAsset" | "assetThumbnailUrl" | "getAssetUsage"
-  >;
+  Pick<RantaiApi, "promoteAssetToProject" | "removeProjectAsset" | "assetThumbnailUrl">;
 
 /** The project the chat belongs to, as far as the person's access goes. */
 export interface AssetProject {
@@ -180,6 +177,7 @@ function ScopeList(props: AssetPickerProps & { scope: AssetScope }) {
                     api={api}
                     asset={asset}
                     projectId={scope.id}
+                    projectName={project?.name}
                     onDone={() => {
                       browser.drop(asset.id);
                       onPicksChange(picks.filter((p) => p.id !== asset.id));
@@ -341,85 +339,50 @@ function PromoteButton({
   );
 }
 
-type RemoveState =
-  | { phase: "idle" }
-  | { phase: "review"; lines: string[]; busy: boolean; error: string | null };
-
-/** Removal has no server token: it is one explicit click on what the removal will do. */
+/** Project removal uses the same server-bound confirmation flow as promotion and revocation. */
 function RemoveButton({
   api,
   asset,
   projectId,
+  projectName,
   onDone,
 }: {
   api: AssetPickerApi;
   asset: AssetDto;
   projectId: string;
+  projectName?: string | undefined;
   onDone: () => void;
 }) {
-  const [state, setState] = useState<RemoveState>({ phase: "idle" });
-  const base = [
-    "Project members can no longer pick it.",
-    "Saved artifacts that use it show it as unavailable.",
-  ];
-  const open = () => {
-    setState({ phase: "review", lines: base, busy: false, error: null });
-    // Only the uploader or an admin may read the counts; everyone else sees the general impact.
-    void api.getAssetUsage(asset.id).then(
-      (usage) =>
-        setState((s) =>
-          s.phase === "review" && !s.busy
-            ? {
-                ...s,
-                lines: [
-                  "Project members can no longer pick it.",
-                  usage.affectedPrisms.length > 0
-                    ? `${usage.affectedPrisms.length} saved artifact${usage.affectedPrisms.length === 1 ? "" : "s"} will show it as unavailable.`
-                    : "No saved artifact uses it.",
-                ],
-              }
-            : s,
-        ),
-      () => undefined,
-    );
-  };
-  const confirm = async () => {
-    if (state.phase !== "review" || state.busy) return;
-    setState({ ...state, busy: true, error: null });
-    try {
-      await api.removeProjectAsset(projectId, asset.id);
-      setState({ phase: "idle" });
-      onDone();
-    } catch (err) {
-      const status = (err as { status?: number }).status;
-      setState({
-        ...state,
-        busy: false,
-        error:
-          status === 403
-            ? "You can’t remove images from this project."
-            : status === 404
-              ? "This image is already gone from the project."
-              : "Couldn’t remove the image. Try again.",
-      });
-    }
-  };
+  const [flow, state] = useApprovalFlow<void>({
+    send: (confirmToken) => api.removeProjectAsset(projectId, asset.id, confirmToken),
+    copy: {
+      forbidden: "You can’t remove images from this project.",
+      gone: "This image is already gone from the project.",
+    },
+  });
+  const done = state.phase === "done";
+  const reported = useRef(false);
+  useEffect(() => {
+    if (!done || reported.current) return;
+    reported.current = true;
+    onDone();
+  }, [done, onDone]);
   return (
     <>
-      <Button size="sm" variant="ghost" onClick={open}>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={state.phase !== "idle" && !done}
+        onClick={flow.start}
+      >
         Remove
       </Button>
-      <AssetConfirmDialog
-        open={state.phase === "review"}
-        title={`Remove “${asset.label}” from the project?`}
-        lines={state.phase === "review" ? state.lines : []}
-        busy={state.phase === "review" && state.busy}
-        error={state.phase === "review" ? state.error : null}
-        confirmLabel="Remove from project"
-        busyLabel="Removing…"
-        danger
-        onConfirm={() => void confirm()}
-        onClose={() => setState({ phase: "idle" })}
+      <AssetApprovalDialog
+        kind="remove"
+        flow={flow}
+        state={state}
+        label={asset.label}
+        projectName={projectName}
       />
     </>
   );

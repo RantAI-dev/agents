@@ -304,3 +304,107 @@ pub(crate) async fn asset_audience(
     });
     Ok((fingerprint, summary))
 }
+
+/// Live impact facts of revoking or removing one asset (spec §7 impact summary).
+#[derive(Debug, Clone)]
+pub(crate) struct AssetImpact {
+    pub version_pins: i64,
+    pub chat_bindings: i64,
+    pub project_bindings: i64,
+    pub prism_rows: Vec<(Uuid, String, Vec<i32>, i32)>,
+}
+
+impl AssetImpact {
+    pub(crate) fn affected_ids(&self) -> Vec<Uuid> {
+        self.prism_rows.iter().map(|row| row.0).collect()
+    }
+
+    pub(crate) fn affected_count(&self) -> i64 {
+        i64::try_from(self.prism_rows.len()).unwrap_or(i64::MAX)
+    }
+}
+
+/// Counts affected prisms/versions, bindings and pins for one live asset.
+pub(crate) async fn asset_impact(
+    tx: &mut TenantTx<'_>,
+    asset_id: Uuid,
+) -> Result<AssetImpact, ApiError> {
+    let tenant = tx.tenant_id().as_uuid();
+    let version_pins: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM prism_version_assets WHERE tenant_id = $1 AND asset_id = $2",
+    )
+    .bind(tenant)
+    .bind(asset_id)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let chat_bindings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_bindings b \
+         JOIN chat_sessions s ON s.tenant_id = b.tenant_id AND s.id = b.chat_id \
+         WHERE b.tenant_id = $1 AND b.asset_id = $2 AND b.scope_kind = 'chat_message' \
+           AND b.revoked_at IS NULL AND s.deleted_at IS NULL AND NOT s.is_incognito \
+           AND (s.expires_at IS NULL OR s.expires_at > now())",
+    )
+    .bind(tenant)
+    .bind(asset_id)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let project_bindings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_bindings b \
+         JOIN projects p ON p.tenant_id = b.tenant_id AND p.id = b.project_id \
+         WHERE b.tenant_id = $1 AND b.asset_id = $2 AND b.scope_kind = 'project' \
+           AND b.revoked_at IS NULL AND p.deleted_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(asset_id)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let prism_rows: Vec<(Uuid, String, Vec<i32>, i32)> = sqlx::query_as(
+        "SELECT p.prism_id, pr.title, array_agg(DISTINCT p.version ORDER BY p.version), \
+                max(pr.latest_version) \
+         FROM prism_version_assets p \
+         JOIN prisms pr ON pr.tenant_id = p.tenant_id AND pr.id = p.prism_id \
+         WHERE p.tenant_id = $1 AND p.asset_id = $2 \
+         GROUP BY p.prism_id, pr.title ORDER BY p.prism_id",
+    )
+    .bind(tenant)
+    .bind(asset_id)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(AssetImpact {
+        version_pins,
+        chat_bindings,
+        project_bindings,
+        prism_rows,
+    })
+}
+
+/// Safe audience, impact and affected-artifact payload shared by destructive confirmations.
+pub(crate) fn impact_details(audience: Value, impact: &AssetImpact) -> Value {
+    let affected_count = impact.affected_count();
+    json!({
+        "audience": audience,
+        "impact": {
+            "versionPins": impact.version_pins,
+            "chatBindings": impact.chat_bindings,
+            "projectBindings": impact.project_bindings,
+            "affectedPrisms": affected_count,
+        },
+        "affectedArtifacts": {
+            "count": affected_count,
+            "prisms": impact
+                .prism_rows
+                .iter()
+                .map(|(prism_id, title, versions, latest_version)| json!({
+                    "prismId": prism_id,
+                    "title": title,
+                    "versions": versions,
+                    "latestVersion": latest_version,
+                }))
+                .collect::<Vec<_>>(),
+        },
+    })
+}

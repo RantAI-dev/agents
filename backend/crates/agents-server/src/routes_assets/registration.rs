@@ -7,10 +7,10 @@ use agents_worker::assets::enqueue_asset_normalization;
 use uuid::Uuid;
 
 use super::dto::{AssetSelection, invalid_selection};
+use super::turn::default_label;
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 use crate::routes_workspace::common::ChatAttachmentDto;
-use crate::routes_workspace::prism_turn::PrismEditTarget;
 
 const SUPPORTED_IMAGE_MIMES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
 
@@ -46,6 +46,31 @@ pub(crate) async fn validate_chat_selections(
     .map_err(|_| super::dto::internal())?;
     let Some((is_incognito, project_id)) = chat_row else {
         return Err(ApiError::new(ErrorCode::NotFound));
+    };
+    let deduped = validate_chat_selections_in_tx(
+        &mut tx,
+        principal,
+        chat_id,
+        is_incognito,
+        project_id,
+        selections,
+    )
+    .await?;
+    tx.commit().await.map_err(|_| super::dto::internal())?;
+    Ok(deduped)
+}
+
+/// Same selection validation inside an already-open tenant transaction.
+pub(crate) async fn validate_chat_selections_in_tx(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    chat_id: Uuid,
+    is_incognito: bool,
+    project_id: Option<Uuid>,
+    selections: &[AssetSelection],
+) -> Result<Vec<AssetSelection>, ApiError> {
+    let Some(selections) = selections.first().map(|_| selections) else {
+        return Ok(Vec::new());
     };
     if is_incognito {
         return Err(ApiError::invalid(vec![FieldError::new(
@@ -117,7 +142,7 @@ pub(crate) async fn validate_chat_selections(
             .map_err(|_| super::dto::internal())?;
             has_project_binding
                 && crate::routes_workspace::project_access::evaluate_project_access(
-                    &mut tx,
+                    tx,
                     principal.user_id,
                     project_id,
                 )
@@ -140,7 +165,6 @@ pub(crate) async fn validate_chat_selections(
         }
         seen.push((selection.asset_id, selection.use_kind.clone()));
     }
-    tx.commit().await.map_err(|_| super::dto::internal())?;
     let mut deduped: Vec<AssetSelection> = Vec::with_capacity(seen.len());
     for selection in selections {
         if deduped
@@ -154,28 +178,12 @@ pub(crate) async fn validate_chat_selections(
     Ok(deduped)
 }
 
-fn default_label(filename: &str) -> String {
-    let base = filename.rsplit('/').next().unwrap_or(filename);
-    let stem = base.rsplit_once('.').map_or(base, |(before, _)| before);
-    let cleaned: String = stem
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(120)
-        .collect();
-    if cleaned.is_empty() {
-        "Image".to_owned()
-    } else {
-        cleaned
-    }
-}
-
-/// Registers one asset and binding per supported attached image on a committed user message,
-/// then persists this turn's explicit selections as `turn_assets` rows. Runs inside the turn
-/// transaction so a rolled-back message leaves no asset behind. Incognito turns never reach here.
+/// Registers one binding per supported attached image on a committed user message and persists
+/// this turn's explicit-selection bindings. Handles were prepared before the model ran; this
+/// links those rows to the committed message so manual saves and version pins find them.
 #[allow(
     clippy::too_many_arguments,
-    reason = "one argument per committed turn fact needed to write bindings and selections"
+    reason = "one argument per committed turn fact needed to write bindings and link handles"
 )]
 pub(crate) async fn register_turn_assets(
     tx: &mut TenantTx<'_>,
@@ -186,7 +194,6 @@ pub(crate) async fn register_turn_assets(
     turn_message_id: Uuid,
     attachments: &[ChatAttachmentDto],
     selections: &[AssetSelection],
-    base_handle_offset: u32,
 ) -> Result<(), ApiError> {
     let tenant = tx.tenant_id().as_uuid();
     let user = principal.user_id.as_uuid();
@@ -198,67 +205,11 @@ pub(crate) async fn register_turn_assets(
         {
             continue;
         }
-        let source: Option<(String, String, i64, String, bool)> = sqlx::query_as(
-            "SELECT sha256, mime_type, byte_size, filename, is_incognito \
-             FROM chat_attachments \
-             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 \
-               AND (expires_at IS NULL OR expires_at > now())",
-        )
-        .bind(tenant)
-        .bind(attachment.id)
-        .bind(user)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| super::dto::internal())?;
-        let Some((sha256, mime, byte_size, filename, is_incognito)) = source else {
+        let Some(asset_id) =
+            super::turn::ensure_chat_attachment_asset(tx, principal, attachment.id).await?
+        else {
             continue;
         };
-        if is_incognito {
-            continue;
-        }
-        let inserted: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO assets \
-               (id, tenant_id, created_by_user_id, origin_kind, source_kind, source_id, \
-                source_sha256, source_mime, source_byte_size, label, role, status) \
-             VALUES ($1, $2, $3, 'chat', 'chat_attachment', $4, $5, $6, $7, $8, 'other', 'pending') \
-             ON CONFLICT (tenant_id, source_kind, source_id, source_revision) DO NOTHING \
-             RETURNING id",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant)
-        .bind(user)
-        .bind(attachment.id)
-        .bind(&sha256)
-        .bind(&mime)
-        .bind(byte_size)
-        .bind(default_label(&filename))
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| super::dto::internal())?;
-        let asset_id = match inserted {
-            Some(id) => id,
-            None => {
-                let existing: Option<Uuid> = sqlx::query_scalar(
-                    "SELECT id FROM assets \
-                     WHERE tenant_id = $1 AND source_kind = 'chat_attachment' \
-                       AND source_id = $2 AND source_revision = 1",
-                )
-                .bind(tenant)
-                .bind(attachment.id)
-                .fetch_optional(tx.conn())
-                .await
-                .map_err(|_| super::dto::internal())?;
-                let Some(id) = existing else {
-                    continue;
-                };
-                id
-            }
-        };
-        if inserted.is_some() {
-            enqueue_asset_normalization(tx, principal.tenant_id, principal.user_id, asset_id)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        }
         sqlx::query(
             "INSERT INTO asset_bindings \
                (id, tenant_id, asset_id, scope_kind, chat_id, message_id, allowed_use, \
@@ -278,64 +229,9 @@ pub(crate) async fn register_turn_assets(
         .map_err(|_| super::dto::internal())?;
     }
 
-    // Explicit selections get monotonic handles above any seeded base-version handles.
-    let mut next_handle = base_handle_offset.saturating_add(1);
     for selection in selections {
         let asset_id = selection.asset_id;
         let use_kind = selection.use_kind.clone();
-        type SelectionAssetRow = (
-            Option<chrono::DateTime<chrono::Utc>>,
-            String,
-            String,
-            i64,
-            String,
-        );
-        let Some((revoked_at, status, source_sha256, revision, origin_kind)): Option<
-            SelectionAssetRow,
-        > = sqlx::query_as(
-            "SELECT revoked_at, status, source_sha256, source_revision::bigint, origin_kind \
-             FROM assets WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(tenant)
-        .bind(asset_id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| super::dto::internal())?
-        else {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        };
-        if revoked_at.is_some() || status == "revoked" {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-        let handle = format!("asset:a{next_handle}");
-        next_handle = next_handle.saturating_add(1);
-        let audience = if origin_kind == "project" {
-            "project"
-        } else {
-            "chat"
-        };
-        sqlx::query(
-            "INSERT INTO turn_assets \
-               (id, tenant_id, chat_id, run_id, actor_user_id, message_id, handle, asset_id, \
-                asset_sha256, asset_revision, allowed_use, audience) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-             ON CONFLICT (tenant_id, run_id, handle) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant)
-        .bind(chat_id)
-        .bind(run_id)
-        .bind(user)
-        .bind(turn_message_id)
-        .bind(&handle)
-        .bind(asset_id)
-        .bind(&source_sha256)
-        .bind(i32::try_from(revision).unwrap_or(1))
-        .bind(&use_kind)
-        .bind(audience)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| super::dto::internal())?;
         // An explicit user choice becomes the chat-scoped binding choice for this asset.
         sqlx::query(
             "UPDATE asset_bindings SET allowed_use = $3, updated_at = now() \
@@ -368,7 +264,32 @@ pub(crate) async fn register_turn_assets(
         .execute(tx.conn())
         .await
         .map_err(|_| super::dto::internal())?;
+        sqlx::query(
+            "UPDATE turn_assets SET allowed_use = $4, updated_at = now() \
+             WHERE tenant_id = $1 AND run_id = $2 AND asset_id = $3 \
+               AND actor_user_id = $5",
+        )
+        .bind(tenant)
+        .bind(run_id)
+        .bind(asset_id)
+        .bind(&use_kind)
+        .bind(user)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| super::dto::internal())?;
     }
+    sqlx::query(
+        "UPDATE turn_assets SET message_id = $4, updated_at = now() \
+         WHERE tenant_id = $1 AND run_id = $2 AND actor_user_id = $3 \
+           AND message_id IS NULL",
+    )
+    .bind(tenant)
+    .bind(run_id)
+    .bind(user)
+    .bind(turn_message_id)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| super::dto::internal())?;
     Ok(())
 }
 
@@ -545,30 +466,4 @@ pub(crate) async fn lazily_register_project_images(
     }
     tx.commit().await.map_err(|_| super::dto::internal())?;
     Ok(())
-}
-
-/// Maximum numeric stem of any base-version pin for the edit target, so new handles never collide.
-pub(crate) async fn base_handle_max(
-    tx: &mut TenantTx<'_>,
-    edit: Option<&PrismEditTarget>,
-) -> Result<u32, ApiError> {
-    let Some(edit) = edit else {
-        return Ok(0);
-    };
-    let handles: Vec<String> = sqlx::query_scalar(
-        "SELECT handle FROM prism_version_assets \
-         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 AND handle LIKE 'asset:a%'",
-    )
-    .bind(tx.tenant_id().as_uuid())
-    .bind(edit.prism_id)
-    .bind(edit.chosen_version)
-    .fetch_all(tx.conn())
-    .await
-    .map_err(|_| super::dto::internal())?;
-    Ok(handles
-        .iter()
-        .filter_map(|handle| handle.strip_prefix("asset:a"))
-        .filter_map(|number| number.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0))
 }
