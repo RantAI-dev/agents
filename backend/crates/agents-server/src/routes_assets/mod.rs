@@ -1,0 +1,21 @@
+//! Shared assets for Prisms (P0): inventory, promotion, revocation, version pins and catalog.
+
+pub(crate) mod access;
+mod catalog;
+mod cursor;
+pub(crate) mod dto;
+mod inventory;
+pub mod pins;
+pub(crate) mod promotion;
+pub(crate) mod registration;
+
+use utoipa_axum::router::OpenApiRouter;
+
+use crate::AppState;
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .merge(catalog::router())
+        .merge(inventory::router())
+        .merge(promotion::router())
+}

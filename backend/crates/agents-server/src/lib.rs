@@ -6,6 +6,7 @@
 pub mod http;
 pub mod oauth_config;
 pub mod routes;
+pub mod routes_assets;
 pub mod routes_auth_admin;
 pub mod routes_federation;
 mod routes_kb_mcp;
@@ -303,6 +304,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .merge(routes_kb_mcp::router())
         .merge(routes_workspace::router())
         .merge(routes_prisms_billing::router())
+        .merge(routes_assets::router())
         .merge(routes_me::router())
         .merge(routes_telemetry::router())
         .merge(routes_parity::router())

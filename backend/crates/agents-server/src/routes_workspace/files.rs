@@ -73,6 +73,12 @@ pub struct FileListQuery {
     pub kind: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct DeleteFileQuery {
+    #[serde(default, alias = "pins", alias = "assetPins", alias = "pinAction")]
+    asset_pins: Option<String>,
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_files, upload_file))
@@ -437,15 +443,20 @@ async fn get_file_content(
     path = "/v1/files/{id}",
     tag = "workspace",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path, description = "Uploaded file UUID")),
+    params(
+        ("id" = Uuid, Path, description = "Uploaded file UUID"),
+        ("assetPins" = Option<String>, Query, description = "When saved artifact pins exist: keep or revoke")
+    ),
     responses(
         (status = 204, description = "File removed from metadata and S3"),
-        (status = 404, description = "File not found")
+        (status = 404, description = "File not found"),
+        (status = 409, description = "Saved artifact pins exist; choose keep or revoke with assetPins")
     )
 )]
 async fn delete_file(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(query): Query<DeleteFileQuery>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -453,18 +464,66 @@ async fn delete_file(
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let raw_choice = query.asset_pins.as_deref().or_else(|| {
+            headers
+                .get("x-asset-pin-action")
+                .and_then(|value| value.to_str().ok())
+        });
+        let choice = crate::routes_assets::access::parse_source_delete_choice(raw_choice)?;
         let mut tx = tenant_tx(&state, &principal).await?;
         let row: Option<(String, Jsonb<Vec<String>>)> = sqlx::query_as(
-            "DELETE FROM chat_attachments WHERE id = $1 AND user_id = $2 \
-             RETURNING object_key, visual_page_keys",
+            "SELECT object_key, visual_page_keys FROM chat_attachments \
+             WHERE id = $1 AND user_id = $2 FOR UPDATE",
         )
         .bind(id)
         .bind(principal.user_id.as_uuid())
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
+        let Some((_object_key, _visual_keys)) = row.clone() else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        let impact =
+            crate::routes_assets::access::source_pin_impact(&mut tx, "chat_attachment", id).await?;
+        if impact.live_pins > 0 && choice.is_none() {
+            let _ = tx.rollback().await;
+            return Err(ApiError::new(ErrorCode::Conflict)
+                .message(
+                    "This file is used by saved artifacts. Choose whether to keep or revoke them.",
+                )
+                .details(serde_json::json!({
+                    "livePins": impact.live_pins,
+                    "prismIds": impact.prism_ids,
+                    "choices": ["keep", "revoke"],
+                })));
+        }
+        if let Some(asset_id) = impact.asset_id {
+            if choice == Some(true) {
+                sqlx::query(
+                    "DELETE FROM asset_bindings \
+                     WHERE tenant_id = $1 AND asset_id = $2 AND scope_kind = 'chat_message'",
+                )
+                .bind(principal.tenant_id.as_uuid())
+                .bind(asset_id)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| internal())?;
+            } else {
+                crate::routes_assets::promotion::revoke_asset_tree(&mut tx, asset_id).await?;
+            }
+        }
+        let deleted: Option<(String, Jsonb<Vec<String>>)> = sqlx::query_as(
+            "DELETE FROM chat_attachments WHERE tenant_id = $1 AND id = $2 AND user_id = $3 \
+             RETURNING object_key, visual_page_keys",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
-        let Some((object_key, visual_keys)) = row else {
+        let Some((object_key, visual_keys)) = deleted else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         // For speed only: the row's trigger has queued every key, so a failure here loses nothing.

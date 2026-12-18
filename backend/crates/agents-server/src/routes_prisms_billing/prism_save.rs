@@ -80,6 +80,12 @@ pub struct ArtifactSaveBase {
     /// True when creating a new Prism or version is blocked because the answer still contains an
     /// unrestored guard placeholder. Enforced under the occurrence lock.
     pub placeholder_blocked: bool,
+    /// Turn run whose `turn_assets` selections seed this version's pins.
+    pub turn_run_id: Option<Uuid>,
+    /// Assistant message carrying this save, used to load turn selections on manual saves.
+    pub turn_message_id: Option<Uuid>,
+    /// Explicit handles supplied by a caller of the resolver in tests or future renderers.
+    pub selected_handles: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +158,11 @@ pub async fn save_answer_artifact(
     if ordinal < 0 {
         return Err(ApiError::new(ErrorCode::InvalidRequest));
     }
+    let mut owned_base = base.clone();
+    if owned_base.turn_message_id.is_none() {
+        owned_base.turn_message_id = Some(message_id);
+    }
+    let base = &owned_base;
     let kind = kind_slug(artifact.kind).to_owned();
     let raw_slug = artifact
         .named_slug
@@ -837,6 +848,27 @@ async fn existing_version(
         .await
         .map_err(|_| internal())?;
     }
+    let base_pin_version = if restore_allowed {
+        shown.or(Some(head_version))
+    } else {
+        Some(head_version)
+    };
+    crate::routes_assets::pins::resolve_and_pin_version_assets(
+        tx,
+        principal,
+        &crate::routes_assets::pins::VersionPinRequest {
+            prism_id: bound_prism,
+            version: new_version,
+            chat_id: Some(chat),
+            run_id: base.turn_run_id,
+            message_id: base.turn_message_id,
+            base_prism_id: None,
+            base_version: base_pin_version,
+            selected_handles: base.selected_handles.clone(),
+            require_source_access_for_base: false,
+        },
+    )
+    .await?;
     sqlx::query(
         "UPDATE prisms SET latest_version = $1, updated_at = now(), \
            design_system_id = COALESCE($4, design_system_id) \

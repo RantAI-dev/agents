@@ -263,6 +263,8 @@ pub struct StoredRequestContext {
     pub prisms_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_prisms: Option<Vec<StoredKnownPrism>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_selections: Option<Vec<crate::routes_assets::dto::AssetSelection>>,
 }
 
 impl StoredRequestContext {
@@ -389,6 +391,8 @@ pub struct PostMessageRequest {
     pub tool_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub attachment_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub asset_selections: Option<Vec<crate::routes_assets::dto::AssetSelection>>,
     #[serde(default)]
     pub use_memory: Option<bool>,
     /// `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.

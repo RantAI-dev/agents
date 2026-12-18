@@ -9,7 +9,7 @@ use agents_kb::KbScope;
 use agents_kernel::{ApiError, ErrorCode, FieldError, UserId, format_iso_utc};
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -388,24 +388,90 @@ async fn get_project_file_content(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+struct DeleteProjectFileQuery {
+    #[serde(default, alias = "pins", alias = "assetPins", alias = "pinAction")]
+    asset_pins: Option<String>,
+}
+
 #[utoipa::path(
     delete, path = "/v1/projects/{id}/files/{file_id}", tag = "workspace",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path), ("file_id" = Uuid, Path)),
-    responses((status = 204), (status = 401), (status = 404))
+    params(
+        ("id" = Uuid, Path),
+        ("file_id" = Uuid, Path),
+        ("assetPins" = Option<String>, Query)
+    ),
+    responses(
+        (status = 204),
+        (status = 401),
+        (status = 404),
+        (status = 409, description = "Saved artifact pins exist; choose keep or revoke")
+    )
 )]
 async fn delete_project_file(
     State(state): State<AppState>,
     Path((id, file_id)): Path<(Uuid, Uuid)>,
+    Query(query): Query<DeleteProjectFileQuery>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let raw_choice = query.asset_pins.as_deref().or_else(|| {
+            headers
+                .get("x-asset-pin-action")
+                .and_then(|value| value.to_str().ok())
+        });
+        let choice = crate::routes_assets::access::parse_source_delete_choice(raw_choice)?;
         let object_key: String = {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM project_files \
+                 WHERE tenant_id = $1 AND project_id = $2 AND id = $3)",
+            )
+            .bind(principal.tenant_id.as_uuid())
+            .bind(id)
+            .bind(file_id)
+            .fetch_one(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            if !exists {
+                return Err(ApiError::new(ErrorCode::NotFound));
+            }
+            let impact = crate::routes_assets::access::source_pin_impact(
+                &mut tx,
+                "project_file",
+                file_id,
+            )
+            .await?;
+            if impact.live_pins > 0 && choice.is_none() {
+                let _ = tx.rollback().await;
+                return Err(ApiError::new(ErrorCode::Conflict)
+                    .message("This file is used by saved artifacts. Choose whether to keep or revoke them.")
+                    .details(serde_json::json!({
+                        "livePins": impact.live_pins,
+                        "prismIds": impact.prism_ids,
+                        "choices": ["keep", "revoke"],
+                    })));
+            }
+            if let Some(asset_id) = impact.asset_id {
+                if choice == Some(true) {
+                    sqlx::query(
+                        "DELETE FROM asset_bindings \
+                         WHERE tenant_id = $1 AND asset_id = $2 AND scope_kind = 'project'",
+                    )
+                    .bind(principal.tenant_id.as_uuid())
+                    .bind(asset_id)
+                    .execute(tx.conn())
+                    .await
+                    .map_err(|_| internal())?;
+                } else {
+                    crate::routes_assets::promotion::revoke_asset_tree(&mut tx, asset_id).await?;
+                }
+            }
             let deleted: Option<String> = sqlx::query_scalar(
                 "DELETE FROM project_files \
                  WHERE tenant_id = $1 AND project_id = $2 AND id = $3 \

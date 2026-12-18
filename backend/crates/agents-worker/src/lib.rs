@@ -5,6 +5,7 @@
 //! The `jobs` table is deliberately global (no RLS); a claimed job is re-authorized with a fresh
 //! tenant transaction by the handler that executes it.
 
+pub mod assets;
 pub mod erasure;
 pub mod files;
 pub mod kb_deletions;
@@ -49,6 +50,8 @@ const KNOWLEDGE_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 const MOTION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 /// Claimable Motion exports are polled promptly; one long render holds only this loop.
 const MOTION_EXPORT_INTERVAL: Duration = Duration::from_secs(2);
+/// Uploaded images wait for one normalization pass before they become placeable.
+const ASSET_NORMALIZE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Runs the maintenance half of the worker until Ctrl-C: the dead-lease sweep, the file sweep,
 /// the knowledge sweep and the Motion recovery sweep.
@@ -83,8 +86,35 @@ pub async fn run() -> Result<(), WorkerError> {
         () = sweep_knowledge(&pool) => {}
         () = sweep_motion(&pool) => {}
         () = motion_exports(&pool) => {}
+        () = normalize_assets(&pool) => {}
     }
     Ok(())
+}
+
+/// Claims and executes due image normalization jobs until shutdown.
+async fn normalize_assets(pool: &agents_db::DbPool) {
+    let store = ObjectStore::from_env_explicit().map_err(WorkerError::StoreNotConfigured);
+    let mut ticker = ticker(ASSET_NORMALIZE_INTERVAL);
+    loop {
+        ticker.tick().await;
+        let store = match &store {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::error!(error = %error, "asset normalization waits for object storage");
+                continue;
+            }
+        };
+        loop {
+            match assets::run_next_asset_normalization_job(pool, store, None).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    tracing::error!(error = %error, "asset normalization job failed");
+                    break;
+                }
+            }
+        }
+    }
 }
 
 fn ticker(period: Duration) -> tokio::time::Interval {
