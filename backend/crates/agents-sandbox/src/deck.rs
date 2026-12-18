@@ -30,6 +30,38 @@ pub struct DeckDocument {
     pub slides: Vec<DeckSlide>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualFit {
+    #[default]
+    Contain,
+    Cover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualPosition {
+    Left,
+    #[default]
+    Right,
+    Background,
+}
+
+/// One optional slide visual (P0: at most one slot per slide). `ref` is a turn/version asset
+/// handle or an approved built-in catalog key; the server resolves it before rendering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeckVisual {
+    #[serde(rename = "ref")]
+    pub asset_ref: String,
+    #[serde(default)]
+    pub alt: String,
+    #[serde(default)]
+    pub fit: VisualFit,
+    #[serde(default)]
+    pub position: VisualPosition,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeckSlide {
@@ -38,6 +70,39 @@ pub struct DeckSlide {
     pub heading: String,
     pub bullets: Vec<String>,
     pub speaker_notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<DeckVisual>,
+}
+
+/// Whether a deck visual reference has the shape of an asset handle or a built-in key.
+/// Catalog membership for `icon:` keys is checked server-side against the pinned catalog.
+#[must_use]
+pub fn is_valid_visual_ref(value: &str) -> bool {
+    if let Some(rest) = value.strip_prefix("asset:a") {
+        if rest.is_empty() || rest.len() > 6 {
+            return false;
+        }
+        let mut bytes = rest.bytes();
+        return bytes
+            .next()
+            .is_some_and(|first| first != b'0' && first.is_ascii_digit())
+            && bytes.all(|byte| byte.is_ascii_digit());
+    }
+    let Some(rest) = value.strip_prefix("icon:") else {
+        return false;
+    };
+    if rest.is_empty() || rest.len() > 120 {
+        return false;
+    }
+    let Some((family, name)) = rest.split_once('/') else {
+        return false;
+    };
+    !family.is_empty()
+        && !name.is_empty()
+        && !name.starts_with('/')
+        && rest.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'/')
+        })
 }
 
 /// Splits a metric bullet into value and label the way the web player does: on a spaced
@@ -256,6 +321,29 @@ pub fn validate_deck(deck: &DeckDocument) -> Result<(), Vec<FieldError>> {
                 "Slide numbers must be sequential 1-based positions.",
             ));
         }
+        if let Some(visual) = &slide.visual {
+            let raw = visual.asset_ref.trim();
+            if raw.is_empty() {
+                errors.push(FieldError::new(
+                    format!("/slides/{index}/visual/ref"),
+                    "non_empty",
+                    "Slide visual must reference an asset handle or built-in key.",
+                ));
+            } else if !is_valid_visual_ref(raw) {
+                errors.push(FieldError::new(
+                    format!("/slides/{index}/visual/ref"),
+                    "unsupported",
+                    "Slide visual ref must be an asset:aN handle or a built-in catalog key.",
+                ));
+            }
+            if visual.alt.chars().count() > 300 {
+                errors.push(FieldError::new(
+                    format!("/slides/{index}/visual/alt"),
+                    "too_long",
+                    "Slide visual alt text may contain at most 300 characters.",
+                ));
+            }
+        }
     }
     if errors.is_empty() {
         Ok(())
@@ -280,6 +368,7 @@ mod tests {
             heading: format!("Slide {number}"),
             bullets,
             speaker_notes: Some("notes".to_owned()),
+            visual: None,
         }
     }
 
@@ -564,6 +653,55 @@ mod tests {
             slide.bullets = vec!["  ".to_owned()];
         }
         assert_eq!(validate_fields(&deck), vec!["/slides/1/bullets".to_owned()]);
+    }
+
+    #[test]
+    fn visual_defaults_to_contain_on_the_right_and_validates_its_ref() {
+        let wire = r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"title","heading":"H","bullets":[],"speakerNotes":null,"visual":{"ref":"asset:a2","alt":"Shot"}}]}"#;
+        let parsed: Result<DeckDocument, _> = serde_json::from_str(wire);
+        assert!(
+            parsed.is_ok(),
+            "visual deck fixture must parse: {:?}",
+            parsed.err()
+        );
+        let Ok(deck) = parsed else { return };
+        let visual = deck.slides.first().and_then(|s| s.visual.as_ref());
+        assert_eq!(
+            visual.map(|v| (v.fit, v.position)),
+            Some((VisualFit::Contain, VisualPosition::Right))
+        );
+        assert_eq!(validate_deck(&deck), Ok(()));
+
+        let mut bad = sample_deck();
+        if let Some(slide) = bad.slides.first_mut() {
+            slide.visual = Some(DeckVisual {
+                asset_ref: "https://evil.test/a.png".to_owned(),
+                alt: String::new(),
+                fit: VisualFit::Contain,
+                position: VisualPosition::Right,
+            });
+        }
+        assert_eq!(
+            validate_fields(&bad),
+            vec!["/slides/0/visual/ref".to_owned()]
+        );
+        let mut blank = sample_deck();
+        if let Some(slide) = blank.slides.first_mut() {
+            slide.visual = Some(DeckVisual {
+                asset_ref: "   ".to_owned(),
+                alt: String::new(),
+                fit: VisualFit::Cover,
+                position: VisualPosition::Left,
+            });
+        }
+        assert_eq!(
+            validate_fields(&blank),
+            vec!["/slides/0/visual/ref".to_owned()]
+        );
+        assert!(is_valid_visual_ref("asset:a2"));
+        assert!(is_valid_visual_ref("icon:lucide/search"));
+        assert!(!is_valid_visual_ref("asset:a0"));
+        assert!(!is_valid_visual_ref("icon:lucide/"));
     }
 
     #[test]

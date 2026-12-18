@@ -164,20 +164,21 @@ async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
         Ok(pins) => pins,
         Err(err) => return err.into_response(&request_id::current()),
     };
-    let resolved_body =
+    let prepared =
         match crate::routes_assets::render::resolve_for_render(&state.storage, &pins, kind, body)
             .await
         {
-            Ok(body) => body,
+            Ok(prepared) => prepared,
             Err(err) => return err.into_response(&request_id::current()),
         };
     let compiled = match crate::routes_prisms_billing::prism_runtime::compile_prism_html(
         state,
         kind,
         title,
-        &resolved_body,
+        &prepared.source,
         &format!("pub-{tenant_id}-{prism_id}-v{version}"),
         design_snapshot,
+        &prepared.media,
     )
     .await
     {

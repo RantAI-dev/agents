@@ -51,3 +51,32 @@ export function printWithClass(className: string): void {
     document.body.classList.remove(className);
   }
 }
+
+/** Prints a server-compiled standalone HTML document through a temporary same-origin frame. */
+export function printHtmlDocument(html: string): Promise<void> {
+  return new Promise((resolve) => {
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0";
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      setTimeout(() => frame.remove(), 500);
+      resolve();
+    };
+    frame.onload = () => {
+      const win = frame.contentWindow;
+      if (!win) {
+        cleanup();
+        return;
+      }
+      win.addEventListener("afterprint", cleanup, { once: true });
+      setTimeout(cleanup, 30_000);
+      win.focus();
+      win.print();
+    };
+    frame.srcdoc = html;
+    document.body.append(frame);
+  });
+}

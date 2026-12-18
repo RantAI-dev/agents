@@ -13180,6 +13180,79 @@
         ]
       }
     },
+    "/v1/prisms/{id}/versions/{version}/assets/content": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "get_prism_version_asset_media",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Prism UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Version number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "handle",
+            "in": "query",
+            "description": "Pinned handle such as asset:a1 or icon:lucide/search",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approved normalized rendition bytes for this exact version",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/versions/{version}/exports": {
       "post": {
         "tags": [
@@ -19402,6 +19475,38 @@
               "string",
               "null"
             ]
+          },
+          "visual": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeckVisual"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeckVisual": {
+        "type": "object",
+        "description": "One optional slide visual (P0: at most one slot per slide). `ref` is a turn/version asset\nhandle or an approved built-in catalog key; the server resolves it before rendering.",
+        "required": [
+          "ref"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string"
+          },
+          "fit": {
+            "$ref": "#/components/schemas/VisualFit"
+          },
+          "position": {
+            "$ref": "#/components/schemas/VisualPosition"
+          },
+          "ref": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -30058,6 +30163,21 @@
           }
         },
         "additionalProperties": false
+      },
+      "VisualFit": {
+        "type": "string",
+        "enum": [
+          "contain",
+          "cover"
+        ]
+      },
+      "VisualPosition": {
+        "type": "string",
+        "enum": [
+          "left",
+          "right",
+          "background"
+        ]
       },
       "WebhookResponse": {
         "type": "object",

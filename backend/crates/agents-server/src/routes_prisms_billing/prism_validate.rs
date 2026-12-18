@@ -256,8 +256,32 @@ pub(crate) async fn validate_body_with_assets(
                 outcome("invalid", diagnostics, body)
             }
         }
+        "markdown" => {
+            let pins = asset_pins.unwrap_or(&[]);
+            let prepared = crate::routes_assets::render::resolve_artifact_source(
+                &state.storage,
+                pins,
+                "markdown",
+                body,
+            )
+            .await;
+            if prepared.diagnostics.is_empty() {
+                outcome("ok", Vec::new(), body)
+            } else {
+                outcome("invalid", prepared.diagnostics, body)
+            }
+        }
         "deck" => {
-            let diagnostics = deck_diagnostics(body);
+            let mut diagnostics = deck_diagnostics(body);
+            let pins = asset_pins.unwrap_or(&[]);
+            let prepared = crate::routes_assets::render::resolve_artifact_source(
+                &state.storage,
+                pins,
+                "deck",
+                body,
+            )
+            .await;
+            diagnostics.extend(prepared.diagnostics);
             if diagnostics.is_empty() {
                 outcome("ok", Vec::new(), body)
             } else {

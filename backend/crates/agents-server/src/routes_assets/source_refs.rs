@@ -1,9 +1,10 @@
-//! Structured asset-reference scanning and rewriting for HTML and React sources.
+//! Structured asset-reference scanning and rewriting for HTML, React, Markdown and deck sources.
 //!
 //! Handles are read only from validated literal placements: HTML `img[src]` and literal CSS
-//! `url(...)`, and React literal JSX `<img src="...">` plus named Lucide imports. Text, code,
-//! comments, script strings and arbitrary attributes are left untouched. Rewrites replace the
-//! exact parsed value spans with server-produced data URIs, never global string search.
+//! `url(...)`, React literal JSX `<img src="...">` plus named Lucide imports, Markdown image
+//! nodes, and deck slide `visual.ref`. Text, code, comments, script strings and arbitrary
+//! attributes are left untouched. Rewrites replace the exact parsed value spans with
+//! server-produced data URIs, never global string search.
 
 use std::collections::HashMap;
 
@@ -535,10 +536,88 @@ pub(crate) fn unsupported_asset_refs(body: &str) -> Vec<String> {
     out
 }
 
+fn scan_markdown(body: &str) -> ScanResult {
+    let mut scan = ScanResult::default();
+    for image in agents_sandbox::scan_image_destinations(body) {
+        let trimmed = image.dest.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("asset:") && !lower.starts_with("icon:") {
+            // Ordinary Markdown images keep the renderer's own URL/CSP policy.
+            continue;
+        }
+        let Some((start, end)) = image.span else {
+            push_error(
+                &mut scan,
+                "Reference-style image asset references are not supported; use ![alt](asset:aN)",
+            );
+            continue;
+        };
+        match classify_literal(trimmed, start, end, false) {
+            Ok(Some(found)) => scan.refs.push(found),
+            Ok(None) => {}
+            Err(error) => push_error(&mut scan, error),
+        }
+    }
+    scan
+}
+
+fn scan_deck(body: &str) -> ScanResult {
+    let mut scan = ScanResult::default();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return scan;
+    };
+    let Some(slides) = value.get("slides").and_then(serde_json::Value::as_array) else {
+        return scan;
+    };
+    for (index, slide) in slides.iter().enumerate() {
+        let Some(visual) = slide.get("visual") else {
+            continue;
+        };
+        if visual.is_null() {
+            continue;
+        }
+        let Some(object) = visual.as_object() else {
+            push_error(
+                &mut scan,
+                format!("Slide {} visual must be an object", index + 1),
+            );
+            continue;
+        };
+        let Some(raw_ref) = object.get("ref") else {
+            push_error(
+                &mut scan,
+                format!("Slide {} visual is missing ref", index + 1),
+            );
+            continue;
+        };
+        let Some(reference) = raw_ref.as_str() else {
+            push_error(
+                &mut scan,
+                format!("Slide {} visual ref must be a string", index + 1),
+            );
+            continue;
+        };
+        let trimmed = reference.trim();
+        match classify_literal(trimmed, 0, 0, false) {
+            Ok(Some(found)) => scan.refs.push(found),
+            Ok(None) => push_error(
+                &mut scan,
+                format!(
+                    "Unsupported slide visual reference; use an asset handle or built-in key: {trimmed}"
+                ),
+            ),
+            Err(error) => push_error(&mut scan, error),
+        }
+    }
+    scan
+}
+
 pub(crate) fn scan_kind(kind: &str, body: &str) -> ScanResult {
     match kind {
         "html" => scan_html(body),
         "react" => scan_react(body),
+        "markdown" => scan_markdown(body),
+        "deck" => scan_deck(body),
         _ => ScanResult::default(),
     }
 }
@@ -594,10 +673,12 @@ pub(crate) fn apply_resolved_refs(
     if !scan.errors.is_empty() {
         return Err(scan.errors.clone());
     }
-    if !matches!(kind, "html" | "react") {
-        return Ok(body.to_owned());
+    match kind {
+        "html" | "react" | "markdown" => rewrite_refs(body, &scan.refs, data_uris),
+        // Decks keep their JSON intact; the renderer consumes the resolved media map keyed by ref.
+        "deck" => Ok(body.to_owned()),
+        _ => Ok(body.to_owned()),
     }
-    rewrite_refs(body, &scan.refs, data_uris)
 }
 
 #[cfg(test)]
@@ -707,6 +788,65 @@ export default function App() {
         let rewritten = rewrite_refs(body, &scan.refs, &uris()).unwrap_or_default();
         assert!(rewritten.contains("<p>asset:a1 stays text</p>"));
         assert!(rewritten.contains("<img src=\"data:image/png;base64,AAA\" alt=\"Logo\" />"));
+    }
+
+    #[test]
+    fn markdown_and_deck_scan_only_structured_placements() {
+        let markdown = "# Doc\n\n![a](asset:a1)\n\n`![b](asset:a1)`\n\n```md\n![c](asset:a1)\n```\n\n![icon](icon:lucide/search)\n";
+        let scan = scan_kind("markdown", markdown);
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        let handles: Vec<&str> = scan.refs.iter().map(FoundRef::handle).collect();
+        assert_eq!(handles, vec!["asset:a1", "icon:lucide/search"]);
+        let rewritten =
+            apply_resolved_refs("markdown", markdown, &scan, &uris()).unwrap_or_default();
+        assert!(rewritten.contains("![a](data:image/png;base64,AAA)"));
+        assert!(rewritten.contains("`![b](asset:a1)`"));
+        assert!(rewritten.contains("![c](asset:a1)"));
+        assert!(rewritten.contains("data:image/svg+xml;base64,"));
+
+        let reference_style = "![a][shot]\n\n[shot]: asset:a1\n";
+        let scan = scan_kind("markdown", reference_style);
+        assert!(
+            scan.errors
+                .iter()
+                .any(|line| line.contains("Reference-style"))
+        );
+
+        let deck = r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[
+            {"slideNumber":1,"layoutKind":"bullets","heading":"H","bullets":["a"],"speakerNotes":null,"visual":{"ref":"asset:a1","alt":""}},
+            {"slideNumber":2,"layoutKind":"bullets","heading":"I","bullets":["b"],"speakerNotes":null,"visual":{"ref":"icon:lucide/users","alt":""}}
+        ]}"#;
+        let scan = scan_kind("deck", deck);
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        let handles: Vec<&str> = scan.refs.iter().map(FoundRef::handle).collect();
+        assert_eq!(handles, vec!["asset:a1", "icon:lucide/users"]);
+
+        for (fixture, contains) in [
+            ("![x](asset:a0)", "Invalid asset handle"),
+            ("![x](icon:lucide/not-real)", "Unknown built-in icon"),
+            ("![x][shot]\n\n[shot]: asset:a1\n", "Reference-style"),
+        ] {
+            let scan = scan_kind("markdown", fixture);
+            assert!(
+                scan.errors.iter().any(|error| error.contains(contains)),
+                "{fixture}: {:?}",
+                scan.errors
+            );
+        }
+        let bad_deck = r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"bullets","heading":"H","bullets":["a"],"speakerNotes":null,"visual":{"ref":"https://evil.test/a.png","alt":""}}]}"#;
+        let scan = scan_kind("deck", bad_deck);
+        assert!(
+            scan.errors
+                .iter()
+                .any(|error| error.contains("External URLs"))
+        );
+        let data_deck = r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"bullets","heading":"H","bullets":["a"],"speakerNotes":null,"visual":{"ref":"data:image/png;base64,AAA","alt":""}}]}"#;
+        let scan = scan_kind("deck", data_deck);
+        assert!(
+            scan.errors
+                .iter()
+                .any(|error| error.contains("Unsupported slide visual"))
+        );
     }
 
     #[test]

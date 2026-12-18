@@ -310,4 +310,19 @@ describe("prism studio", () => {
     expect(code).toContain("&lt;App/&gt;");
     expect(code).not.toContain("<iframe");
   });
+
+  test("a saved Markdown preview uses the server-rendered page for handle resolution", () => {
+    const offline = apiWithFetch(async () => errorEnvelope(500, "x", "x"));
+    const html = renderToStaticMarkup(
+      <PrismPreview
+        kind="markdown"
+        title="Doc"
+        body={"# Title\n\n![Shot](asset:a2)"}
+        api={offline}
+        prismId={ID}
+        version={1}
+      />,
+    );
+    expect(html).toContain('class="pc-frame"');
+  });
 });
