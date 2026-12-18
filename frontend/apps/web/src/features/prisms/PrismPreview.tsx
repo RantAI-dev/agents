@@ -77,7 +77,8 @@ export function PrismPreview(props: PrismPreviewProps) {
     () => (kind === "motion" && live ? motionMedia(api, prismId, version) : undefined),
     [kind, live, api, prismId, version],
   );
-  if (kind === "markdown") return <MarkdownView body={body} />;
+  // A saved Markdown document previews the server render so handles and print share one output.
+  if (kind === "markdown" && !live) return <MarkdownView body={body} />;
   if (kind === "svg") return <SvgViewer svg={body} title={title} width={viewportWidth(viewport)} />;
   if (kind === "deck") {
     return (
@@ -131,7 +132,7 @@ export function PrismPreview(props: PrismPreviewProps) {
       version={version}
       kind={kind}
       title={title}
-      width={kind === "mermaid" ? null : viewportWidth(viewport)}
+      width={kind === "mermaid" || kind === "markdown" ? null : viewportWidth(viewport)}
       onFix={props.onFix}
       onSvg={props.onSvg}
       commentMode={props.commentMode}

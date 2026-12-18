@@ -7,6 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Uri, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -639,6 +640,80 @@ async fn list_prism_version_assets(
     result.unwrap_or_else(|err| err.into_response(&req_id))
 }
 
+#[derive(Debug, Deserialize)]
+struct VersionAssetMediaQuery {
+    handle: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/prisms/{id}/versions/{version}/assets/content",
+    tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("id" = Uuid, Path, description = "Prism UUID v7"),
+        ("version" = i32, Path, description = "Version number"),
+        ("handle" = String, Query, description = "Pinned handle such as asset:a1 or icon:lucide/search")
+    ),
+    responses(
+        (status = 200, description = "Approved normalized rendition bytes for this exact version", body = Vec<u8>),
+        (status = 400),
+        (status = 401),
+        (status = 404)
+    )
+)]
+async fn get_prism_version_asset_media(
+    State(state): State<AppState>,
+    Path((id, version)): Path<(Uuid, i32)>,
+    Query(query): Query<VersionAssetMediaQuery>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let handle = query.handle.trim();
+        if handle.is_empty() || handle.len() > 160 {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let pin = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            super::access::require_prism_version_view(&mut tx, &principal, id, version).await?;
+            let pins = super::render::load_version_pin_media(&mut tx, id, version).await?;
+            tx.commit().await.map_err(|_| internal())?;
+            pins.into_iter()
+                .find(|pin| pin.handle == handle)
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?
+        };
+        if pin.allowed_use != "place" || !pin.live {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        let (mime, bytes) = super::render::load_pin_media_bytes(&state.storage, &pin)
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
+        let mut response = Response::new(axum::body::Body::from(bytes));
+        let out_headers = response.headers_mut();
+        let content_type = HeaderValue::from_str(&mime).map_err(|_| internal())?;
+        out_headers.insert(header::CONTENT_TYPE, content_type);
+        out_headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        out_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        out_headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        );
+        Ok(response)
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_chat_assets))
@@ -648,4 +723,5 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(patch_asset))
         .routes(routes!(get_asset_usage))
         .routes(routes!(list_prism_version_assets))
+        .routes(routes!(get_prism_version_asset_media))
 }

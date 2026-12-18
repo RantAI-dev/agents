@@ -3369,6 +3369,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/versions/{version}/assets/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_prism_version_asset_media"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/versions/{version}/exports": {
         parameters: {
             query?: never;
@@ -5017,6 +5033,15 @@ export interface components {
             /** Format: int32 */
             slideNumber: number;
             speakerNotes?: string | null;
+            visual?: null | components["schemas"]["DeckVisual"];
+        };
+        /** @description One optional slide visual (P0: at most one slot per slide). `ref` is a turn/version asset
+         *     handle or an approved built-in catalog key; the server resolves it before rendering. */
+        DeckVisual: {
+            alt?: string;
+            fit?: components["schemas"]["VisualFit"];
+            position?: components["schemas"]["VisualPosition"];
+            ref: string;
         };
         DeclineImageGenerationRequest: {
             reason: components["schemas"]["DeclineReason"];
@@ -7909,6 +7934,10 @@ export interface components {
         VerifyApprovalResponse: {
             verified: boolean;
         };
+        /** @enum {string} */
+        VisualFit: "contain" | "cover";
+        /** @enum {string} */
+        VisualPosition: "left" | "right" | "background";
         WebhookResponse: {
             credited: boolean;
             received: boolean;
@@ -18352,6 +18381,52 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PrismVersionAssetPage"];
                 };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_prism_version_asset_media: {
+        parameters: {
+            query: {
+                /** @description Pinned handle such as asset:a1 or icon:lucide/search */
+                handle: string;
+            };
+            header?: never;
+            path: {
+                /** @description Prism UUID v7 */
+                id: string;
+                /** @description Version number */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Approved normalized rendition bytes for this exact version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             401: {
                 headers: {

@@ -2,7 +2,7 @@
 
 import type { PrismKind, RantaiApi } from "@rantai/api-client";
 import type { MenuItem } from "./CanvasMenus";
-import { downloadBlob, downloadText, printWithClass, svgToPngBlob } from "./canvasFiles";
+import { downloadBlob, downloadText, printHtmlDocument, svgToPngBlob } from "./canvasFiles";
 import { BuildFailedError, downloadName, loadExportableHtml } from "./prismRuntime";
 
 export function canvasDownloads({
@@ -76,7 +76,16 @@ export function canvasDownloads({
     downloads.push({
       id: "print",
       label: "Print or save as PDF",
-      run: () => printWithClass("pc-printing"),
+      run: () =>
+        loadExportableHtml(api, prismId, version).then(
+          (html) => printHtmlDocument(html),
+          (err: unknown) =>
+            notify(
+              err instanceof BuildFailedError
+                ? `v${version} doesn't build, so there is no document to print. Fix it first.`
+                : "Couldn't render the document for printing.",
+            ),
+        ),
     });
   }
 
