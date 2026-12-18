@@ -757,7 +757,7 @@ async fn preview_grants_publication_csrf_and_shape() -> TestResult {
         .ok_or("missing promptRevs array")?;
     for expected in [
         "platform_rules@1",
-        "artifact_contract@6",
+        "artifact_contract@7",
         "default_style@1",
         "just_chat@1",
         "canvas_craft@2",
