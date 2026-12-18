@@ -528,7 +528,7 @@ export function createRantaiApi(config: ApiClientConfig) {
         }),
       ),
     ...createPrismCommentMethods(client, unwrap, unwrapEmpty),
-    ...createImageGenerationMethods(client, unwrap, rawJson),
+    ...createImageGenerationMethods(client, unwrap, rawJson, (p) => joinUrl(config.baseUrl, p)),
     ...createMotionMethods(client, unwrap, unwrapEmpty, rawResponse, (path) =>
       joinUrl(config.baseUrl, path),
     ),

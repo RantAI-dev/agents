@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { createRantaiApi, imageModelPath, isImageJobTerminal } from "./index";
+import {
+  createRantaiApi,
+  decodeChatFrame,
+  imageModelPath,
+  isImageJobTerminal,
+  staleQuoteReason,
+} from "./index";
 
 interface Seen {
   url: string;
@@ -128,5 +134,79 @@ describe("image generation client", () => {
     expect(
       ["queued", "running", "succeeded", "failed", "cancelled"].map(isImageJobTerminal),
     ).toEqual([false, false, true, true, true]);
+  });
+
+  test("requote_sends_its_key_and_body_to_the_proposal_quotes_route", async () => {
+    const quote = {
+      quoteId: "q-2",
+      maxCredits: 44,
+      expiresAt: "2026-12-18T08:40:00.000Z",
+      model: "tokenhub/seedream-image-v5.5",
+      settings: { size: "2K" },
+      prompt: "Blue shapes",
+      aspectRatio: "1:1",
+    };
+    const { api, seen } = mock(() => json(quote));
+    const body = { prompt: "Blue shapes", aspectRatio: "1:1", settings: { size: "2K" } };
+    expect(await api.requoteImageGeneration("p-1", body, "edit-key-7")).toEqual(quote);
+    expect(seen).toEqual([
+      {
+        url: "https://app.example.test/v1/image-generation-proposals/p-1/quotes",
+        method: "POST",
+        idempotencyKey: "edit-key-7",
+        body,
+      },
+    ]);
+  });
+
+  test("admin_catalog_and_output_url_use_their_routes", async () => {
+    const { api, seen } = mock(() => json({ data: [], defaultSettings: {} }));
+    await api.listAdminImageModels();
+    expect(seen[0]?.url).toBe("https://app.example.test/v1/admin/image-models");
+    expect(api.imageGenerationOutputUrl("/v1/image-generations/j-1/output")).toBe(
+      "https://app.example.test/v1/image-generations/j-1/output",
+    );
+  });
+
+  test("stale_quote_reason_reads_only_a_409_with_a_known_reason", async () => {
+    const reply = (status: number, reason: string) =>
+      mock(() =>
+        json(
+          { error: { code: "conflict", message: "x", requestId: "r", details: { reason } } },
+          status,
+        ),
+      ).api.createImageGeneration(
+        "c",
+        { proposalId: "p", quoteId: "q", applyOnSuccess: false },
+        "k",
+      );
+    const reasonOf = (p: Promise<unknown>) => p.then(() => "ok", staleQuoteReason);
+    expect(await reasonOf(reply(409, "quote_superseded"))).toBe("quote_superseded");
+    expect(await reasonOf(reply(409, "quote_expired"))).toBe("quote_expired");
+    expect(await reasonOf(reply(409, "model_unavailable"))).toBeNull();
+    expect(await reasonOf(reply(400, "quote_expired"))).toBeNull();
+  });
+
+  test("tool_result_frame_carries_a_whole_image_proposal_only", () => {
+    const card = {
+      proposalId: "p-1",
+      quoteId: "q-1",
+      quoteExpiresAt: "2026-12-18T08:40:00.000Z",
+      prompt: "Blue shapes",
+      purpose: "background",
+      aspectRatio: "16:9",
+      model: "tokenhub/seedream-image-v5.5",
+      settings: { size: "2K" },
+      maxCredits: 40,
+      status: "proposed",
+    };
+    const frame = (imageProposal: unknown) =>
+      decodeChatFrame({
+        id: "run:3",
+        event: "tool_result",
+        data: JSON.stringify({ call_id: "c1", name: "generate_image", ok: true, imageProposal }),
+      });
+    expect(frame(card)).toMatchObject({ imageProposal: { ...card, placement: null } });
+    expect(frame({ ...card, maxCredits: "40" })).not.toHaveProperty("imageProposal");
   });
 });
