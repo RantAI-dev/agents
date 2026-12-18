@@ -9,10 +9,12 @@ use agents_db::rbac::{AccessLevel, AuthzRequest};
 use agents_kernel::{ApiError, ErrorCode};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::svg_diagnostics;
+use std::collections::HashMap;
+
 use agents_sandbox::{
     CodeLanguage, DeckDocument, ResolvedDesignPalette, SandboxSessionScope,
-    render_deck_html_with_palette, render_markdown_article, resolve_svg_theme,
-    wrap_html_preview_with_palette,
+    render_deck_html_with_palette_and_media, render_markdown_article_with_resolved,
+    resolve_svg_theme, wrap_html_preview_with_palette,
 };
 use axum::Json;
 use axum::extract::{Path, State};
@@ -33,7 +35,7 @@ const MAX_BUNDLE_CACHE_ENTRIES: usize = 64;
 /// A run can leave thousands of files behind; the answer names this many of the skipped ones.
 const MAX_REPORTED_SKIPS: usize = 50;
 
-const RENDER_CACHE_REVISION: &str = "v6";
+const RENDER_CACHE_REVISION: &str = "v7";
 
 /// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox allow-scripts`
 /// WITHOUT `allow-same-origin`). Forces an opaque origin even on direct browser navigation to
@@ -72,6 +74,10 @@ pub(crate) struct CompiledPreview {
 /// self-contained zero-network HTML document suitable for `<iframe sandbox="allow-scripts">`.
 /// Build errors are returned as diagnostic HTML with `postMessage` error telemetry and are NEVER
 /// cached.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "render inputs are the persisted kind, title, resolved source and media"
+)]
 pub(crate) async fn compile_prism_html(
     state: &AppState,
     kind: &str,
@@ -79,6 +85,7 @@ pub(crate) async fn compile_prism_html(
     body: &str,
     content_sha256: &str,
     design_snapshot: Option<&Value>,
+    media: &HashMap<String, String>,
 ) -> Result<CompiledPreview, ApiError> {
     let palette = ResolvedDesignPalette::from_snapshot(design_snapshot);
     let design_hash = design_snapshot
@@ -174,7 +181,9 @@ pub(crate) async fn compile_prism_html(
             )
         }
         "markdown" => {
-            let rendered = render_markdown_article(body, ISOLATED_PREVIEW_CSP);
+            let resolved: Vec<String> = media.values().cloned().collect();
+            let rendered =
+                render_markdown_article_with_resolved(body, ISOLATED_PREVIEW_CSP, &resolved);
             (
                 wrap_html_preview_with_palette(&rendered, title, &palette),
                 true,
@@ -187,7 +196,7 @@ pub(crate) async fn compile_prism_html(
             Ok(deck) => {
                 let build_ok = agents_sandbox::validate_deck(&deck).is_ok();
                 (
-                    render_deck_html_with_palette(&deck, false, &palette),
+                    render_deck_html_with_palette_and_media(&deck, false, &palette, media),
                     build_ok,
                     build_ok,
                 )
@@ -360,7 +369,7 @@ async fn render_prism_version(
             (kind, title, body, sha, design, pins)
         };
         // Recheck entitlement and pinned liveness on every render/download, before cache use.
-        let resolved_body = crate::routes_assets::render::resolve_for_render(
+        let prepared = crate::routes_assets::render::resolve_for_render(
             &state.storage,
             &pins,
             &kind,
@@ -371,9 +380,10 @@ async fn render_prism_version(
             &state,
             &kind,
             &title,
-            &resolved_body,
+            &prepared.source,
             &content_sha256,
             design_snapshot.as_ref(),
+            &prepared.media,
         )
         .await?;
         Ok(isolated_html_response(compiled.html, compiled.build_ok))

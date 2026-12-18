@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { apiWithFetch } from "../../lib/api";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
-import { DeckPlayer, SlideView, splitColumns, splitMetric } from "./DeckPlayer";
+import { DeckPlayer, SlideView, splitColumns, splitMetric, visualOf } from "./DeckPlayer";
 import { type DeckDocument, validatePrismDeck } from "./prismModel";
 import { deckKeyStep } from "./prismRuntime";
 
@@ -210,5 +210,93 @@ describe("deck player", () => {
     expect(renderToStaticMarkup(<DeckPlayer body="{oops" title="x" />)).toContain(
       "isn&#x27;t valid JSON",
     );
+  });
+});
+
+describe("deck visuals", () => {
+  const media = { "asset:a2": "http://localhost/media/a2" };
+  const withVisual = (
+    visual: {
+      ref: string;
+      alt?: string;
+      fit?: "contain" | "cover";
+      position?: "left" | "right" | "background";
+    },
+    index = 1,
+  ): DeckDocument["slides"][number] => ({
+    slideNumber: index + 1,
+    layoutKind: "bullets",
+    heading: "Visual slide",
+    bullets: ["One line"],
+    visual,
+  });
+
+  test("defaults to contain on the right and keeps left/right/background distinct", () => {
+    const slide = withVisual({ ref: "asset:a2", alt: "HR dashboard" });
+    expect(visualOf(slide)).toEqual({
+      ref: "asset:a2",
+      alt: "HR dashboard",
+      fit: "contain",
+      position: "right",
+    });
+    const right = renderToStaticMarkup(
+      <SlideView slide={slide} deckTitle="Q3" index={0} total={1} media={media} />,
+    );
+    expect(right).toContain("dk-slide--visual-right");
+    expect(right).toContain("dk-slide__body--split");
+    expect(right).toContain("dk-visual__img--contain");
+    expect(right).toContain('src="http://localhost/media/a2"');
+    expect(right).toContain('alt="HR dashboard"');
+
+    const left = renderToStaticMarkup(
+      <SlideView
+        slide={withVisual({ ref: "asset:a2", alt: "", fit: "cover", position: "left" })}
+        deckTitle="Q3"
+        index={0}
+        total={1}
+        media={media}
+      />,
+    );
+    expect(left).toContain("dk-slide--visual-left");
+    expect(left).toContain("dk-visual__img--cover");
+    expect(left).toContain('alt=""');
+
+    const background = renderToStaticMarkup(
+      <SlideView
+        slide={withVisual({ ref: "asset:a2", alt: "Backdrop", position: "background" })}
+        deckTitle="Q3"
+        index={0}
+        total={1}
+        media={media}
+      />,
+    );
+    expect(background).toContain("dk-slide--visual-background");
+    expect(background).toContain("dk-visual--background");
+    expect(background).not.toContain("dk-slide__body--split");
+  });
+
+  test("missing or failed images show an accessible fallback and loading is announced", () => {
+    const slide = withVisual({ ref: "asset:a2", alt: "HR dashboard" });
+    const missing = renderToStaticMarkup(
+      <SlideView slide={slide} deckTitle="Q3" index={0} total={1} media={{}} />,
+    );
+    expect(missing).toContain('role="img"');
+    expect(missing).toContain('aria-label="Image unavailable: HR dashboard"');
+    expect(missing).not.toContain("<img");
+
+    const loading = renderToStaticMarkup(
+      <SlideView slide={slide} deckTitle="Q3" index={0} total={1} mediaLoading />,
+    );
+    expect(loading).toContain("<output");
+    expect(loading).toContain("Loading image…");
+  });
+
+  test("the player passes media to the stage, thumbnails and print copy", () => {
+    const body = JSON.stringify({
+      ...DECK,
+      slides: [withVisual({ ref: "asset:a2", alt: "HR dashboard" }, 0)],
+    });
+    const html = renderToStaticMarkup(<DeckPlayer body={body} title="Q3" media={media} />);
+    expect(html.match(/src="http:\/\/localhost\/media\/a2"/g)).toHaveLength(3);
   });
 });

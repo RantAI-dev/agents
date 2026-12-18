@@ -4,9 +4,10 @@
 //! WITHOUT `allow-same-origin` under strict CSP (`connect-src 'none'; base-uri 'none';
 //! form-action 'none'; object-src 'none'`).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use crate::deck::{DeckDocument, SlideLayoutKind};
+use crate::deck::{DeckDocument, DeckVisual, SlideLayoutKind, VisualFit, VisualPosition};
 use crate::design_tokens::ResolvedDesignPalette;
 
 /// Meta CSP embedded directly in compiled previews so both HTTP `/render` and opaque-origin
@@ -482,6 +483,34 @@ void run();
     )
 }
 
+fn deck_visual_html(
+    visual: &DeckVisual,
+    media: &HashMap<String, String>,
+    position: &str,
+    fit: &str,
+) -> String {
+    let body = match media.get(visual.asset_ref.trim()) {
+        Some(uri) if uri.starts_with("data:image/") => format!(
+            "<img class=\"slide__visual-img slide__visual-img--{fit}\" src=\"{}\" alt=\"{}\">",
+            escape_html_text(uri),
+            escape_html_text(&visual.alt)
+        ),
+        _ => {
+            let label = if visual.alt.trim().is_empty() {
+                "Image unavailable"
+            } else {
+                visual.alt.as_str()
+            };
+            format!(
+                "<div class=\"slide__visual-fallback\" role=\"img\" aria-label=\"{}\">\
+                 <span>Image unavailable</span></div>",
+                escape_html_text(label)
+            )
+        }
+    };
+    format!("<figure class=\"slide__visual slide__visual--{position}\">{body}</figure>")
+}
+
 /// Renders a validated `DeckDocument` into a standalone 16:9 interactive HTML presentation
 /// (with all 5 layout kinds, keyboard navigation, slide counter, and print-to-PDF `@media print`).
 #[must_use]
@@ -496,6 +525,18 @@ pub fn render_deck_html_with_palette(
     include_notes: bool,
     palette: &ResolvedDesignPalette,
 ) -> String {
+    render_deck_html_with_palette_and_media(deck, include_notes, palette, &HashMap::new())
+}
+
+/// Renders a deck with server-resolved media keyed by its source reference. Media never enters
+/// the deck JSON; this map carries only the exact data URIs the pin resolver produced.
+#[must_use]
+pub fn render_deck_html_with_palette_and_media(
+    deck: &DeckDocument,
+    include_notes: bool,
+    palette: &ResolvedDesignPalette,
+    media: &HashMap<String, String>,
+) -> String {
     let safe_title = escape_html_text(&deck.title);
     let total = deck.slides.len();
     let mut slides_html = String::new();
@@ -509,23 +550,35 @@ pub fn render_deck_html_with_palette(
             SlideLayoutKind::Metric => "slide--metric",
             SlideLayoutKind::Diagram => "slide--diagram",
         };
+        let visual_classes = slide.visual.as_ref().map_or_else(String::new, |visual| {
+            let position = match visual.position {
+                VisualPosition::Left => "left",
+                VisualPosition::Right => "right",
+                VisualPosition::Background => "background",
+            };
+            let fit = match visual.fit {
+                VisualFit::Contain => "contain",
+                VisualFit::Cover => "cover",
+            };
+            format!(" slide--visual slide--visual-{position} slide--fit-{fit}")
+        });
         let _ = write!(
             slides_html,
-            "<section class=\"slide {kind_class}{active}\" data-slide=\"{}\" aria-label=\"Slide {} of {total}\">",
+            "<section class=\"slide {kind_class}{active}{visual_classes}\" data-slide=\"{}\" aria-label=\"Slide {} of {total}\">",
             slide.slide_number, slide.slide_number
         );
-        slides_html.push_str("<div class=\"slide__inner\">");
+        let mut content = String::new();
         if slide.layout_kind == SlideLayoutKind::Title {
             // The title slide carries the deck title as its eyebrow and any bullets past
             // the subtitle as a metadata line, matching the web player exactly.
             let _ = write!(
-                slides_html,
+                content,
                 "<span class=\"slide__eyebrow\">{safe_title}</span>\
                  <h2 class=\"slide__heading\">{heading}</h2>"
             );
             if let Some(sub) = slide.bullets.first() {
                 let _ = write!(
-                    slides_html,
+                    content,
                     "<p class=\"slide__subtitle\">{}</p>",
                     escape_html_text(sub)
                 );
@@ -538,11 +591,11 @@ pub fn render_deck_html_with_palette(
                     .map(|b| escape_html_text(b))
                     .collect::<Vec<_>>()
                     .join(" · ");
-                let _ = write!(slides_html, "<p class=\"slide__meta-line\">{meta}</p>");
+                let _ = write!(content, "<p class=\"slide__meta-line\">{meta}</p>");
             }
         } else {
             let _ = write!(
-                slides_html,
+                content,
                 "<header class=\"slide__meta\">\
                  <span></span><span>{} / {total}</span></header>\
                  <h2 class=\"slide__heading\">{heading}</h2>",
@@ -551,20 +604,20 @@ pub fn render_deck_html_with_palette(
             match slide.layout_kind {
                 SlideLayoutKind::Metric => {
                     let (metrics, notes) = crate::deck::split_metrics(&slide.bullets);
-                    slides_html.push_str("<div class=\"slide__metrics\">");
+                    content.push_str("<div class=\"slide__metrics\">");
                     for (value, label) in &metrics {
                         let _ = write!(
-                            slides_html,
+                            content,
                             "<div class=\"metric-card\"><div class=\"metric-card__val\">{}</div>\
                              <div class=\"metric-card__label\">{}</div></div>",
                             escape_html_text(value),
                             escape_html_text(label)
                         );
                     }
-                    slides_html.push_str("</div>");
+                    content.push_str("</div>");
                     for note in notes {
                         let _ = write!(
-                            slides_html,
+                            content,
                             "<p class=\"slide__metric-note\">{}</p>",
                             escape_html_text(note)
                         );
@@ -572,35 +625,35 @@ pub fn render_deck_html_with_palette(
                 }
                 SlideLayoutKind::TwoColumn => {
                     let (left, right) = crate::deck::split_columns(&slide.bullets);
-                    slides_html.push_str("<div class=\"slide__cols\"><ul>");
+                    content.push_str("<div class=\"slide__cols\"><ul>");
                     for b in left {
-                        let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                        let _ = write!(content, "<li>{}</li>", escape_html_text(b));
                     }
-                    slides_html.push_str("</ul><ul>");
+                    content.push_str("</ul><ul>");
                     for b in right {
-                        let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                        let _ = write!(content, "<li>{}</li>", escape_html_text(b));
                     }
-                    slides_html.push_str("</ul></div>");
+                    content.push_str("</ul></div>");
                 }
                 SlideLayoutKind::Diagram => {
-                    slides_html.push_str("<ol class=\"slide__flow\">");
+                    content.push_str("<ol class=\"slide__flow\">");
                     for (step, b) in slide.bullets.iter().enumerate() {
                         let _ = write!(
-                            slides_html,
+                            content,
                             "<li class=\"slide__flow-node\">\
                              <span class=\"slide__flow-step\">{}</span><span>{}</span></li>",
                             step + 1,
                             escape_html_text(b)
                         );
                     }
-                    slides_html.push_str("</ol>");
+                    content.push_str("</ol>");
                 }
                 SlideLayoutKind::Title | SlideLayoutKind::Bullets => {
-                    slides_html.push_str("<ul class=\"slide__list\">");
+                    content.push_str("<ul class=\"slide__list\">");
                     for b in &slide.bullets {
-                        let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                        let _ = write!(content, "<li>{}</li>", escape_html_text(b));
                     }
-                    slides_html.push_str("</ul>");
+                    content.push_str("</ul>");
                 }
             }
         }
@@ -611,12 +664,43 @@ pub fn render_deck_html_with_palette(
                 .filter(|n| !n.trim().is_empty())
         {
             let _ = write!(
-                slides_html,
+                content,
                 "<footer class=\"slide__notes\"><b>Notes:</b> {}</footer>",
                 escape_html_text(notes)
             );
         }
-        slides_html.push_str("</div></section>");
+        match slide.visual.as_ref() {
+            Some(visual) => {
+                let position = match visual.position {
+                    VisualPosition::Left => "left",
+                    VisualPosition::Right => "right",
+                    VisualPosition::Background => "background",
+                };
+                let fit = match visual.fit {
+                    VisualFit::Contain => "contain",
+                    VisualFit::Cover => "cover",
+                };
+                let figure = deck_visual_html(visual, media, position, fit);
+                if visual.position == VisualPosition::Background {
+                    slides_html.push_str(&figure);
+                    slides_html.push_str("<div class=\"slide__inner\">");
+                    slides_html.push_str(&content);
+                    slides_html.push_str("</div>");
+                } else {
+                    let _ = write!(
+                        slides_html,
+                        "<div class=\"slide__inner slide__inner--split slide__inner--visual-{position}\">\
+                         <div class=\"slide__content\">{content}</div>{figure}</div>"
+                    );
+                }
+            }
+            None => {
+                slides_html.push_str("<div class=\"slide__inner\">");
+                slides_html.push_str(&content);
+                slides_html.push_str("</div>");
+            }
+        }
+        slides_html.push_str("</section>");
     }
     let editorial = palette.to_editorial_css();
     format!(
@@ -656,11 +740,40 @@ pub fn render_deck_html_with_palette(
          .metric-card__label{{margin-top:8px;font-size:15px;line-height:1.4;color:var(--ds-muted)}}\
          .slide__metric-note{{margin:14px 0 0;font-size:16px;line-height:1.45;color:var(--ds-muted)}}\
          .slide__notes{{margin-top:auto;padding-top:14px;border-top:1px solid var(--ds-border);font-size:13px;color:var(--ds-muted)}}\
+         .slide--visual .slide__visual{{margin:0;min-width:0;min-height:0;overflow:hidden;border-radius:var(--ds-radius);\
+         border:1px solid var(--ds-border);background:var(--ds-bg);display:flex;align-items:center;justify-content:center}}\
+         .slide__visual-img{{display:block;width:100%;height:100%}}\
+         .slide__visual-img--contain{{object-fit:contain}}\
+         .slide__visual-img--cover{{object-fit:cover}}\
+         .slide__visual-fallback{{display:flex;align-items:center;justify-content:center;width:100%;height:100%;\
+         padding:18px;text-align:center;font-size:14px;color:var(--ds-muted);background:var(--ds-bg)}}\
+         .slide__inner--split{{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,0.9fr);gap:32px;align-items:stretch}}\
+         .slide__inner--split.slide__inner--visual-left{{grid-template-columns:minmax(0,0.9fr) minmax(0,1.25fr)}}\
+         .slide__inner--visual-left .slide__visual{{grid-column:1;grid-row:1}}\
+         .slide__inner--visual-left .slide__content{{grid-column:2;grid-row:1}}\
+         .slide__inner--visual-right .slide__content{{grid-column:1;grid-row:1}}\
+         .slide__inner--visual-right .slide__visual{{grid-column:2;grid-row:1}}\
+         .slide__content{{display:flex;flex-direction:column;gap:26px;min-width:0;min-height:0;overflow:hidden}}\
+         .slide__content .slide__heading{{overflow-wrap:anywhere}}\
+         .slide--visual .slide__visual--background{{position:absolute;inset:0;border-radius:0;border:0;z-index:0}}\
+         .slide__visual--background::after{{content:'';position:absolute;inset:0;\
+         background:linear-gradient(90deg,rgba(12,14,17,.88) 0%,rgba(12,14,17,.72) 55%,rgba(12,14,17,.42) 100%)}}\
+         .slide--visual-background{{background:#16181b;color:#fff}}\
+         .slide--visual-background .slide__inner{{position:relative;z-index:1}}\
+         .slide--visual-background .slide__heading,.slide--visual-background .slide__subtitle,\
+         .slide--visual-background .slide__list,.slide--visual-background .slide__cols ul,\
+         .slide--visual-background .slide__flow-node{{color:#fff}}\
+         .slide--visual-background .slide__meta,.slide--visual-background .slide__eyebrow,\
+         .slide--visual-background .slide__meta-line,.slide--visual-background .slide__metric-note,\
+         .slide--visual-background .slide__notes{{color:rgba(255,255,255,.84);border-color:rgba(255,255,255,.2)}}\
+         .slide--visual-background .metric-card{{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.24)}}\
+         .slide--visual-background .metric-card__label{{color:rgba(255,255,255,.84)}}\
          .nav{{margin-top:16px;display:flex;gap:10px;align-items:center;font-size:13px;color:var(--ds-muted)}}\
          .nav button{{background:var(--ds-surface);color:var(--ds-text);border:1px solid var(--ds-border);border-radius:999px;padding:6px 16px;cursor:pointer;font-size:13px;font-weight:500}}\
          .nav button:hover{{border-color:var(--ds-accent);color:var(--ds-accent)}}\
          @media print{{body{{background:#fff;padding:0}}.nav{{display:none}}.deck{{max-width:none;aspect-ratio:auto;box-shadow:none;border:0}}\
-         .slide{{display:flex!important;page-break-after:always;height:100vh}}}}\
+         .slide{{display:flex!important;page-break-after:always;height:100vh}}
+         .slide--visual-background{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}\
          </style>{RUNTIME_BRIDGE_SCRIPT}</head><body>\
          <main class=\"deck\">{slides_html}</main>\
          <div class=\"nav\"><button id=\"prev\" type=\"button\">Prev</button>\
@@ -888,6 +1001,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn deck_without_a_visual_keeps_the_exact_original_slide_markup() {
+        let parsed: Result<DeckDocument, _> = serde_json::from_str(
+            r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"bullets","heading":"H","bullets":["a"],"speakerNotes":null}]}"#,
+        );
+        assert!(parsed.is_ok(), "deck: {:?}", parsed.err());
+        let Ok(deck) = parsed else { return };
+        let html = render_deck_html_with_palette(&deck, false, &ResolvedDesignPalette::default());
+        assert!(
+            html.contains(
+                "<section class=\"slide slide--bullets is-active\" data-slide=\"1\" aria-label=\"Slide 1 of 1\"><div class=\"slide__inner\"><header class=\"slide__meta\"><span></span><span>1 / 1</span></header><h2 class=\"slide__heading\">H</h2><ul class=\"slide__list\"><li>a</li></ul></div></section>"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("<figure"), "{html}");
+        assert!(!html.contains("slide--visual-left"), "{html}");
+    }
+
+    #[test]
+    fn deck_visuals_render_bytes_for_left_right_and_background() {
+        let raw = r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[
+            {"slideNumber":1,"layoutKind":"bullets","heading":"Left","bullets":["a"],"speakerNotes":null,"visual":{"ref":"asset:a1","alt":"One","fit":"contain","position":"left"}},
+            {"slideNumber":2,"layoutKind":"bullets","heading":"Right","bullets":["b"],"speakerNotes":null,"visual":{"ref":"asset:a1","alt":"One","fit":"cover","position":"right"}},
+            {"slideNumber":3,"layoutKind":"bullets","heading":"Bg","bullets":["c"],"speakerNotes":null,"visual":{"ref":"icon:lucide/search","alt":"","fit":"cover","position":"background"}}
+        ]}"#;
+        let parsed: Result<DeckDocument, _> = serde_json::from_str(raw);
+        assert!(parsed.is_ok(), "deck: {:?}", parsed.err());
+        let Ok(deck) = parsed else { return };
+        let mut media = std::collections::HashMap::new();
+        media.insert(
+            "asset:a1".to_owned(),
+            "data:image/png;base64,AAA".to_owned(),
+        );
+        media.insert(
+            "icon:lucide/search".to_owned(),
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=".to_owned(),
+        );
+        let html = crate::render::render_deck_html_with_palette_and_media(
+            &deck,
+            false,
+            &ResolvedDesignPalette::default(),
+            &media,
+        );
+        assert!(html.contains("slide--visual-left"), "{html}");
+        assert!(html.contains("slide__visual--left"), "{html}");
+        assert!(html.contains("slide__inner--visual-left"), "{html}");
+        assert!(html.contains("slide--visual-right"), "{html}");
+        assert!(html.contains("slide__visual--right"), "{html}");
+        assert!(html.contains("slide__visual-img--cover"), "{html}");
+        assert!(html.contains("slide--visual-background"), "{html}");
+        assert!(html.contains("slide__visual--background"), "{html}");
+        assert!(html.contains("src=\"data:image/png;base64,AAA\""), "{html}");
+        assert!(
+            html.contains("src=\"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=\""),
+            "{html}"
+        );
+        assert!(!html.contains("src=\"asset:a1\""), "{html}");
+        assert!(html.contains("alt=\"One\""), "{html}");
     }
 
     #[test]

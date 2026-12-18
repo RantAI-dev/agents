@@ -168,12 +168,75 @@ pub(crate) struct PreparedArtifactSource {
     /// were produced; unchanged source otherwise.
     pub source: String,
     pub diagnostics: Vec<String>,
+    /// Resolved data URIs keyed by handle. Decks consume this map at render time so their JSON
+    /// remains valid against `validate_deck` and never stores resolved bytes.
+    pub media: HashMap<String, String>,
 }
 
 fn push_diag(diagnostics: &mut Vec<String>, message: String) {
     if !diagnostics.iter().any(|existing| existing == &message) {
         diagnostics.push(message);
     }
+}
+
+fn pin_media_error(pin: &VersionPinMedia, handle: &str) -> Option<String> {
+    if pin.allowed_use != "place" {
+        return Some(format!(
+            "Asset reference is reference-only and cannot be placed: {handle}"
+        ));
+    }
+    if !pin.live {
+        return Some(format!(
+            "Asset reference is unavailable or revoked: {handle}"
+        ));
+    }
+    if !valid_image_mime(&pin.mime) {
+        return Some(format!(
+            "Asset reference has an unsupported media type: {handle}"
+        ));
+    }
+    None
+}
+
+/// Reads one live pin's exact normalized bytes, enforcing digest, size and pixel ceilings.
+/// Used by both the render hydration path and the version-scoped media delivery route so they
+/// always serve identical pixels.
+pub(crate) async fn load_pin_media_bytes(
+    storage: &ObjectStore,
+    pin: &VersionPinMedia,
+) -> Result<(String, Vec<u8>), String> {
+    let handle = pin.handle.as_str();
+    if let Some(error) = pin_media_error(pin, handle) {
+        return Err(error);
+    }
+    if pin.asset_id.is_none() {
+        let Some(entry) = catalog::lookup(handle) else {
+            return Err(format!(
+                "Built-in asset is not in the local catalog: {handle}"
+            ));
+        };
+        return Ok((entry.mime.clone(), entry.svg.as_bytes().to_vec()));
+    }
+    let Some(object_key) = pin.object_key.as_deref() else {
+        return Err(format!("Asset reference has no stored rendition: {handle}"));
+    };
+    let bytes = storage
+        .get(object_key)
+        .await
+        .map_err(|_| format!("Pinned media bytes are unavailable: {handle}"))?;
+    let actual_sha = sha256_hex(&bytes);
+    let actual_size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    if actual_sha != pin.digest || actual_size != pin.byte_size {
+        return Err(format!("Pinned media integrity check failed: {handle}"));
+    }
+    let pixels = u64::from(u32::try_from(pin.width).unwrap_or(0))
+        .saturating_mul(u64::from(u32::try_from(pin.height).unwrap_or(0)));
+    if pixels > MAX_STILL_PIXELS {
+        return Err(format!(
+            "Pinned media exceeds the per-still pixel limit: {handle}"
+        ));
+    }
+    Ok((pin.mime.clone(), bytes))
 }
 
 async fn hydrate_media(
@@ -195,98 +258,37 @@ async fn hydrate_media(
             );
             continue;
         };
-        if pin.allowed_use != "place" {
-            push_diag(
-                &mut errors,
-                format!("Asset reference is reference-only and cannot be placed: {handle}"),
-            );
-            continue;
-        }
-        if !pin.live {
-            push_diag(
-                &mut errors,
-                format!("Asset reference is unavailable or revoked: {handle}"),
-            );
-            continue;
-        }
-        if !valid_image_mime(&pin.mime) {
-            push_diag(
-                &mut errors,
-                format!("Asset reference has an unsupported media type: {handle}"),
-            );
+        if let Some(error) = pin_media_error(pin, handle) {
+            push_diag(&mut errors, error);
             continue;
         }
         if let Some(existing) = by_digest.get(&pin.digest) {
             data_uris.insert(handle.clone(), existing.clone());
             continue;
         }
-        let uri = if pin.asset_id.is_none() {
-            let Some(entry) = catalog::lookup(handle) else {
-                push_diag(
-                    &mut errors,
-                    format!("Built-in asset is not in the local catalog: {handle}"),
-                );
-                continue;
-            };
-            let Some(uri) = catalog::icon_data_uri(handle) else {
-                push_diag(
-                    &mut errors,
-                    format!("Built-in asset could not be encoded: {handle}"),
-                );
-                continue;
-            };
-            let _ = entry;
-            uri
-        } else {
-            let Some(object_key) = pin.object_key.as_deref() else {
-                push_diag(
-                    &mut errors,
-                    format!("Asset reference has no stored rendition: {handle}"),
-                );
-                continue;
-            };
-            let bytes = match storage.get(object_key).await {
-                Ok(bytes) => bytes,
-                Err(_) => {
-                    push_diag(
-                        &mut errors,
-                        format!("Pinned media bytes are unavailable: {handle}"),
-                    );
-                    continue;
-                }
-            };
-            let actual_sha = sha256_hex(&bytes);
-            let actual_size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-            if actual_sha != pin.digest || actual_size != pin.byte_size {
-                push_diag(
-                    &mut errors,
-                    format!("Pinned media integrity check failed: {handle}"),
-                );
+        let (mime, bytes) = match load_pin_media_bytes(storage, pin).await {
+            Ok(media) => media,
+            Err(error) => {
+                push_diag(&mut errors, error);
                 continue;
             }
+        };
+        if pin.asset_id.is_some() && !seen_digests.contains(&pin.digest) {
+            seen_digests.push(pin.digest.clone());
+            let actual_size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
             let pixels = u64::from(u32::try_from(pin.width).unwrap_or(0))
                 .saturating_mul(u64::from(u32::try_from(pin.height).unwrap_or(0)));
-            if pixels > MAX_STILL_PIXELS {
+            total_bytes = total_bytes.saturating_add(actual_size);
+            total_pixels = total_pixels.saturating_add(pixels);
+            if total_bytes > MAX_VERSION_ENCODED_BYTES || total_pixels > MAX_VERSION_PIXELS {
                 push_diag(
                     &mut errors,
-                    format!("Pinned media exceeds the per-still pixel limit: {handle}"),
+                    "Pinned media exceed the per-version pilot limits".to_owned(),
                 );
                 continue;
             }
-            if !seen_digests.contains(&pin.digest) {
-                seen_digests.push(pin.digest.clone());
-                total_bytes = total_bytes.saturating_add(actual_size);
-                total_pixels = total_pixels.saturating_add(pixels);
-                if total_bytes > MAX_VERSION_ENCODED_BYTES || total_pixels > MAX_VERSION_PIXELS {
-                    push_diag(
-                        &mut errors,
-                        "Pinned media exceed the per-version pilot limits".to_owned(),
-                    );
-                    continue;
-                }
-            }
-            format!("data:{};base64,{}", pin.mime, STANDARD.encode(&bytes))
-        };
+        }
+        let uri = format!("data:{mime};base64,{}", STANDARD.encode(&bytes));
         by_digest.insert(pin.digest.clone(), uri.clone());
         data_uris.insert(handle.clone(), uri);
     }
@@ -297,6 +299,14 @@ async fn hydrate_media(
     }
 }
 
+fn without_media(body: &str, diagnostics: Vec<String>) -> PreparedArtifactSource {
+    PreparedArtifactSource {
+        source: body.to_owned(),
+        diagnostics,
+        media: HashMap::new(),
+    }
+}
+
 /// Scans and resolves one artifact source for validation or rendering.
 pub(crate) async fn resolve_artifact_source(
     storage: &ObjectStore,
@@ -304,11 +314,8 @@ pub(crate) async fn resolve_artifact_source(
     kind: &str,
     body: &str,
 ) -> PreparedArtifactSource {
-    if !matches!(kind, "html" | "react") {
-        return PreparedArtifactSource {
-            source: body.to_owned(),
-            diagnostics: Vec::new(),
-        };
+    if !matches!(kind, "html" | "react" | "markdown" | "deck") {
+        return without_media(body, Vec::new());
     }
     let scan = source_refs::scan_kind(kind, body);
     let mut diagnostics = scan.errors.clone();
@@ -357,49 +364,46 @@ pub(crate) async fn resolve_artifact_source(
         hydratable.push(handle.clone());
     }
     if !diagnostics.is_empty() {
-        return PreparedArtifactSource {
-            source: body.to_owned(),
-            diagnostics,
-        };
+        return without_media(body, diagnostics);
     }
     let mut data_uris = if hydratable.is_empty() {
         HashMap::new()
     } else {
         match hydrate_media(storage, pins, &hydratable).await {
             Ok(map) => map,
-            Err(errors) => {
-                return PreparedArtifactSource {
-                    source: body.to_owned(),
-                    diagnostics: errors,
-                };
-            }
+            Err(errors) => return without_media(body, errors),
         }
     };
     data_uris.extend(unpinned_builtins);
+    if kind == "deck" {
+        return PreparedArtifactSource {
+            source: body.to_owned(),
+            diagnostics: Vec::new(),
+            media: data_uris,
+        };
+    }
     match source_refs::apply_resolved_refs(kind, body, &scan, &data_uris) {
         Ok(source) => PreparedArtifactSource {
             source,
             diagnostics: Vec::new(),
+            media: data_uris,
         },
-        Err(errors) => PreparedArtifactSource {
-            source: body.to_owned(),
-            diagnostics: errors,
-        },
+        Err(errors) => without_media(body, errors),
     }
 }
 
-/// Render-time resolver: returns a source ready for the sandbox or a fail-closed `404`.
+/// Render-time resolver: returns a source and media ready for the sandbox or a fail-closed `404`.
 pub(crate) async fn resolve_for_render(
     storage: &ObjectStore,
     pins: &[VersionPinMedia],
     kind: &str,
     body: &str,
-) -> Result<String, ApiError> {
+) -> Result<PreparedArtifactSource, ApiError> {
     let prepared = resolve_artifact_source(storage, pins, kind, body).await;
     if !prepared.diagnostics.is_empty() {
         return Err(ApiError::new(ErrorCode::NotFound));
     }
-    Ok(prepared.source)
+    Ok(prepared)
 }
 
 #[cfg(test)]
@@ -444,6 +448,110 @@ mod tests {
                 .any(|line| line.contains("asset:a2")),
             "{:?}",
             react.diagnostics
+        );
+    }
+
+    #[tokio::test]
+    async fn markdown_and_deck_resolution_respect_pins_literals_and_fail_closed() {
+        let storage = ObjectStore::default();
+        let Some(entry) = catalog::lookup("icon:lucide/search") else {
+            return;
+        };
+        let icon_pin = VersionPinMedia {
+            handle: "icon:lucide/search".to_owned(),
+            allowed_use: "place".to_owned(),
+            digest: entry.digest.clone(),
+            mime: entry.mime.clone(),
+            width: entry.width,
+            height: entry.height,
+            byte_size: entry.byte_size,
+            asset_id: None,
+            object_key: None,
+            live: true,
+        };
+        let markdown = "![Find](icon:lucide/search)\n\n`![literal](icon:lucide/search)`\n";
+        let prepared = resolve_artifact_source(
+            &storage,
+            std::slice::from_ref(&icon_pin),
+            "markdown",
+            markdown,
+        )
+        .await;
+        assert!(
+            prepared.diagnostics.is_empty(),
+            "{:?}",
+            prepared.diagnostics
+        );
+        assert!(prepared.source.contains("data:image/svg+xml;base64,"));
+        assert!(prepared.source.contains("`![literal](icon:lucide/search)`"));
+        assert!(prepared.media.contains_key("icon:lucide/search"));
+
+        let deck = r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"bullets","heading":"H","bullets":["a"],"speakerNotes":null,"visual":{"ref":"icon:lucide/search","alt":"","fit":"contain","position":"right"}}]}"#;
+        let prepared =
+            resolve_artifact_source(&storage, std::slice::from_ref(&icon_pin), "deck", deck).await;
+        assert!(
+            prepared.diagnostics.is_empty(),
+            "{:?}",
+            prepared.diagnostics
+        );
+        assert_eq!(prepared.source, deck, "deck source must stay intact");
+        assert!(
+            prepared
+                .media
+                .get("icon:lucide/search")
+                .is_some_and(|uri| uri.starts_with("data:image/svg+xml;base64,"))
+        );
+
+        let missing = resolve_artifact_source(
+            &storage,
+            &[],
+            "deck",
+            r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"bullets","heading":"H","bullets":["a"],"speakerNotes":null,"visual":{"ref":"asset:a9","alt":""}}]}"#,
+        )
+        .await;
+        assert!(
+            missing
+                .diagnostics
+                .iter()
+                .any(|line| line.contains("asset:a9"))
+        );
+
+        let reference_only = VersionPinMedia {
+            handle: "asset:a1".to_owned(),
+            allowed_use: "reference_only".to_owned(),
+            digest: "0".repeat(64),
+            mime: "image/png".to_owned(),
+            width: 1,
+            height: 1,
+            byte_size: 1,
+            asset_id: Some(Uuid::now_v7()),
+            object_key: Some("k".to_owned()),
+            live: true,
+        };
+        let refused = resolve_artifact_source(
+            &storage,
+            std::slice::from_ref(&reference_only),
+            "markdown",
+            "![x](asset:a1)\n",
+        )
+        .await;
+        assert!(
+            refused
+                .diagnostics
+                .iter()
+                .any(|line| line.contains("reference-only"))
+        );
+
+        let mut revoked = reference_only;
+        revoked.allowed_use = "place".to_owned();
+        revoked.live = false;
+        let closed =
+            resolve_artifact_source(&storage, &[revoked], "markdown", "![x](asset:a1)\n").await;
+        assert!(
+            closed
+                .diagnostics
+                .iter()
+                .any(|line| line.contains("unavailable or revoked"))
         );
     }
 }

@@ -25,8 +25,9 @@ use utoipa::ToSchema;
 
 pub use cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
 pub use deck::{
-    DeckDocument, DeckSlide, SlideLayoutKind, deck_raw_diagnostics, split_columns, split_metric,
-    split_metrics, validate_deck,
+    DeckDocument, DeckSlide, DeckVisual, SlideLayoutKind, VisualFit, VisualPosition,
+    deck_raw_diagnostics, is_valid_visual_ref, split_columns, split_metric, split_metrics,
+    validate_deck,
 };
 pub use design_tokens::{ResolvedDesignPalette, project_design_tokens, unknown_token_paths};
 pub use executor::{
@@ -35,15 +36,18 @@ pub use executor::{
     SkippedOutputFile,
 };
 pub use layout_guard::{LayoutAuditReport, LayoutViolation, evaluate_layout_guard};
-pub use markdown::render_markdown_article;
+pub use markdown::{
+    MarkdownImageRef, render_markdown_article, render_markdown_article_with_resolved,
+    render_markdown_document, render_markdown_document_with_resolved, scan_image_destinations,
+};
 pub use policy::{
     QuotaPolicy, SandboxError, SandboxQuota, select_driver, validate_quota,
     validate_quota_with_policy,
 };
 pub use preview_check::{PreviewCheckReport, evaluate_preview_check};
 pub use render::{
-    has_mountable_react_export, render_deck_html, render_deck_html_with_palette, wrap_html_preview,
-    wrap_html_preview_with_palette,
+    has_mountable_react_export, render_deck_html, render_deck_html_with_palette,
+    render_deck_html_with_palette_and_media, wrap_html_preview, wrap_html_preview_with_palette,
 };
 pub use session::SandboxSessionScope;
 pub use svg_theme::resolve_svg_theme;

@@ -24,13 +24,13 @@ const OTHER_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUl
 
 type Responder = Box<dyn Fn(&str) -> String + Send>;
 
-struct Stub {
+pub(crate) struct Stub {
     base_url: String,
     replies: Arc<Mutex<VecDeque<Responder>>>,
     captured: Arc<Mutex<Vec<String>>>,
 }
 
-fn sse_text(text: &str) -> String {
+pub(crate) fn sse_text(text: &str) -> String {
     let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
     let chunk = format!("{{\"choices\":[{{\"delta\":{{\"content\":{escaped}}}}}]}}");
     let usage = json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}});
@@ -57,7 +57,7 @@ fn sse_tool_call(call_id: &str, name: &str, arguments: &Value) -> String {
 }
 
 impl Stub {
-    async fn spawn() -> TestResult<Self> {
+    pub(crate) async fn spawn() -> TestResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let replies: Arc<Mutex<VecDeque<Responder>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -89,6 +89,16 @@ impl Stub {
                         let _ = stream.write_all(response.as_bytes()).await;
                         return;
                     }
+                    // The detached automatic repair would otherwise race the next turn for a
+                    // queued reply; refusing it keeps each queued reply bound to its turn.
+                    if body.contains("You repair one Prism artifact") {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                            )
+                            .await;
+                        return;
+                    }
                     if let Ok(mut seen) = c.lock() {
                         seen.push(body.clone());
                     }
@@ -112,7 +122,7 @@ impl Stub {
         })
     }
 
-    fn enqueue_text(&self, text: &str) -> TestResult<()> {
+    pub(crate) fn enqueue_text(&self, text: &str) -> TestResult<()> {
         let text = text.to_owned();
         self.replies
             .lock()
@@ -121,7 +131,7 @@ impl Stub {
         Ok(())
     }
 
-    fn enqueue_dynamic(
+    pub(crate) fn enqueue_dynamic(
         &self,
         responder: impl Fn(&str) -> String + Send + 'static,
     ) -> TestResult<()> {
@@ -132,21 +142,21 @@ impl Stub {
         Ok(())
     }
 
-    fn bodies(&self) -> Vec<String> {
+    pub(crate) fn bodies(&self) -> Vec<String> {
         self.captured
             .lock()
             .map_or_else(|_| Vec::new(), |seen| seen.clone())
     }
 }
 
-struct App {
-    env: Env,
-    stub: Stub,
-    app: Router,
+pub(crate) struct App {
+    pub(crate) env: Env,
+    pub(crate) stub: Stub,
+    pub(crate) app: Router,
 }
 
 impl App {
-    async fn new(label: &str) -> TestResult<Option<Self>> {
+    pub(crate) async fn new(label: &str) -> TestResult<Option<Self>> {
         let Some(env) = setup(label).await? else {
             return Ok(None);
         };
@@ -162,7 +172,7 @@ impl App {
         Ok(Some(Self { env, stub, app }))
     }
 
-    async fn create_chat(&self, token: &str, title: &str) -> TestResult<Uuid> {
+    pub(crate) async fn create_chat(&self, token: &str, title: &str) -> TestResult<Uuid> {
         let chat = json_expect(
             &self.app,
             Method::POST,
@@ -175,11 +185,16 @@ impl App {
         id(&chat)
     }
 
-    async fn upload(&self, token: &str, filename: &str) -> TestResult<Uuid> {
+    pub(crate) async fn upload(&self, token: &str, filename: &str) -> TestResult<Uuid> {
         self.upload_bytes(token, filename, TINY_PNG).await
     }
 
-    async fn upload_bytes(&self, token: &str, filename: &str, bytes: &[u8]) -> TestResult<Uuid> {
+    pub(crate) async fn upload_bytes(
+        &self,
+        token: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> TestResult<Uuid> {
         let uploaded = json_expect(
             &self.app,
             Method::POST,
@@ -196,7 +211,7 @@ impl App {
         id(&uploaded)
     }
 
-    async fn turn(&self, token: &str, chat: Uuid, body: Value) -> TestResult<String> {
+    pub(crate) async fn turn(&self, token: &str, chat: Uuid, body: Value) -> TestResult<String> {
         let res = call(
             &self.app,
             Method::POST,
@@ -212,7 +227,7 @@ impl App {
         Ok(text)
     }
 
-    async fn occurrence(&self, token: &str, chat: Uuid) -> TestResult<Value> {
+    pub(crate) async fn occurrence(&self, token: &str, chat: Uuid) -> TestResult<Value> {
         let reg = json_expect(
             &self.app,
             Method::GET,
@@ -229,7 +244,7 @@ impl App {
             .ok_or_else(|| "missing occurrence".into())
     }
 
-    async fn asset_id_for_attachment(&self, attachment: Uuid) -> TestResult<Uuid> {
+    pub(crate) async fn asset_id_for_attachment(&self, attachment: Uuid) -> TestResult<Uuid> {
         let mut tx = self
             .env
             .pool
@@ -247,7 +262,7 @@ impl App {
         Ok(id)
     }
 
-    async fn asset_id_for_project_file(&self, file_id: Uuid) -> TestResult<Uuid> {
+    pub(crate) async fn asset_id_for_project_file(&self, file_id: Uuid) -> TestResult<Uuid> {
         let mut tx = self
             .env
             .pool
@@ -265,7 +280,7 @@ impl App {
         Ok(id)
     }
 
-    async fn canonical_base64(&self, asset_id: Uuid) -> TestResult<String> {
+    pub(crate) async fn canonical_base64(&self, asset_id: Uuid) -> TestResult<String> {
         let mut tx = self
             .env
             .pool
@@ -289,7 +304,7 @@ impl App {
         Ok(STANDARD.encode(bytes))
     }
 
-    async fn version_asset_pairs(
+    pub(crate) async fn version_asset_pairs(
         &self,
         token: &str,
         prism: Uuid,
@@ -320,7 +335,7 @@ impl App {
             .unwrap_or_default())
     }
 
-    async fn version_asset_handles(
+    pub(crate) async fn version_asset_handles(
         &self,
         token: &str,
         prism: Uuid,
@@ -345,7 +360,7 @@ impl App {
             .unwrap_or_default())
     }
 
-    async fn wait_validation(
+    pub(crate) async fn wait_validation(
         &self,
         token: &str,
         prism: Uuid,
@@ -387,7 +402,7 @@ impl App {
     }
 }
 
-fn system_prompt(body: &str) -> String {
+pub(crate) fn system_prompt(body: &str) -> String {
     let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     value
         .pointer("/messages/0/content")
@@ -396,9 +411,12 @@ fn system_prompt(body: &str) -> String {
         .to_owned()
 }
 
-fn inventory_assets(body: &str) -> Vec<Value> {
+/// Opening of the injected inventory block; the prompt contract also names `<turn_assets>` in prose.
+pub(crate) const INVENTORY_OPEN: &str = "<turn_assets untrusted=";
+
+pub(crate) fn inventory_assets(body: &str) -> Vec<Value> {
     let prompt = system_prompt(body);
-    let Some(start) = prompt.find("<turn_assets") else {
+    let Some(start) = prompt.find(INVENTORY_OPEN) else {
         return Vec::new();
     };
     let Some(open_end) = prompt[start..].find('>').map(|at| start + at + 1) else {
@@ -423,7 +441,7 @@ fn inventory_assets(body: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn handle_for_label(body: &str, label: &str) -> Option<String> {
+pub(crate) fn handle_for_label(body: &str, label: &str) -> Option<String> {
     inventory_assets(body).into_iter().find_map(|item| {
         (item["label"].as_str() == Some(label))
             .then(|| item["handle"].as_str().map(ToOwned::to_owned))
@@ -431,7 +449,7 @@ fn handle_for_label(body: &str, label: &str) -> Option<String> {
     })
 }
 
-fn tool_payload(body: &str) -> Option<Value> {
+pub(crate) fn tool_payload(body: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(body).ok()?;
     let messages = value.get("messages")?.as_array()?;
     let content = messages
@@ -443,7 +461,7 @@ fn tool_payload(body: &str) -> Option<Value> {
     serde_json::from_str(content).ok()
 }
 
-fn artifact_tag(id: &str, kind: &str, title: &str, body: &str) -> String {
+pub(crate) fn artifact_tag(id: &str, kind: &str, title: &str, body: &str) -> String {
     format!(
         "<rantai-artifact id=\"{id}\" kind=\"{kind}\" title=\"{title}\">{body}</rantai-artifact>"
     )
@@ -501,7 +519,7 @@ async fn a01_a09_later_turn_and_selection_reuse_embed_pixels_offline() -> TestRe
     let bodies = app.stub.bodies();
     let second_body = bodies.get(1).ok_or("missing model request")?;
     assert!(
-        system_prompt(second_body).contains("<turn_assets"),
+        system_prompt(second_body).contains(INVENTORY_OPEN),
         "compact asset inventory must be injected"
     );
     assert!(
@@ -546,7 +564,7 @@ async fn a01_a09_later_turn_and_selection_reuse_embed_pixels_offline() -> TestRe
     app.turn(owner, fresh, json!({"content": "hello"})).await?;
     let fresh_bodies = app.stub.bodies();
     let fresh_body = fresh_bodies.last().ok_or("fresh body")?;
-    assert!(!system_prompt(fresh_body).contains("<turn_assets"));
+    assert!(!system_prompt(fresh_body).contains(INVENTORY_OPEN));
     assert!(handle_for_label(fresh_body, "Brand logo").is_none());
 
     // Explicit selection via project scope in a fresh chat (owner positive control).
@@ -1270,7 +1288,7 @@ async fn a11_cross_tenant_other_user_incognito_denied_with_owner_controls() -> T
     .await?;
     let incognito_body = app.stub.bodies();
     let last_incognito = incognito_body.last().ok_or("incognito body")?;
-    assert!(!system_prompt(last_incognito).contains("<turn_assets"));
+    assert!(!system_prompt(last_incognito).contains(INVENTORY_OPEN));
     let req: Value = serde_json::from_str(last_incognito).unwrap_or(Value::Null);
     let has_search_tool = req["tools"]
         .as_array()

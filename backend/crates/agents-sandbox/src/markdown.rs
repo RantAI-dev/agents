@@ -4,9 +4,91 @@
 //! to `http`, `https`, `mailto`, fragments and relative paths; image destinations to
 //! `https` and raster `data:` URLs, and only where the serving page's CSP allows them.
 
+use std::ops::Range;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::render::escape_html_text;
+
+fn markdown_options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
+}
+
+/// One Markdown image node's destination plus its byte span in the source when the image is
+/// inline (`![alt](dest)`). Reference-style images carry `span = None` because their destination
+/// lives in a link reference definition elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownImageRef {
+    pub dest: String,
+    pub span: Option<(usize, usize)>,
+}
+
+/// Extracts real Markdown image nodes in document order. Code spans, fenced/indented code and
+/// literal text never produce image events, so handles there stay ordinary text.
+#[must_use]
+pub fn scan_image_destinations(source: &str) -> Vec<MarkdownImageRef> {
+    let mut out = Vec::new();
+    for (event, range) in Parser::new_ext(source, markdown_options()).into_offset_iter() {
+        if let Event::Start(Tag::Image { dest_url, .. }) = event {
+            out.push(MarkdownImageRef {
+                dest: dest_url.into_string(),
+                span: inline_dest_span(source, range),
+            });
+        }
+    }
+    out
+}
+
+/// Finds the destination token inside an inline image node's full source range, following the
+/// CommonMark shape: `![alt](dest "title")`, with optional angle brackets around the destination.
+fn inline_dest_span(source: &str, range: Range<usize>) -> Option<(usize, usize)> {
+    let slice = source.get(range.clone())?;
+    let trimmed = slice.trim_end();
+    if !trimmed.ends_with(')') {
+        return None;
+    }
+    let open = trimmed.rfind("](")?;
+    let open_abs = range.start.saturating_add(open).saturating_add(2);
+    let close_abs = range.start.saturating_add(trimmed.len()).saturating_sub(1);
+    let bytes = source.as_bytes();
+    let mut p = open_abs;
+    while p < close_abs && bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
+        p += 1;
+    }
+    if bytes.get(p).copied() == Some(b'<') {
+        let start = p.saturating_add(1);
+        let mut end = start;
+        while end < close_abs && bytes.get(end).copied() != Some(b'>') {
+            end += if bytes.get(end).copied() == Some(b'\\') {
+                2
+            } else {
+                1
+            };
+        }
+        return (start <= end && end <= source.len()).then_some((start, end.min(close_abs)));
+    }
+    let start = p;
+    let mut depth = 0usize;
+    while p < close_abs {
+        let byte = bytes.get(p).copied()?;
+        if byte == b'\\' && p.saturating_add(1) < close_abs {
+            p += 2;
+            continue;
+        }
+        if byte == b'(' {
+            depth += 1;
+        } else if byte == b')' {
+            if depth == 0 {
+                break;
+            }
+            depth -= 1;
+        } else if byte.is_ascii_whitespace() && depth == 0 {
+            break;
+        }
+        p += 1;
+    }
+    (p > start).then_some((start, p))
+}
 
 /// Set like the app's own document view: a readable column, ruled tables, code on a surface.
 const DOCUMENT_STYLE: &str = "<style>\
@@ -29,16 +111,39 @@ const DOCUMENT_STYLE: &str = "<style>\
 /// The whole document, styled from the page's theme variables.
 #[must_use]
 pub fn render_markdown_article(source: &str, page_csp: &str) -> String {
+    render_markdown_article_with_resolved(source, page_csp, &[])
+}
+
+/// The whole document after server-side handle resolution. `resolved` lists the exact data URIs
+/// the server produced for this version, including built-in SVG icons the ordinary URL policy
+/// refuses for user-authored Markdown.
+#[must_use]
+pub fn render_markdown_article_with_resolved(
+    source: &str,
+    page_csp: &str,
+    resolved: &[String],
+) -> String {
     format!(
         "{DOCUMENT_STYLE}<article class=\"doc\">{}</article>",
-        render_markdown_document(source, page_csp)
+        render_markdown_document_with_resolved(source, page_csp, resolved)
     )
 }
 
 /// Renders Markdown to a sanitized HTML fragment for a page served under `page_csp`.
 #[must_use]
 pub fn render_markdown_document(source: &str, page_csp: &str) -> String {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    render_markdown_document_with_resolved(source, page_csp, &[])
+}
+
+/// Renders Markdown with an allowlist of server-resolved destinations (spec §5: resolve before
+/// URL policy enforcement).
+#[must_use]
+pub fn render_markdown_document_with_resolved(
+    source: &str,
+    page_csp: &str,
+    resolved: &[String],
+) -> String {
+    let options = markdown_options();
     let mut out = String::with_capacity(source.len() + 64);
     let mut link_stack: Vec<bool> = Vec::new();
     let mut image_stack: Vec<ImageState> = Vec::new();
@@ -115,7 +220,7 @@ pub fn render_markdown_document(source: &str, page_csp: &str) -> String {
                     }
                 }
                 Tag::Image { dest_url, .. } => {
-                    let allowed = image_allowed(&dest_url, page_csp);
+                    let allowed = image_allowed(&dest_url, page_csp, resolved);
                     image_stack.push(ImageState {
                         src: allowed.then(|| dest_url.to_string()),
                         alt: String::new(),
@@ -252,9 +357,14 @@ fn link_allowed(url: &str) -> bool {
 
 /// An image destination the page may actually load: an `https` URL when the CSP permits
 /// remote images, or a raster `data:` URL when it permits `data:`.
-fn image_allowed(url: &str, page_csp: &str) -> bool {
+fn image_allowed(url: &str, page_csp: &str, resolved: &[String]) -> bool {
     let url = url.trim();
     if is_raster_data_url(url) {
+        return csp_img_tokens(page_csp)
+            .iter()
+            .any(|t| t == "data:" || t == "*");
+    }
+    if resolved.iter().any(|uri| uri == url) && is_data_image_url(url) {
         return csp_img_tokens(page_csp)
             .iter()
             .any(|t| t == "data:" || t == "*");
@@ -265,6 +375,11 @@ fn image_allowed(url: &str, page_csp: &str) -> bool {
             .any(|t| t == "https:" || t == "*");
     }
     false
+}
+
+fn is_data_image_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("data:image/") && lower.contains(";base64,")
 }
 
 fn is_raster_data_url(url: &str) -> bool {
@@ -308,7 +423,9 @@ fn csp_img_tokens(page_csp: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::render_markdown_document;
+    use super::{
+        render_markdown_document, render_markdown_document_with_resolved, scan_image_destinations,
+    };
 
     const CSP_ISOLATED: &str = "default-src 'none'; img-src data: blob:; connect-src 'none'";
     const CSP_WITH_HTTPS_IMAGES: &str =
@@ -386,5 +503,38 @@ mod tests {
             remote_ok.contains("src=\"https://example.com/chart.png\""),
             "{remote_ok}"
         );
+    }
+
+    #[test]
+    fn markdown_image_scan_ignores_code_and_literal_text_and_finds_spans() {
+        let src = "# Doc\n\n![HR agent](asset:a2) and `![code](asset:a1)`\n\n```md\n![fence](asset:a1)\n```\n\n![ref][shot]\n\n[shot]: asset:a3\n";
+        let found = scan_image_destinations(src);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let first = found.first();
+        assert_eq!(first.map(|image| image.dest.as_str()), Some("asset:a2"));
+        assert!(
+            first.is_some_and(|image| image.span.is_some()),
+            "inline image span missing"
+        );
+        if let Some((start, end)) = first.and_then(|image| image.span) {
+            assert_eq!(src.get(start..end), Some("asset:a2"));
+        }
+        let second = found.get(1);
+        assert_eq!(second.map(|image| image.dest.as_str()), Some("asset:a3"));
+        assert!(
+            second.is_some_and(|image| image.span.is_none()),
+            "reference image has no inline span"
+        );
+    }
+
+    #[test]
+    fn resolved_svg_icons_render_only_when_the_server_resolved_them() {
+        let svg = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+        let src = format!("![search]({svg})\n");
+        let blocked = render_markdown_document(&src, CSP_ISOLATED);
+        assert!(!blocked.contains("<img"), "{blocked}");
+        let resolved =
+            render_markdown_document_with_resolved(&src, CSP_ISOLATED, &[svg.to_owned()]);
+        assert!(resolved.contains(&format!("src=\"{svg}\"")), "{resolved}");
     }
 }

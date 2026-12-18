@@ -355,8 +355,9 @@ pub async fn resolve_and_pin_version_assets(
     resolve_and_pin_inner(tx, principal, request, None).await
 }
 
-/// Pins only the handles an HTML or React artifact actually uses. Invalid references are left
-/// unpinned for the source validator to report rather than aborting the saved version.
+/// Pins only the handles an HTML, React, Markdown or deck artifact actually uses. Invalid
+/// references are left unpinned for the source validator to report rather than aborting the
+/// saved version.
 ///
 /// # Errors
 /// Propagates database failures and a genuine handle rebinding conflict.
@@ -367,7 +368,7 @@ pub async fn resolve_and_pin_saved_artifact(
     kind: &str,
     body: &str,
 ) -> Result<Vec<VersionAssetPin>, ApiError> {
-    if !matches!(kind, "html" | "react") {
+    if !matches!(kind, "html" | "react" | "markdown" | "deck") {
         return resolve_and_pin_version_assets(tx, principal, request).await;
     }
     let used = super::source_refs::used_handles(kind, body);

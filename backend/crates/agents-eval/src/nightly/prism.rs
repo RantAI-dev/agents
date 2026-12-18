@@ -74,6 +74,7 @@ fn slide(number: u32, kind: SlideLayoutKind, heading: &str, bullets: &[&str]) ->
         heading: heading.to_owned(),
         bullets: bullets.iter().map(|b| (*b).to_owned()).collect(),
         speaker_notes: None,
+        visual: None,
     }
 }
 

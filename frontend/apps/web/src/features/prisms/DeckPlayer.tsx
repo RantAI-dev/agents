@@ -1,7 +1,8 @@
 import type { RantaiApi } from "@rantai/api-client";
 import { Badge, Button, Icon, cx } from "@rantai/ui";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import "./deckPlayer.css";
+import { VisualSlot, visualOf, visualRefsOf } from "./DeckVisual";
 import { downloadText, printWithClass } from "./canvasFiles";
 import { CanvasGlyph } from "./canvasGlyphs";
 import {
@@ -12,6 +13,7 @@ import {
   violationText,
 } from "./prismModel";
 import { BuildFailedError, deckKeyStep, downloadName, loadExportableHtml } from "./prismRuntime";
+export { type DeckVisualView, visualOf } from "./DeckVisual";
 
 type DeckSlide = DeckDocument["slides"][number];
 
@@ -54,13 +56,19 @@ export function SlideView({
   deckTitle,
   index,
   total,
+  media,
+  mediaLoading = false,
 }: {
   slide: DeckSlide;
   deckTitle: string;
   index: number;
   total: number;
+  /** Authorized per-version media URLs keyed by visual ref (omitted offline/SSR). */
+  media?: Readonly<Record<string, string>> | undefined;
+  mediaLoading?: boolean | undefined;
 }) {
   const { bullets } = slide;
+  const visual = visualOf(slide);
   let content: ReactNode;
   switch (slide.layoutKind) {
     case "title":
@@ -140,9 +148,41 @@ export function SlideView({
         </>
       );
   }
+  const visualSrc = visual ? media?.[visual.ref] : undefined;
+  const background = visual?.position === "background";
+  const split = visual && !background;
   return (
-    <div className={cx("dk-slide", `dk-slide--${slide.layoutKind}`)} data-layout={slide.layoutKind}>
-      <div className="dk-slide__body">{content}</div>
+    <div
+      className={cx(
+        "dk-slide",
+        `dk-slide--${slide.layoutKind}`,
+        visual && "dk-slide--visual",
+        visual && `dk-slide--visual-${visual.position}`,
+        visual && `dk-slide--fit-${visual.fit}`,
+      )}
+      data-layout={slide.layoutKind}
+    >
+      {visual && background ? (
+        <VisualSlot
+          key={visualSrc ?? "no-src"}
+          visual={visual}
+          src={visualSrc}
+          loading={mediaLoading}
+        />
+      ) : null}
+      {split ? (
+        <div className="dk-slide__body dk-slide__body--split">
+          <div className="dk-slide__content">{content}</div>
+          <VisualSlot
+            key={visualSrc ?? "no-src"}
+            visual={visual}
+            src={visualSrc}
+            loading={mediaLoading}
+          />
+        </div>
+      ) : (
+        <div className="dk-slide__body">{content}</div>
+      )}
       <span className="dk-slide__num rai-mono">
         {index + 1} / {total}
       </span>
@@ -159,6 +199,8 @@ export interface DeckPlayerProps {
   initialIndex?: number;
   initialNotes?: boolean;
   initialAudit?: DeckCheck;
+  /** Authorized media URLs keyed by visual ref; supplied directly in tests/stories. */
+  media?: Readonly<Record<string, string>> | undefined;
 }
 
 function auditBadge(check: DeckCheck) {
@@ -224,6 +266,7 @@ export function DeckPlayer({
   initialIndex = 0,
   initialNotes = false,
   initialAudit,
+  media,
 }: DeckPlayerProps) {
   const deck = parseDeck(body);
   const count = deck?.slides.length ?? 0;
@@ -232,8 +275,45 @@ export function DeckPlayer({
   const [audit, setAudit] = useState<DeckCheck | "running" | null>(initialAudit ?? null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [full, setFull] = useState(false);
+  const [loadedMedia, setLoadedMedia] = useState<Readonly<Record<string, string>>>(media ?? {});
+  const [mediaLoading, setMediaLoading] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const thumbs = useRef<HTMLOListElement>(null);
+  const visualRefs = useMemo(() => visualRefsOf(body), [body]);
+
+  useEffect(() => {
+    if (media) setLoadedMedia(media);
+  }, [media]);
+
+  useEffect(() => {
+    if (media || !api || !prismId || version === undefined || visualRefs.length === 0) return;
+    let active = true;
+    setMediaLoading(true);
+    api.listPrismVersionAssets(prismId, version).then(
+      (page) => {
+        if (!active) return;
+        const next: Record<string, string> = {};
+        for (const pin of page.data) {
+          if (pin.allowedUse !== "place" || !pin.isAvailable) continue;
+          if (!visualRefs.includes(pin.handle)) continue;
+          next[pin.handle] = api.assetThumbnailUrl(
+            `/v1/prisms/${encodeURIComponent(prismId)}/versions/${version}/assets/content?handle=${encodeURIComponent(pin.handle)}`,
+          );
+        }
+        setLoadedMedia(next);
+        setMediaLoading(false);
+      },
+      () => {
+        if (!active) return;
+        setLoadedMedia({});
+        setMediaLoading(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, prismId, version, visualRefs, media]);
+  const activeMedia = media ?? loadedMedia;
 
   useEffect(() => {
     const onChange = () => setFull(document.fullscreenElement === root.current);
@@ -374,7 +454,14 @@ export function DeckPlayer({
       ) : null}
 
       <div className="dk-stage">
-        <SlideView slide={slide} deckTitle={deck.title} index={at} total={count} />
+        <SlideView
+          slide={slide}
+          deckTitle={deck.title}
+          index={at}
+          total={count}
+          media={activeMedia}
+          mediaLoading={mediaLoading}
+        />
       </div>
       {notes ? (
         <aside className="dk-notes" aria-label="Speaker notes">
@@ -392,7 +479,14 @@ export function DeckPlayer({
               aria-current={i === at ? "true" : undefined}
               onClick={() => setIndex(i)}
             >
-              <SlideView slide={s} deckTitle={deck.title} index={i} total={count} />
+              <SlideView
+                slide={s}
+                deckTitle={deck.title}
+                index={i}
+                total={count}
+                media={activeMedia}
+                mediaLoading={mediaLoading}
+              />
             </button>
           </li>
         ))}
@@ -405,6 +499,8 @@ export function DeckPlayer({
             deckTitle={deck.title}
             index={i}
             total={count}
+            media={activeMedia}
+            mediaLoading={mediaLoading}
           />
         ))}
       </div>
