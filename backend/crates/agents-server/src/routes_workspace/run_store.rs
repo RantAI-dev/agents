@@ -183,7 +183,7 @@ pub(crate) async fn state_of(
 
 /// The chat's newest turn whose messages are not stored yet. A stopped turn counts until it has
 /// stored what it keeps, which is when `last_seq` is set.
-pub(super) async fn active(
+pub(crate) async fn active(
     tx: &mut TenantTx<'_>,
     session_id: Uuid,
 ) -> Result<Option<Uuid>, ApiError> {

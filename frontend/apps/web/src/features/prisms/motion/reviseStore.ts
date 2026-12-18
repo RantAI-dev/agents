@@ -2,14 +2,13 @@
 // selection, a confirmation naming what the agent may touch, the proposal's lifecycle by polling,
 // and acceptance. A stale base or a changed note stops the flow and says so; nothing retargets.
 
-import {
-  ApiRequestError,
-  type MotionProposalDto,
-  type MotionProposalThreadRef,
-  type PrismVersionDto,
-  type RantaiApi,
+import type {
+  MotionProposalDto,
+  MotionProposalThreadRef,
+  PrismVersionDto,
+  RantaiApi,
 } from "@rantai/api-client";
-import type { LineageMaps } from "./compare";
+import type { SendProposal } from "../prismChat";
 import {
   type CompareView,
   type MotionRevise,
@@ -27,7 +26,6 @@ export type {
   ReviseProblem,
   ReviseStage,
 } from "./reviseSupport";
-import { newKey } from "./composer";
 import type { SceneCheck } from "./engine";
 import { type MotionThreadView, type ThreadFilter, shownBy } from "./reviewModel";
 import {
@@ -39,6 +37,7 @@ import {
   eligibleRoots,
   endedOutcomes,
   isWorking,
+  sameRefs,
   selectionBlock,
   threadRef,
 } from "./reviseModel";
@@ -48,7 +47,6 @@ import {
   proposalCompareBuildKey,
 } from "./reviseProof";
 import type { MotionScene } from "./scene";
-import { pausedBy } from "./switches";
 
 export { type AfterAcknowledgement, proposalCompareBuildKey } from "./reviseProof";
 
@@ -68,6 +66,8 @@ export interface ReviseInputs {
 }
 
 export interface ReviseDeps {
+  sendToChat?: SendProposal | undefined;
+  refreshChat?: (() => void) | undefined;
   api: RantaiApi;
   prismId: string;
   announce: (message: string) => void;
@@ -171,22 +171,6 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     return s.chosen.filter((id) => ok.has(id));
   };
   const refsNow = () => effective().map((id) => threadRef(viewOf(id) as MotionThreadView));
-  const sameRefs = (
-    a: readonly MotionProposalThreadRef[],
-    b: readonly MotionProposalThreadRef[] | null,
-  ) =>
-    b !== null &&
-    a.length === b.length &&
-    a.every((r, i) => {
-      const o = b[i];
-      return (
-        o !== undefined &&
-        r.rootId === o.rootId &&
-        r.threadRevision === o.threadRevision &&
-        r.placementRevision === o.placementRevision
-      );
-    });
-
   /** Whether a proof names exactly this candidate's current visible exact After slot. */
   const proofMatches = (
     proof: AfterAcknowledgement,
@@ -315,16 +299,19 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
     createSlot = keyFor(createSlot, body);
     set({ stage: "sending", problem: null });
     try {
+      const handoff = deps().sendToChat;
+      if (handoff) {
+        await handoff(body, createSlot.key);
+        createSlot = null;
+        set({ ...INITIAL, filter: s.filter, slotEpoch: s.slotEpoch + 1 });
+        return;
+      }
       const created = await deps().api.createMotionProposal(deps().prismId, body, createSlot.key);
       createSlot = null;
       misses = 0;
       set({
+        ...cleared(),
         stage: "working",
-        after: null,
-        afterMin: 0,
-        comparing: false,
-        compareVisible: false,
-        slotEpoch: s.slotEpoch + 1,
         proposal: {
           id: created.id,
           state: created.state,
@@ -354,6 +341,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       await deps()
         .api.discardMotionProposal(deps().prismId, id)
         .catch(() => undefined);
+    deps().refreshChat?.();
   };
 
   const accept = async () => {
@@ -376,6 +364,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       );
       acceptSlot = null;
       set({ ...INITIAL, filter: s.filter, slotEpoch: s.slotEpoch + 1 });
+      deps().refreshChat?.();
       deps().saved(version);
       await deps().reloadComments();
       deps().announce(`Saved v${version.version}.`);
@@ -534,6 +523,7 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
   function build(): MotionRevise {
     return {
       ...actions,
+      inChat: Boolean(deps().sendToChat),
       available: inputs.enabled && inputs.canEdit,
       stage: s.stage,
       chosen: effective(),
@@ -552,6 +542,19 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
   }
 
   return {
+    resume: (p: MotionProposalDto) => {
+      if (
+        !inputs.enabled ||
+        !inputs.canEdit ||
+        inputs.version !== p.baseVersion ||
+        p.state !== "ready" ||
+        s.stage === "accepting"
+      )
+        return false;
+      stopPolling();
+      settle(p);
+      return true;
+    },
     getSnapshot: () => {
       snapshot ??= build();
       return snapshot;

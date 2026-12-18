@@ -16,6 +16,8 @@ pub struct MotionProposalThreadRef {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateMotionProposalRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<Uuid>,
     pub expected_base_version: i32,
     pub threads: Vec<MotionProposalThreadRef>,
     #[serde(default)]

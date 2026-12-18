@@ -3,6 +3,7 @@
 
 import type { PrismVersionDto, RantaiApi } from "@rantai/api-client";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { PrismChat, SendProposal } from "../prismChat";
 import type { PrismCommentsController } from "../usePrismComments";
 import { browserStore } from "./composer";
 import { useMotionEngine } from "./engine";
@@ -18,6 +19,9 @@ export type { MotionReview } from "./motionReview";
 export type { PendingNote, PlayerCommand } from "./reviewStore";
 
 interface Options {
+  chat?: PrismChat | null;
+  sendToChat?: SendProposal | undefined;
+  showPreview?: () => void;
   enabled: boolean;
   api: RantaiApi;
   prismId: string;
@@ -37,6 +41,8 @@ interface Options {
 const storage = browserStore();
 
 export function useMotionReview(o: Options): MotionReview {
+  const chat = o.chat;
+  const refresh = useRef<(() => void) | null>(null);
   const latest = useRef(o);
   latest.current = o;
   const engine = useMotionEngine();
@@ -53,6 +59,8 @@ export function useMotionReview(o: Options): MotionReview {
     const deps = (): MotionReviewDeps => {
       const c = latest.current;
       return {
+        sendToChat: c.sendToChat,
+        refreshChat: () => refresh.current?.(),
         showLatest: c.showLatest,
         saved: c.saved,
         schedule: timers,
@@ -80,5 +88,19 @@ export function useMotionReview(o: Options): MotionReview {
   }
   store.sync(inputs);
   useEffect(() => store.attach(), [store]);
+  useEffect(() => {
+    const next = chat?.preview;
+    if (
+      !next ||
+      !o.showPreview ||
+      next.prismId !== o.prismId ||
+      next.proposal.baseVersion !== o.version
+    )
+      return;
+    if (!store.revise.resume(next.proposal)) return;
+    refresh.current = next.refresh;
+    chat.consumed();
+    o.showPreview();
+  }, [chat, store, o]);
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }

@@ -33,7 +33,7 @@ pub(crate) const MODEL_REFUSAL_REASON: &str = "model_refusal";
 /// in history, as the existing lifecycle test requires.
 pub(crate) fn replayable_message() -> String {
     format!(
-        "m.status = 'active' AND m.finish_outcome IS DISTINCT FROM 'failed' \
+        "m.status = 'active' AND m.role <> 'tool' AND m.finish_outcome IS DISTINCT FROM 'failed' \
          AND NOT (m.role = 'user' AND m.stopped IS NOT NULL) \
          AND NOT (m.role = 'assistant' AND m.stopped IS NOT NULL \
                   AND COALESCE(btrim(m.content #>> '{{}}'::text[]), '') = '') \

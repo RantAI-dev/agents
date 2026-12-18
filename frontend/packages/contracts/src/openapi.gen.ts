@@ -4078,6 +4078,11 @@ export interface components {
             id: string;
             /** @description The person stopped the turn this message ends: a partial answer, or a question that got none. */
             isStopped?: boolean;
+            /**
+             * Format: uuid
+             * @description For a Motion tool message, its id also identifies the proposal on this Prism.
+             */
+            motionPrismId?: string | null;
             /** @description Artifact ordinals a tool loop closed synthetically between steps (drafts, not deliverables). */
             prismDraftOrdinals?: number[];
             requestContext?: null | components["schemas"]["RequestContextDto"];
@@ -4353,6 +4358,8 @@ export interface components {
             allowAssetReplacement?: boolean;
             allowDurationChange?: boolean;
             allowReparenting?: boolean;
+            /** Format: uuid */
+            chatId?: string | null;
             /** Format: int32 */
             expectedBaseVersion: number;
             instruction?: string | null;
@@ -6020,6 +6027,11 @@ export interface components {
             kind?: null | components["schemas"]["PrismKind"];
         };
         PrismDetailDto: {
+            /**
+             * Format: uuid
+             * @description The viewer's most recently active saved conversation for this Prism.
+             */
+            chatId?: string | null;
             prism: components["schemas"]["PrismDto"];
             versions: components["schemas"]["PrismVersionDto"][];
         };

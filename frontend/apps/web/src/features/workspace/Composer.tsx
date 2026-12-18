@@ -7,7 +7,7 @@ import type {
   ProjectDto,
 } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
-import { type ClipboardEvent, type DragEvent, useRef, useState } from "react";
+import { type ClipboardEvent, type DragEvent, type ReactNode, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import { AttachModal, type AttachTab } from "./AttachModal";
@@ -54,6 +54,7 @@ export interface ComposerProps {
   /** Default chat mode (`just-chat` | `knowledge-chat`), separate from the LLM model. */
   chatMode?: ChatMode;
   onChatModeChange?: (mode: ChatMode) => void;
+  editTarget?: ReactNode;
   onSend?: (text: string, extras: SendExtras) => void;
   /** Aborts the streaming answer; the Send button becomes Stop while `busy`. */
   onStop?: () => void;
@@ -150,6 +151,7 @@ export function Composer({
   onModelChange,
   chatMode,
   onChatModeChange,
+  editTarget,
   onSend,
   onStop,
   api,
@@ -381,6 +383,7 @@ export function Composer({
             )}
           </div>
           <div className="composer__body">
+            {editTarget}
             <ContextChips
               files={files}
               onRemoveFile={staged.remove}

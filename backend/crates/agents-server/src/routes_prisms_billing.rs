@@ -44,6 +44,7 @@ mod motion_storyboard_generate;
 pub(crate) mod motion_storyboard_turn;
 mod motion_storyboard_validate;
 pub(crate) mod motion_version_identity;
+mod prism_chat;
 pub mod prism_checks;
 mod prism_comment_motion;
 mod prism_comment_placement;

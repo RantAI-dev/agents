@@ -26,6 +26,7 @@ import { loadMotionSwitches } from "./motion/switches";
 import { useCanvasIdentity } from "./motion/useCanvasIdentity";
 import { useMotionReview } from "./motion/useMotionReview";
 import { duplicatePrism, renamePrism } from "./prismCanvasActions";
+import { type PrismChat, canvasChat } from "./prismChat";
 import {
   type CommentThread,
   commentedLineCounts,
@@ -57,6 +58,7 @@ type OldFixState = { request: FixRequest; threads?: readonly CommentThread[] };
 export interface PrismCanvasProps {
   api: RantaiApi;
   detail: PrismDetailDto;
+  chat?: PrismChat | null;
   /** The version on screen; falls back to the latest when it is missing. */
   selected: number | null;
   onSelect: (version: number) => void;
@@ -91,7 +93,8 @@ export function PrismCanvas({
   initialViewport = "desktop",
   onClose,
   onExpand,
-  onFix,
+  onFix: suppliedFix,
+  chat = null,
   fileUrl,
   actions,
   onReviewOpenChange,
@@ -148,6 +151,10 @@ export function PrismCanvas({
 
   const cmt = usePrismComments(api, prism.id, version, setNotice);
   const motion = kind === "motion";
+  const { onFix, sendToChat } = canvasChat(chat, detail, suppliedFix, () => {
+    setCommentsOpen(false);
+    setCommentMode(false);
+  });
   const identity = useCanvasIdentity(api, prism.id, versions, version, motion, identityRefresh);
   // The workspace's Motion switches; an invite page learns them only from refusals.
   useEffect(() => {
@@ -160,6 +167,13 @@ export function PrismCanvas({
   useEffect(() => onReviewOpenChange?.(reviewOpen), [reviewOpen, onReviewOpenChange]);
   const review = useMotionReview({
     enabled: motion,
+    chat,
+    sendToChat,
+    showPreview: () => {
+      setPreviewMounted(true);
+      setTab("preview");
+      setCommentsOpen(true);
+    },
     api,
     prismId: prism.id,
     version,
@@ -186,14 +200,11 @@ export function PrismCanvas({
 
   const head = latest?.version ?? 0;
   /** An edit of an older version would silently drop what is current; the person decides. */
-  const requestFix = (req: FixRequest, threads?: readonly CommentThread[]): boolean => {
-    if (!onFix) return false;
-    if (needsVersionChoice(req, head)) {
+  const requestFix = (req: FixRequest, threads?: readonly CommentThread[]) => {
+    if (!onFix) return;
+    if (needsVersionChoice(req, head))
       setOldFix(threads ? { request: req, threads } : { request: req });
-      return false;
-    }
-    onFix(req);
-    return true;
+    else onFix(req);
   };
   // A choice made for one version means nothing once another is shown.
   // biome-ignore lint/correctness/useExhaustiveDependencies: resets when the shown version changes
@@ -216,7 +227,7 @@ export function PrismCanvas({
       return;
     }
     setCommentMode(false);
-    const sent = requestFix(
+    requestFix(
       {
         prismId: prism.id,
         title: prism.title,
@@ -227,12 +238,6 @@ export function PrismCanvas({
         mode: "comments",
       },
       prepared.placeable,
-    );
-    if (!sent) return;
-    setNotice(
-      prepared.placeable.length === 1
-        ? "Sent comment to AI to fix…"
-        : `Sent ${prepared.placeable.length} comments to AI to fix…`,
     );
   };
 
@@ -435,13 +440,8 @@ export function PrismCanvas({
                 return;
               }
               onFix({ ...oldFix.request, version: head, error: prepared.payload });
-              setNotice(
-                prepared.skipped.length > 0
-                  ? `Sent ${prepared.placeable.length} comment${prepared.placeable.length === 1 ? "" : "s"} to AI for v${head} (${prepared.skipped.length} couldn't be placed and ${prepared.skipped.length === 1 ? "was" : "were"} skipped).`
-                  : prepared.placeable.length === 1
-                    ? "Sent comment to AI to fix…"
-                    : `Sent ${prepared.placeable.length} comments to AI to fix…`,
-              );
+              if (prepared.skipped.length)
+                setNotice(`${prepared.skipped.length} unplaced comments skipped.`);
               return;
             }
             onFix({ ...oldFix.request, version: head });

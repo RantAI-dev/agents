@@ -114,7 +114,9 @@ function Confirm({ review }: { review: MotionReview }) {
         }}
       >
         <header>
-          <h3 className="mr-revise__title">Ask the agent to preview edits</h3>
+          <h3 className="mr-revise__title">
+            {revise.inChat ? "Preview edits in chat" : "Ask the agent to preview edits"}
+          </h3>
           <p className="mr-revise__lede">
             {`From v${review.version}. You'll compare the result before anything is saved.`}
           </p>
@@ -224,7 +226,7 @@ function Confirm({ review }: { review: MotionReview }) {
             disabled={sending || notes.length === 0 || !review.switches.proposals}
             aria-describedby="mr-revise-summary"
           >
-            {sending ? "Sending…" : "Ask agent to preview"}
+            {sending ? "Sending…" : revise.inChat ? "Send to chat" : "Ask agent to preview"}
           </Button>
         </div>
       </form>

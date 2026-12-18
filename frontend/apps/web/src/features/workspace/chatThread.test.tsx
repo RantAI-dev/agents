@@ -340,3 +340,51 @@ describe("multimodal turns", () => {
     expect(thread.messages[1]).not.toHaveProperty("attachments");
   });
 });
+
+test("reopening chat restores a Motion request without answer or retry controls", () => {
+  const thread = threadFromDetail({
+    session: chat(),
+    messages: [
+      {
+        id: "proposal",
+        seq: 1,
+        role: "tool",
+        motionPrismId: "film",
+        content: "Preview edits from 1 selected note on v2.",
+        status: "active",
+        excludeFromMemory: true,
+        createdAt: chat().createdAt,
+      },
+    ],
+  });
+  expect(thread.messages[0]?.motionPrismId).toBe("film");
+  const html = renderToStaticMarkup(<ChatThreadView thread={thread} onRetry={() => {}} />);
+  expect(html).toContain("Preview edits from 1 selected note on v2.");
+  expect(html).not.toContain("Answered by");
+  expect(html).not.toContain("Retry");
+});
+
+test("a proposal receipt belongs to one saved chat, only once", () => {
+  const state = threadFromDetail({ session: chat(), messages: [] });
+  const receipt = {
+    type: "motion-preview",
+    chatId: chat().id,
+    id: "preview",
+    prismId: "film",
+    content: "Preview changes.",
+  } as const;
+  const next = threadReducer(state, receipt);
+  expect(next.messages).toEqual([
+    {
+      role: "tool",
+      id: "preview",
+      content: "Preview changes.",
+      motionPrismId: "film",
+      status: "done",
+    },
+  ]);
+  expect(threadReducer(next, receipt)).toBe(next);
+  expect(threadReducer(state, { ...receipt, chatId: "other" })).toBe(state);
+  const privateThread = { ...state, incognito: true };
+  expect(threadReducer(privateThread, receipt)).toBe(privateThread);
+});

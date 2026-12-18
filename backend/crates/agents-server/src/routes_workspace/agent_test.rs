@@ -395,6 +395,7 @@ async fn test_agent(
                 Some((client, llm_request, _)) => {
                     let loop_ctx = AgenticLoopContext {
                         kb_scope: &kb_scope,
+                        allow_storyboard_completion: false,
                         mcp_tools: &mcp_tools,
                         bound_pipelines: &bound_pipelines,
                         memory_policy: None,

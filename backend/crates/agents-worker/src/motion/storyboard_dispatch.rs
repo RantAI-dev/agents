@@ -172,7 +172,7 @@ pub(crate) async fn load_storyboard_snapshot(
         chat_id,
         owner_user_id,
         title,
-        shots_json,
+        mut shots_json,
         audio_json,
         assumptions_json,
         design_system_id,
@@ -232,10 +232,25 @@ pub(crate) async fn load_storyboard_snapshot(
         tx.rollback().await.map_err(|_| SnapshotError::Internal)?;
         return Err(SnapshotError::Paused);
     }
+    // The editor approves durations. Supply exact offsets so the model never has to sum them.
+    let mut duration: i64 = 0;
+    for shot in shots_json.as_array_mut().ok_or(SnapshotError::Internal)? {
+        let frames = shot
+            .get("durationFrames")
+            .and_then(Value::as_i64)
+            .ok_or(SnapshotError::Internal)?;
+        shot.as_object_mut()
+            .ok_or(SnapshotError::Internal)?
+            .insert("startFrame".to_owned(), json!(duration));
+        duration = duration
+            .checked_add(frames)
+            .ok_or(SnapshotError::Internal)?;
+    }
     let context = json!({
         "storyboard": {
             "title": title,
             "shots": shots_json,
+            "durationFrames": duration,
             "audio": audio_json,
             "assumptions": assumptions_json,
         },

@@ -1,6 +1,6 @@
 import type { PrismDetailDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { type Resource, failureCopy, settle } from "../../lib/resource";
 import { type ParsedArtifact, artifactSubtitle } from "../workspace/artifacts";
 import { PrismCanvas } from "./PrismCanvas";
@@ -14,6 +14,7 @@ import {
   identityScopeKey,
   useIdentityRefresh,
 } from "./motion/identityRefresh";
+import { PrismChatContext } from "./prismChat";
 import { latestVersion } from "./prismModel";
 import type { FixRequest } from "./prismRuntime";
 
@@ -63,6 +64,7 @@ function LiveCanvas({
   fileUrl,
   initialDetail,
 }: PrismCanvasPaneProps & { prismId: string; version: number | null }) {
+  const chat = useContext(PrismChatContext);
   const [detail, setDetail] = useState<Resource<PrismDetailDto>>(
     initialDetail ? { kind: "ready", data: initialDetail } : { kind: "loading" },
   );
@@ -160,6 +162,7 @@ function LiveCanvas({
         onSelectVersion?.(prismId, v);
       }}
       mode="pane"
+      chat={chat}
       onClose={onClose}
       onExpand={onExpand ? () => onExpand(prismId) : undefined}
       onFix={onFix}

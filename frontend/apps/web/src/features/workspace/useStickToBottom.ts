@@ -12,7 +12,7 @@ export function isNearBottom(el: {
 }
 
 /** The element that actually scrolls: the closest ancestor with scrollable overflow. */
-function scrollParent(el: HTMLElement | null): HTMLElement | null {
+export function scrollParent(el: HTMLElement | null): HTMLElement | null {
   for (let node = el?.parentElement ?? null; node; node = node.parentElement) {
     const { overflowY } = getComputedStyle(node);
     if (overflowY === "auto" || overflowY === "scroll") return node;
@@ -33,13 +33,27 @@ export function useStickToBottom(anchor: RefObject<HTMLElement | null>, contentK
     const el = scrollParent(anchor.current);
     scroller.current = el;
     if (!el) return;
+    let previous = el.scrollTop;
     const onScroll = () => {
-      const near = isNearBottom(el);
-      pinned.current = near;
-      setAway(!near);
+      // A widening storyboard can move the browser's scroll anchor down before resize fires.
+      pinned.current = isNearBottom(el) || (pinned.current && el.scrollTop >= previous);
+      previous = el.scrollTop;
+      setAway(!pinned.current);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    // Storyboards and edit previews can grow after the message text has stopped changing.
+    const content = anchor.current?.parentElement;
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (pinned.current) el.scrollTop = el.scrollHeight;
+          });
+    if (content) observer?.observe(content);
+    return () => {
+      observer?.disconnect();
+      el.removeEventListener("scroll", onScroll);
+    };
   }, [anchor]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `contentKey` is the trigger.

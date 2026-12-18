@@ -226,6 +226,7 @@ pub(crate) async fn run_trial(
             let mut emitter = SseEmitter::new(eval_run_id, tx);
             let loop_ctx = AgenticLoopContext {
                 kb_scope: &prepared.kb_scope,
+                allow_storyboard_completion: false,
                 mcp_tools: &prepared.mcp_tools,
                 bound_pipelines: &prepared.bound_pipelines,
                 memory_policy: None,

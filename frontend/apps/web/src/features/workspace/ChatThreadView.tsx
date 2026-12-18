@@ -13,6 +13,7 @@ import { ArtifactCard, type ArtifactCardState } from "./ArtifactCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageActions } from "./MessageActions";
 import type { FileUrl } from "./MessageAttachments";
+import { MotionPreviewMessage } from "./MotionPreviewMessage";
 import { ToolTrace } from "./ToolTrace";
 import { UserMessage } from "./UserMessage";
 import { retractionNotice } from "./answerGuard";
@@ -302,6 +303,19 @@ export function ChatThreadView({
           ) : null}
           <ol className="thread__list">
             {thread.messages.map((m, i) => {
+              if (m.role === "tool")
+                return m.motionPrismId ? (
+                  <MotionPreviewMessage
+                    key={m.id}
+                    id={m.id}
+                    prismId={m.motionPrismId}
+                    content={m.content}
+                  />
+                ) : (
+                  <li key={m.id} className="msg">
+                    {m.content}
+                  </li>
+                );
               const score = onScore?.(m);
               const settled = m.status === "done" || m.status === "failed";
               const asked =

@@ -13,6 +13,7 @@ pub(crate) struct AgenticTurnResult {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub failed: bool,
+    pub storyboard_completion: bool,
     /// The model stopped at its output limit: `reply` is a kept partial, not a finished answer
     /// and not a failure.
     pub truncated: bool,

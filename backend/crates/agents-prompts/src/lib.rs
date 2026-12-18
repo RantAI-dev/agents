@@ -64,6 +64,7 @@ pub enum PromptId {
     PrismRepair,
     PrismMotionProposal,
     PrismMotionStoryboardBuild,
+    PrismMotionStoryboardComplete,
 }
 
 impl PromptId {
@@ -105,6 +106,7 @@ impl PromptId {
             Self::PrismRepair => "prism_repair",
             Self::PrismMotionProposal => "prism_motion_proposal",
             Self::PrismMotionStoryboardBuild => "prism_motion_storyboard_build",
+            Self::PrismMotionStoryboardComplete => "prism_motion_storyboard_complete",
         }
     }
 
@@ -147,6 +149,7 @@ impl PromptId {
             Self::PrismRepair,
             Self::PrismMotionProposal,
             Self::PrismMotionStoryboardBuild,
+            Self::PrismMotionStoryboardComplete,
         ]
     }
 }
@@ -321,9 +324,14 @@ const PRISM_MOTION_PROPOSAL: Prompt = Prompt {
     rev: 2,
     text: include_str!("../prompts/prism/motion_proposal.md"),
 };
+const PRISM_MOTION_STORYBOARD_COMPLETE: Prompt = Prompt {
+    id: PromptId::PrismMotionStoryboardComplete,
+    rev: 1,
+    text: include_str!("../prompts/prism/motion_storyboard_complete.md"),
+};
 const PRISM_MOTION_STORYBOARD_BUILD: Prompt = Prompt {
     id: PromptId::PrismMotionStoryboardBuild,
-    rev: 1,
+    rev: 2,
     text: include_str!("../prompts/prism/motion_storyboard_build.md"),
 };
 
@@ -366,6 +374,7 @@ pub const fn prompt(id: PromptId) -> &'static Prompt {
         PromptId::PrismRepair => &PRISM_REPAIR,
         PromptId::PrismMotionProposal => &PRISM_MOTION_PROPOSAL,
         PromptId::PrismMotionStoryboardBuild => &PRISM_MOTION_STORYBOARD_BUILD,
+        PromptId::PrismMotionStoryboardComplete => &PRISM_MOTION_STORYBOARD_COMPLETE,
     }
 }
 

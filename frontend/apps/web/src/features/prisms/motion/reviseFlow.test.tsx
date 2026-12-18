@@ -344,3 +344,66 @@ describe("agent edits paused by the server", () => {
     expect(denied.snap().switches.proposals).toBe(true);
   });
 });
+
+test("confirmed notes go to chat once and comparison still requires visible After proof", async () => {
+  const requests: unknown[] = [];
+  const h = reviewHarness({
+    versions: [versionOf(1), versionOf(2)],
+    version: 2,
+    sendToChat: async (body, key) => {
+      requests.push({ body, key });
+    },
+  });
+  h.state.comments = [
+    placedRoot("r1", "Shorter", { version: 2 }),
+    placedRoot("r2", "Private", { version: 2 }),
+  ];
+  const off = h.store.attach();
+  h.snap().revise.toggle("r1");
+  h.snap().revise.review();
+  h.snap().revise.setInstruction("Keep the logo");
+  expect(panel(h)).toContain("Send to chat");
+  await Promise.all([h.snap().revise.submit(), h.snap().revise.submit()]);
+  expect(requests).toEqual([
+    {
+      key: expect.any(String),
+      body: expect.objectContaining({
+        instruction: "Keep the logo",
+        expectedBaseVersion: 2,
+        threads: [{ rootId: "r1", threadRevision: 1, placementRevision: 1 }],
+      }),
+    },
+  ]);
+  expect(h.state.timers).toHaveLength(0);
+  expect(h.snap().revise.stage).toBe("select");
+  expect(h.snap().revise.chosen).toEqual([]);
+  h.store.revise.resume(proposalOf("ready", { baseVersion: 1 }));
+  expect(h.snap().revise.compare).toBeNull();
+  h.store.revise.resume(proposalOf("ready"));
+  expect(h.snap().revise.compare?.proposalId).toBe("pr1");
+  await h.snap().revise.accept();
+  expect(h.seen).toHaveLength(0);
+  off();
+});
+
+test("a failed handoff keeps the notes and retries the same request without a second model call", async () => {
+  const keys: string[] = [];
+  const h = reviewHarness({
+    sendToChat: async (_body, key) => {
+      keys.push(key);
+      if (keys.length === 1) throw new Error("offline");
+    },
+  });
+  h.state.comments = [placedRoot("r1", "Warmer")];
+  h.snap().revise.toggle("r1");
+  h.snap().revise.review();
+  await h.snap().revise.submit();
+  expect(h.snap().revise.stage).toBe("confirm");
+  expect(h.snap().revise.chosen).toEqual(["r1"]);
+  expect(h.snap().revise.problem?.kind).toBe("offline");
+  await h.snap().revise.submit();
+  expect(keys).toHaveLength(2);
+  expect(keys).toEqual([expect.any(String), keys[0]]);
+  expect(h.snap().revise.stage).toBe("select");
+  expect(h.seen).toHaveLength(0);
+});

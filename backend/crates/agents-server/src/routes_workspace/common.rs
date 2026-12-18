@@ -154,6 +154,9 @@ pub use super::files::ChatAttachmentDto;
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatMessageDto {
+    /// For a Motion tool message, its id also identifies the proposal on this Prism.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_prism_id: Option<Uuid>,
     pub id: Uuid,
     pub seq: i64,
     pub role: String,

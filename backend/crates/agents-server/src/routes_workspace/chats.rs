@@ -35,6 +35,7 @@ use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 #[derive(sqlx::FromRow)]
 struct MessageRow {
+    motion_prism_id: Option<Uuid>,
     id: Uuid,
     seq: i64,
     role: String,
@@ -241,7 +242,7 @@ async fn get_chat(
         // of not at all, and a client following the run reads the chat again at its end.
         let active_run_id = run_store::active(&mut tx, id).await?;
         let rows = sqlx::query_as::<_, MessageRow>(&format!(
-            "SELECT m.id AS id, m.seq AS seq, m.role AS role, \
+            "SELECT m.id AS id, m.seq AS seq, m.role AS role, p.prism_id AS motion_prism_id, \
                     CASE WHEN m.status = 'retracted' THEN '\"\"'::jsonb ELSE m.content END AS content, \
                     m.exclude_from_memory AS exclude_from_memory, m.created_at AS created_at, \
                     CASE WHEN s.is_incognito THEN '[]'::jsonb ELSE m.citations END AS citations, \
@@ -257,6 +258,8 @@ async fn get_chat(
                     CASE WHEN m.role = 'user' THEN m.request_context ELSE NULL END AS request_context \
              FROM chat_messages m \
              JOIN chat_sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id \
+             LEFT JOIN prism_motion_proposals p ON m.role = 'tool' AND m.status = 'active' \
+               AND p.tenant_id = m.tenant_id AND p.id = m.id AND p.owner_user_id = s.user_id \
              LEFT JOIN answer_scores score \
                ON score.tenant_id = m.tenant_id AND score.message_id = m.id \
              WHERE m.session_id = $1 ORDER BY m.seq ASC",
@@ -270,6 +273,7 @@ async fn get_chat(
             .map(|row| {
                 let is_user = row.role == "user";
                 ChatMessageDto {
+                motion_prism_id: row.motion_prism_id,
                 id: row.id,
                 seq: row.seq,
                 role: row.role,
