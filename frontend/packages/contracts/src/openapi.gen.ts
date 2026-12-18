@@ -6595,8 +6595,11 @@ export interface components {
         PromoteAssetRequest: {
             /** Format: uuid */
             assetId: string;
-            /** @description Confirms that the project audience is allowed to discover and reuse this copy. */
-            confirmAudience?: boolean;
+            /**
+             * @description Echoes the `confirmToken` from the `409 approval_required` response that showed the
+             *     destination project's audience.
+             */
+            confirmToken?: string | null;
         };
         /** @description One overridable default replaced by organization text. */
         PromptOverride: {
@@ -6802,8 +6805,11 @@ export interface components {
          */
         RetractedRetention: "none" | "hash" | "encrypted";
         RevokeAssetRequest: {
-            /** @description Confirms the caller saw the impact counts and wants delivery blocked everywhere. */
-            confirm?: boolean;
+            /**
+             * @description Echoes the `confirmToken` from the `409 approval_required` response that showed the
+             *     revocation impact.
+             */
+            confirmToken?: string | null;
         };
         RevokeOtherSessionsResponse: {
             /** Format: int64 */
@@ -12386,6 +12392,8 @@ export interface operations {
             query?: {
                 /** @description When saved artifact pins exist: keep or revoke */
                 assetPins?: string;
+                /** @description Token from the 409 approval_required impact response */
+                confirmToken?: string;
             };
             header?: never;
             path: {
@@ -12410,7 +12418,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Saved artifact pins exist; choose keep or revoke with assetPins */
+            /** @description Saved artifact pins exist; confirm with assetPins and confirmToken */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18198,6 +18206,8 @@ export interface operations {
         parameters: {
             query?: {
                 assetPins?: string;
+                /** @description Token from the 409 approval_required impact response */
+                confirmToken?: string;
             };
             header?: never;
             path: {
@@ -18226,7 +18236,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Saved artifact pins exist; choose keep or revoke */
+            /** @description Saved artifact pins exist; confirm with assetPins and confirmToken */
             409: {
                 headers: {
                     [name: string]: unknown;

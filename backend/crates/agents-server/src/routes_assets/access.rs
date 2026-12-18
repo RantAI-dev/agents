@@ -23,6 +23,7 @@ pub(crate) struct AssetRecord {
     pub failure_code: Option<String>,
     pub revoked_at: Option<DateTime<Utc>>,
     pub created_by_user_id: Uuid,
+    pub source_revision: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -120,6 +121,7 @@ type AssetRow = (
     Option<String>,
     Option<DateTime<Utc>>,
     Uuid,
+    i32,
     DateTime<Utc>,
     DateTime<Utc>,
 );
@@ -131,7 +133,7 @@ pub(crate) async fn load_asset(
 ) -> Result<Option<AssetRecord>, ApiError> {
     let row: Option<AssetRow> = sqlx::query_as(
         "SELECT id, label, role, origin_kind, status, failure_code, revoked_at, \
-                created_by_user_id, created_at, updated_at \
+                created_by_user_id, source_revision, created_at, updated_at \
          FROM assets WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tx.tenant_id().as_uuid())
@@ -149,6 +151,7 @@ pub(crate) async fn load_asset(
             failure_code,
             revoked_at,
             created_by_user_id,
+            source_revision,
             created_at,
             updated_at,
         )| AssetRecord {
@@ -160,6 +163,7 @@ pub(crate) async fn load_asset(
             failure_code,
             revoked_at,
             created_by_user_id,
+            source_revision,
             created_at,
             updated_at,
         },

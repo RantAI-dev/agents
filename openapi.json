@@ -5690,6 +5690,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "confirmToken",
+            "in": "query",
+            "description": "Token from the 409 approval_required impact response",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5700,7 +5709,7 @@
             "description": "File not found"
           },
           "409": {
-            "description": "Saved artifact pins exist; choose keep or revoke with assetPins"
+            "description": "Saved artifact pins exist; confirm with assetPins and confirmToken"
           }
         },
         "security": [
@@ -13476,6 +13485,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "confirmToken",
+            "in": "query",
+            "description": "Token from the 409 approval_required impact response",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -13489,7 +13507,7 @@
             "description": ""
           },
           "409": {
-            "description": "Saved artifact pins exist; choose keep or revoke"
+            "description": "Saved artifact pins exist; confirm with assetPins and confirmToken"
           }
         },
         "security": [
@@ -24900,9 +24918,12 @@
             "type": "string",
             "format": "uuid"
           },
-          "confirmAudience": {
-            "type": "boolean",
-            "description": "Confirms that the project audience is allowed to discover and reuse this copy."
+          "confirmToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Echoes the `confirmToken` from the `409 approval_required` response that showed the\ndestination project's audience."
           }
         },
         "additionalProperties": false
@@ -25637,9 +25658,12 @@
       "RevokeAssetRequest": {
         "type": "object",
         "properties": {
-          "confirm": {
-            "type": "boolean",
-            "description": "Confirms the caller saw the impact counts and wants delivery blocked everywhere."
+          "confirmToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Echoes the `confirmToken` from the `409 approval_required` response that showed the\nrevocation impact."
           }
         },
         "additionalProperties": false

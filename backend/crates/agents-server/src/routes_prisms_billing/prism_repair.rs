@@ -715,6 +715,19 @@ async fn store_repaired_inner(
         let _ = tx.rollback().await;
         return false;
     }
+    if crate::routes_assets::pins::carry_version_pins(
+        &mut tx,
+        principal,
+        check.prism_id,
+        new_version,
+        head_version,
+    )
+    .await
+    .is_err()
+    {
+        let _ = tx.rollback().await;
+        return false;
+    }
     if super::motion_version_identity::persist_version_identity(
         tx.conn(),
         kind == PrismKind::Motion,

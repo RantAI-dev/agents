@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 type TestFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 async fn join_all<'a, T>(mut futures: Vec<TestFut<'a, T>>) -> Vec<T> {
@@ -56,7 +56,7 @@ async fn join_all<'a, T>(mut futures: Vec<TestFut<'a, T>>) -> Vec<T> {
     .await
 }
 
-const TINY_PNG: &[u8] = &[
+pub(crate) const TINY_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
     0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
@@ -66,22 +66,22 @@ const TINY_PNG: &[u8] = &[
 
 const QUEUE_LOCK: i64 = 4_800_048;
 
-struct Env {
-    pool: DbPool,
-    maint: DbPool,
-    store: ObjectStore,
-    app: Router,
-    _lock: sqlx::Transaction<'static, sqlx::Postgres>,
-    tenant: TenantId,
-    peer: UserId,
-    owner: UserId,
-    owner_token: String,
-    peer_token: String,
-    outsider_token: String,
-    storage_dir: std::path::PathBuf,
+pub(crate) struct Env {
+    pub(crate) pool: DbPool,
+    pub(crate) maint: DbPool,
+    pub(crate) store: ObjectStore,
+    pub(crate) app: Router,
+    pub(crate) _lock: sqlx::Transaction<'static, sqlx::Postgres>,
+    pub(crate) tenant: TenantId,
+    pub(crate) peer: UserId,
+    pub(crate) owner: UserId,
+    pub(crate) owner_token: String,
+    pub(crate) peer_token: String,
+    pub(crate) outsider_token: String,
+    pub(crate) storage_dir: std::path::PathBuf,
 }
 
-async fn setup(label: &str) -> TestResult<Option<Env>> {
+pub(crate) async fn setup(label: &str) -> TestResult<Option<Env>> {
     let Some((migrator_url, app_url)) = require_pg() else {
         return Ok(None);
     };
@@ -206,7 +206,7 @@ async fn post_message(app: &Router, token: &str, chat: Uuid, body: Value) -> Tes
     Ok(())
 }
 
-async fn drain_asset_jobs(env: &Env, tenant: TenantId) -> TestResult<()> {
+pub(crate) async fn drain_asset_jobs(env: &Env, tenant: TenantId) -> TestResult<()> {
     for _ in 0..20 {
         if !agents_worker::assets::run_next_asset_normalization_job(
             &env.maint,
@@ -246,7 +246,7 @@ async fn wait_for_asset(env: &Env, tenant: TenantId, source_id: Uuid) -> TestRes
     Ok(asset_id)
 }
 
-async fn asset_fixture(env: &Env, token: &str, chat: Uuid) -> TestResult<(Uuid, Uuid)> {
+pub(crate) async fn asset_fixture(env: &Env, token: &str, chat: Uuid) -> TestResult<(Uuid, Uuid)> {
     let attachment = upload_png(&env.app, token, false).await?;
     post_message(
         &env.app,
@@ -262,7 +262,7 @@ async fn asset_fixture(env: &Env, token: &str, chat: Uuid) -> TestResult<(Uuid, 
     Ok((asset, attachment))
 }
 
-async fn seed_prism_version(
+pub(crate) async fn seed_prism_version(
     tx: &mut agents_db::TenantTx<'_>,
     tenant: Uuid,
     owner: Uuid,
@@ -290,6 +290,19 @@ async fn seed_prism_version(
     .bind(prism_id)
     .bind(version)
     .bind(now)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO resource_grants \
+           (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, access_level) \
+         VALUES ($1, $2, 'prism', $3, 'user', $4, 'admin') \
+         ON CONFLICT (tenant_id, resource_kind, resource_id, principal_kind, principal_id) \
+         DO UPDATE SET access_level = EXCLUDED.access_level",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant)
+    .bind(prism_id)
+    .bind(owner)
     .execute(tx.conn())
     .await?;
     Ok(())
@@ -360,7 +373,7 @@ async fn insert_turn_asset(
     Ok(())
 }
 
-fn principal(tenant: TenantId, user: UserId) -> Principal {
+pub(crate) fn principal(tenant: TenantId, user: UserId) -> Principal {
     Principal {
         tenant_id: tenant,
         user_id: user,
@@ -689,25 +702,43 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
         Method::POST,
         &format!("/v1/projects/{project_id}/assets"),
         &env.owner_token,
-        Some(json!({"assetId": asset_id, "confirmAudience": true})),
+        Some(json!({"assetId": asset_id})),
     )
     .await?;
     assert_eq!(missing_key.status(), StatusCode::BAD_REQUEST);
-    let missing_confirm = promote(
+    let (missing_confirm_status, missing_confirm) = promote(
         app,
         &env.owner_token,
         project_id,
         "promo-confirm",
-        json!({"assetId": asset_id, "confirmAudience": false}),
+        json!({"assetId": asset_id}),
     )
     .await?;
-    assert_eq!(missing_confirm.0, StatusCode::CONFLICT);
+    assert_eq!(missing_confirm_status, StatusCode::CONFLICT);
+    assert_eq!(
+        missing_confirm["error"]["code"],
+        json!("approval_required"),
+        "{missing_confirm}"
+    );
+    assert!(
+        missing_confirm
+            .pointer("/error/details/audience/fingerprint")
+            .and_then(Value::as_str)
+            .is_some(),
+        "{missing_confirm}"
+    );
+    assert!(
+        missing_confirm
+            .pointer("/error/details/affectedArtifacts")
+            .is_some()
+    );
+    let promo_token = confirm_token(&missing_confirm)?;
     let promoted = promote(
         app,
         &env.owner_token,
         project_id,
         "promo-1",
-        json!({"assetId": asset_id, "confirmAudience": true}),
+        json!({"assetId": asset_id, "confirmToken": promo_token}),
     )
     .await?;
     assert_eq!(promoted.0, StatusCode::CREATED, "{}", promoted.1);
@@ -758,7 +789,7 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
         &env.peer_token,
         project_id,
         "promo-peer",
-        json!({"assetId": asset_id, "confirmAudience": true}),
+        json!({"assetId": asset_id}),
     )
     .await?;
     assert_eq!(peer_promote.0, StatusCode::FORBIDDEN);
@@ -767,7 +798,7 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
         &env.outsider_token,
         project_id,
         "promo-outsider",
-        json!({"assetId": asset_id, "confirmAudience": true}),
+        json!({"assetId": asset_id}),
     )
     .await?;
     assert_eq!(outsider_promote.0, StatusCode::NOT_FOUND);
@@ -810,7 +841,8 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
 
     // Concurrent duplicate promotion with the same key converges on one copy.
     let key = "promo-race";
-    let body = json!({"assetId": asset_id, "confirmAudience": true});
+    let race_token = promotion_token(app, &env.owner_token, project_id, key, asset_id).await?;
+    let body = json!({"assetId": asset_id, "confirmToken": race_token});
     let first = promote(app, &env.owner_token, project_id, key, body.clone());
     let second = promote(app, &env.owner_token, project_id, key, body);
     let results = join_all(vec![Box::pin(first), Box::pin(second)]).await;
@@ -827,7 +859,7 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
         &env.owner_token,
         project_id,
         key,
-        json!({"assetId": promoted_uuid, "confirmAudience": true}),
+        json!({"assetId": promoted_uuid, "confirmToken": race_token}),
     )
     .await?;
     assert_eq!(
@@ -861,16 +893,36 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
         Method::POST,
         &format!("/v1/assets/{asset_id}/revoke"),
         &env.owner_token,
-        Some(json!({"confirm": false})),
+        Some(json!({})),
     )
     .await?;
     assert_eq!(unconfirmed.status(), StatusCode::CONFLICT);
+    let unconfirmed_body: Value = body_json(unconfirmed).await?;
+    assert_eq!(
+        unconfirmed_body["error"]["code"],
+        json!("approval_required"),
+        "{unconfirmed_body}"
+    );
+    assert!(
+        unconfirmed_body
+            .pointer("/error/details/audience/fingerprint")
+            .and_then(Value::as_str)
+            .is_some(),
+        "{unconfirmed_body}"
+    );
+    assert!(
+        unconfirmed_body
+            .pointer("/error/details/affectedArtifacts")
+            .is_some(),
+        "{unconfirmed_body}"
+    );
+    let revoke_token = confirm_token(&unconfirmed_body)?;
     let peer_revoke = call(
         app,
         Method::POST,
         &format!("/v1/assets/{asset_id}/revoke"),
         &env.peer_token,
-        Some(json!({"confirm": true})),
+        Some(json!({})),
     )
     .await?;
     assert_eq!(peer_revoke.status(), StatusCode::NOT_FOUND);
@@ -879,7 +931,7 @@ async fn assets_register_inventory_promote_revoke_and_cleanup() -> TestResult {
         Method::POST,
         &format!("/v1/assets/{asset_id}/revoke"),
         &env.owner_token,
-        Some(json!({"confirm": true})),
+        Some(json!({"confirmToken": revoke_token})),
     )
     .await?;
     assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
@@ -1198,7 +1250,33 @@ async fn asset_lists_paginate_filter_and_bind_cursors_to_scope() -> TestResult {
     Ok(())
 }
 
-async fn promote(
+pub(crate) fn confirm_token(value: &Value) -> TestResult<String> {
+    value
+        .pointer("/error/details/confirmToken")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "approval_required response must include details.confirmToken".into())
+}
+
+pub(crate) async fn promotion_token(
+    app: &Router,
+    token: &str,
+    project: Uuid,
+    key: &str,
+    asset_id: Uuid,
+) -> TestResult<String> {
+    let (status, value) = promote(app, token, project, key, json!({"assetId": asset_id})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(
+        value["error"]["code"],
+        json!("approval_required"),
+        "{value}"
+    );
+    confirm_token(&value)
+}
+
+pub(crate) async fn promote(
     app: &Router,
     token: &str,
     project: Uuid,
@@ -1754,7 +1832,7 @@ async fn asset_selections_pins_rejections_and_save_path_wiring() -> TestResult {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    // Explicit source-file deletion with a live pin needs a choice.
+    // Explicit source-file deletion with a live pin needs the impact token and a choice.
     let conflict = call(
         app,
         Method::DELETE,
@@ -1765,16 +1843,28 @@ async fn asset_selections_pins_rejections_and_save_path_wiring() -> TestResult {
     .await?;
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
     let conflict_body: Value = body_json(conflict).await?;
+    assert_eq!(
+        conflict_body["error"]["code"],
+        json!("approval_required"),
+        "{conflict_body}"
+    );
     assert!(
         conflict_body["error"]["details"]["livePins"]
             .as_i64()
             .unwrap_or(0)
             >= 1
     );
+    assert!(
+        conflict_body
+            .pointer("/error/details/audience/fingerprint")
+            .and_then(Value::as_str)
+            .is_some()
+    );
+    let delete_token = confirm_token(&conflict_body)?;
     let kept = call(
         app,
         Method::DELETE,
-        &format!("/v1/files/{attachment}?assetPins=keep"),
+        &format!("/v1/files/{attachment}?assetPins=keep&confirmToken={delete_token}"),
         &env.owner_token,
         None,
     )
@@ -1807,12 +1897,23 @@ async fn asset_selections_pins_rejections_and_save_path_wiring() -> TestResult {
     assert_eq!(version_still["data"][0]["isAvailable"], json!(true));
 
     // Revocation blocks delivery on the version immediately and cleanup waits for pin release.
+    let revoke_challenge = call(
+        app,
+        Method::POST,
+        &format!("/v1/assets/{asset_id}/revoke"),
+        &env.owner_token,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(revoke_challenge.status(), StatusCode::CONFLICT);
+    let revoke_challenge_body: Value = body_json(revoke_challenge).await?;
+    let revoke_token = confirm_token(&revoke_challenge_body)?;
     let revoked = call(
         app,
         Method::POST,
         &format!("/v1/assets/{asset_id}/revoke"),
         &env.owner_token,
-        Some(json!({"confirm": true})),
+        Some(json!({"confirmToken": revoke_token})),
     )
     .await?;
     assert_eq!(revoked.status(), StatusCode::NO_CONTENT);

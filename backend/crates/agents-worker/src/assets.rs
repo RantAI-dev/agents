@@ -7,7 +7,10 @@
 
 use agents_db::DbPool;
 use agents_kernel::TenantId;
-use agents_motion::image_normalize::{ImageHeader, normalize_image};
+use agents_motion::image_normalize::{
+    ImageFormat, ImageHeader, NormalizeError, NormalizedImage, inspect_image, normalize_image,
+    normalize_png_rendition,
+};
 use agents_storage::ObjectStore;
 use agents_storage::sha256_hex;
 use serde_json::Value;
@@ -57,7 +60,48 @@ fn source_is_failed(code: &str) -> bool {
             | "source_missing"
             | "source_changed"
             | "incognito_source"
+            | "sandbox_unavailable"
     )
+}
+
+fn direct_dev_ffmpeg_enabled() -> bool {
+    agents_motion::image_normalize::dev_direct_ffmpeg_enabled()
+        && std::env::var("RANTAI_ASSET_DIRECT_FFMPEG").ok().as_deref() == Some("1")
+}
+
+async fn normalize_asset_image(
+    bytes: Vec<u8>,
+    job_id: &str,
+    attempt: i32,
+) -> Result<NormalizedImage, NormalizeError> {
+    let header = inspect_image(&bytes)?;
+    match header.format {
+        ImageFormat::Png => tokio::task::spawn_blocking(move || normalize_image(&bytes))
+            .await
+            .map_err(|_| NormalizeError::DecodeFailed)?,
+        ImageFormat::Jpeg | ImageFormat::Webp => {
+            let container =
+                super::motion::normalize_media_in_boundary(&bytes, job_id, attempt).await;
+            match container {
+                Ok(png) => {
+                    let orientation = header.orientation;
+                    tokio::task::spawn_blocking(move || normalize_png_rendition(&png, orientation))
+                        .await
+                        .map_err(|_| NormalizeError::DecodeFailed)?
+                }
+                Err("sandbox_unavailable") if direct_dev_ffmpeg_enabled() => {
+                    tokio::task::spawn_blocking(move || normalize_image(&bytes))
+                        .await
+                        .map_err(|_| NormalizeError::DecodeFailed)?
+                }
+                Err(code) => Err(match code {
+                    "sandbox_unavailable" => NormalizeError::SandboxUnavailable,
+                    "encode_failed" => NormalizeError::EncodeFailed,
+                    _ => NormalizeError::DecodeFailed,
+                }),
+            }
+        }
+    }
 }
 
 /// Processes one claimed fixture-like job already dequeued by a caller.
@@ -127,15 +171,10 @@ pub(crate) async fn execute_asset_job(
         return Ok(());
     }
 
-    let normalized = match tokio::task::spawn_blocking(move || normalize_image(&bytes)).await {
-        Ok(Ok(normalized)) => normalized,
-        Ok(Err(error)) => {
+    let normalized = match normalize_asset_image(bytes, &job.id.to_string(), job.attempts).await {
+        Ok(normalized) => normalized,
+        Err(error) => {
             finish_failed(pool, tenant, asset_id, error.code()).await?;
-            let _ = complete_job(pool, job.id, job.attempts).await?;
-            return Ok(());
-        }
-        Err(_) => {
-            finish_failed(pool, tenant, asset_id, "internal").await?;
             let _ = complete_job(pool, job.id, job.attempts).await?;
             return Ok(());
         }

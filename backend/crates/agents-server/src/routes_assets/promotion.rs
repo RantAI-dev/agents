@@ -16,6 +16,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::access::{caller_is_admin, live, load_asset, load_rendition, source_access};
+use super::approval::{self, ConfirmFacts};
 use super::dto::{AssetDto, PromoteAssetRequest, RevokeAssetRequest, internal};
 use crate::AppState;
 use crate::http::request_id;
@@ -175,10 +176,6 @@ async fn promote_project_asset(
         if !access.can_place {
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         }
-        if !body.confirm_audience {
-            return Err(ApiError::new(ErrorCode::ApprovalRequired)
-                .message("Confirm that the project audience may reuse this copy."));
-        }
         if source.status == "failed" {
             return Err(ApiError::new(ErrorCode::UnsupportedMediaType)
                 .message("This asset could not be verified for placement."));
@@ -198,6 +195,31 @@ async fn promote_project_asset(
         .map_err(|_| internal())?;
         if source_byte_size > MAX_PROMOTED_SOURCE_BYTES {
             return Err(ApiError::new(ErrorCode::PayloadTooLarge));
+        }
+        let (audience_fingerprint, audience) =
+            approval::project_audience(&mut tx, project_id).await?;
+        let grant_count = audience
+            .get("grantCount")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let facts = ConfirmFacts::from_principal(
+            &principal,
+            "asset.promote",
+            source.id,
+            source.source_revision,
+            format!("project:{project_id}"),
+            audience_fingerprint,
+            vec![("affectedArtifacts", 0), ("projectGrants", grant_count)],
+            Vec::new(),
+        );
+        let details = json!({
+            "audience": audience,
+            "affectedArtifacts": { "count": 0, "prisms": [] },
+            "impact": { "projectGrants": grant_count },
+        });
+        let now = chrono::Utc::now();
+        if !approval::token_matches(&state, &facts, body.confirm_token.as_deref(), now) {
+            return Err(approval::approval_required(&state, &facts, details, now));
         }
         let canonical = load_rendition(&mut tx, source.id, "canonical")
             .await?
@@ -454,7 +476,9 @@ async fn revoke_asset(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let body = match payload {
             Ok(Json(value)) => value,
-            Err(_) => RevokeAssetRequest { confirm: false },
+            Err(_) => RevokeAssetRequest {
+                confirm_token: None,
+            },
         };
         let mut tx = tenant_tx(&state, &principal).await?;
         let asset = load_asset(&mut tx, asset_id)
@@ -470,19 +494,93 @@ async fn revoke_asset(
                 ErrorCode::NotFound
             }));
         }
-        if !body.confirm {
-            let pins: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM prism_version_assets \
-                 WHERE tenant_id = $1 AND asset_id = $2",
-            )
-            .bind(principal.tenant_id.as_uuid())
-            .bind(asset_id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            return Err(ApiError::new(ErrorCode::ApprovalRequired)
-                .message("Confirm revocation with the impact counts.")
-                .details(json!({ "versionPins": pins })));
+        let tenant = principal.tenant_id.as_uuid();
+        let pins: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM prism_version_assets WHERE tenant_id = $1 AND asset_id = $2",
+        )
+        .bind(tenant)
+        .bind(asset_id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let chat_bindings: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM asset_bindings b \
+             JOIN chat_sessions s ON s.tenant_id = b.tenant_id AND s.id = b.chat_id \
+             WHERE b.tenant_id = $1 AND b.asset_id = $2 AND b.scope_kind = 'chat_message' \
+               AND b.revoked_at IS NULL AND s.deleted_at IS NULL AND NOT s.is_incognito \
+               AND (s.expires_at IS NULL OR s.expires_at > now())",
+        )
+        .bind(tenant)
+        .bind(asset_id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let project_bindings: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM asset_bindings b \
+             JOIN projects p ON p.tenant_id = b.tenant_id AND p.id = b.project_id \
+             WHERE b.tenant_id = $1 AND b.asset_id = $2 AND b.scope_kind = 'project' \
+               AND b.revoked_at IS NULL AND p.deleted_at IS NULL",
+        )
+        .bind(tenant)
+        .bind(asset_id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let prism_rows: Vec<(Uuid, String, Vec<i32>, i32)> = sqlx::query_as(
+            "SELECT p.prism_id, pr.title, array_agg(DISTINCT p.version ORDER BY p.version), \
+                    max(pr.latest_version) \
+             FROM prism_version_assets p \
+             JOIN prisms pr ON pr.tenant_id = p.tenant_id AND pr.id = p.prism_id \
+             WHERE p.tenant_id = $1 AND p.asset_id = $2 \
+             GROUP BY p.prism_id, pr.title ORDER BY p.prism_id",
+        )
+        .bind(tenant)
+        .bind(asset_id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let affected_ids: Vec<Uuid> = prism_rows.iter().map(|row| row.0).collect();
+        let affected_count = i64::try_from(prism_rows.len()).unwrap_or(i64::MAX);
+        let (audience_fingerprint, audience) = approval::asset_audience(&mut tx, asset_id).await?;
+        let facts = ConfirmFacts::from_principal(
+            &principal,
+            "asset.revoke",
+            asset.id,
+            asset.source_revision,
+            format!("asset:{asset_id}"),
+            audience_fingerprint,
+            vec![
+                ("affectedPrisms", affected_count),
+                ("chatBindings", chat_bindings),
+                ("projectBindings", project_bindings),
+                ("versionPins", pins),
+            ],
+            affected_ids,
+        );
+        let details = json!({
+            "audience": audience,
+            "impact": {
+                "versionPins": pins,
+                "chatBindings": chat_bindings,
+                "projectBindings": project_bindings,
+                "affectedPrisms": affected_count,
+            },
+            "affectedArtifacts": {
+                "count": affected_count,
+                "prisms": prism_rows
+                    .iter()
+                    .map(|(prism_id, title, versions, latest_version)| json!({
+                        "prismId": prism_id,
+                        "title": title,
+                        "versions": versions,
+                        "latestVersion": latest_version,
+                    }))
+                    .collect::<Vec<_>>(),
+            },
+        });
+        let now = chrono::Utc::now();
+        if !approval::token_matches(&state, &facts, body.confirm_token.as_deref(), now) {
+            return Err(approval::approval_required(&state, &facts, details, now));
         }
         revoke_asset_tree(&mut tx, asset_id).await?;
         AuditStore::record(

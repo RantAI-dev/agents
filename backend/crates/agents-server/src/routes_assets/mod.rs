@@ -1,6 +1,7 @@
 //! Shared assets for Prisms (P0): inventory, promotion, revocation, version pins and catalog.
 
 pub(crate) mod access;
+pub(crate) mod approval;
 mod catalog;
 mod cursor;
 pub(crate) mod dto;

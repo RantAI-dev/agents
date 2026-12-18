@@ -857,6 +857,14 @@ async fn accept_motion_proposal(
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Conflict))?;
+        crate::routes_assets::pins::carry_version_pins(
+            &mut tx,
+            &principal,
+            id,
+            new_version,
+            proposal.base_version,
+        )
+        .await?;
         super::motion_version_identity::persist_version_identity(
             tx.conn(),
             true,

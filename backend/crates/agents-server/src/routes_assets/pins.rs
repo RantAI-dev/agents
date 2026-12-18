@@ -451,10 +451,14 @@ pub async fn resolve_and_pin_version_assets(
         }
     }
 
-    let handles = if request.selected_handles.is_empty() {
+    let has_scope =
+        request.chat_id.is_some() || request.run_id.is_some() || request.message_id.is_some();
+    let handles = if !request.selected_handles.is_empty() {
+        request.selected_handles.clone()
+    } else if has_scope {
         scoped_handles(tx, principal, request).await?
     } else {
-        request.selected_handles.clone()
+        Vec::new()
     };
     for handle in handles {
         let candidate = resolve_selected(tx, principal, request, &handle).await?;
@@ -515,6 +519,37 @@ pub async fn resolve_and_pin_version_assets(
             built_in_revision: candidate.built_in_revision,
         })
         .collect())
+}
+
+/// Copies one saved version's pins unchanged onto a new version (fixes, Motion revisions, direct
+/// version writes and restores). No turn handles are discovered.
+///
+/// # Errors
+/// Returns the resolver's error when the base version's pins are no longer available.
+pub async fn carry_version_pins(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    prism_id: Uuid,
+    version: i32,
+    base_version: i32,
+) -> Result<(), ApiError> {
+    resolve_and_pin_version_assets(
+        tx,
+        principal,
+        &VersionPinRequest {
+            prism_id,
+            version,
+            chat_id: None,
+            run_id: None,
+            message_id: None,
+            base_prism_id: None,
+            base_version: Some(base_version),
+            selected_handles: Vec::new(),
+            require_source_access_for_base: false,
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

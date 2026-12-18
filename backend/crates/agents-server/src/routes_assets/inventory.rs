@@ -248,6 +248,8 @@ async fn list_project_assets(
     let req_id = request_id::current();
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        crate::routes_assets::registration::lazily_register_project_images(&state, &principal, id)
+            .await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_project_access(&mut tx, principal.user_id, id, AccessLevel::View).await?;
         let page = list_scope_assets(&mut tx, "project", id, &query).await?;

@@ -21,6 +21,18 @@ pub const THUMBNAIL_MAX_SIDE: u32 = 512;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(debug_assertions)]
+const DEV_DIRECT_FFMPEG: bool = true;
+#[cfg(not(debug_assertions))]
+const DEV_DIRECT_FFMPEG: bool = false;
+
+/// Whether this build may decode JPEG/WebP with a plain host ffmpeg child. Production builds
+/// always route untrusted codecs through the isolated render container instead.
+#[must_use]
+pub const fn dev_direct_ffmpeg_enabled() -> bool {
+    DEV_DIRECT_FFMPEG
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedImage {
     pub width: u32,
@@ -37,6 +49,7 @@ pub enum NormalizeError {
     TooLarge,
     DecodeFailed,
     EncodeFailed,
+    SandboxUnavailable,
 }
 
 impl NormalizeError {
@@ -49,6 +62,7 @@ impl NormalizeError {
             Self::TooLarge => "payload_too_large",
             Self::DecodeFailed => "decode_failed",
             Self::EncodeFailed => "encode_failed",
+            Self::SandboxUnavailable => "sandbox_unavailable",
         }
     }
 }
@@ -125,12 +139,24 @@ pub fn normalize_image(bytes: &[u8]) -> Result<NormalizedImage, NormalizeError> 
         ImageFormat::Png => bytes.to_vec(),
         ImageFormat::Jpeg | ImageFormat::Webp => ffmpeg_to_png(bytes, header.format)?,
     };
+    normalize_png_rendition(&png_bytes, header.orientation)
+}
+
+/// Turns a bounded decoded PNG produced by the isolated decoder (or a PNG upload) into the
+/// canonical oriented rendition and its thumbnail, with metadata stripped.
+///
+/// # Errors
+/// Returns a typed error when the PNG cannot be decoded, oriented or encoded within the limits.
+pub fn normalize_png_rendition(
+    png_bytes: &[u8],
+    orientation: u16,
+) -> Result<NormalizedImage, NormalizeError> {
     let decoded =
-        tiny_skia::Pixmap::decode_png(&png_bytes).map_err(|_| NormalizeError::DecodeFailed)?;
+        tiny_skia::Pixmap::decode_png(png_bytes).map_err(|_| NormalizeError::DecodeFailed)?;
     if decoded.width() == 0 || decoded.height() == 0 {
         return Err(NormalizeError::Malformed);
     }
-    let oriented = apply_orientation(&decoded, header.orientation)?;
+    let oriented = apply_orientation(&decoded, orientation)?;
     if u64::from(oriented.width()) * u64::from(oriented.height()) > MAX_STILL_PIXELS {
         return Err(NormalizeError::TooLarge);
     }
@@ -568,6 +594,17 @@ fn ffmpeg_binary() -> String {
 }
 
 fn ffmpeg_to_png(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, NormalizeError> {
+    ffmpeg_to_png_with_mode(bytes, format, DEV_DIRECT_FFMPEG)
+}
+
+fn ffmpeg_to_png_with_mode(
+    bytes: &[u8],
+    format: ImageFormat,
+    dev_mode: bool,
+) -> Result<Vec<u8>, NormalizeError> {
+    if !dev_mode {
+        return Err(NormalizeError::SandboxUnavailable);
+    }
     let dir = temp_dir()?;
     let result = (|| {
         let input = dir.join(match format {
@@ -760,6 +797,17 @@ mod tests {
             assert!(normalized.canonical_png.starts_with(b"\x89PNG"));
         }
         let _ = remove_dir_bounded(&dir);
+    }
+
+    #[test]
+    fn direct_ffmpeg_is_refused_outside_dev_mode() {
+        let error = ffmpeg_to_png_with_mode(&[0xFF, 0xD8, 0xFF], ImageFormat::Jpeg, false)
+            .expect_err("release mode must refuse host ffmpeg");
+        assert_eq!(error, NormalizeError::SandboxUnavailable);
+        assert_eq!(error.code(), "sandbox_unavailable");
+        let webp_error = ffmpeg_to_png_with_mode(b"RIFF", ImageFormat::Webp, false)
+            .expect_err("release mode must refuse host ffmpeg for WebP");
+        assert_eq!(webp_error.code(), "sandbox_unavailable");
     }
 
     #[test]

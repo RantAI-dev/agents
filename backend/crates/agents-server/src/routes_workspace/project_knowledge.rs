@@ -19,7 +19,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::common::{ApiResult, internal};
-use super::file_extract::{Pages, Unreadable};
+use super::file_extract::{AttachmentKind, Pages, Unreadable};
 use super::project_access::require_project_access;
 use super::project_dto::{
     CreateProjectTextRequest, LinkProjectKbRequest, PROJECT_CAPACITY_TOKENS, ProjectFileDto,
@@ -199,8 +199,24 @@ async fn upload_project_file(
             .extract(&filename, &raw, Pages::TextOnly)
             .await
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
-        // A project gives the model text only, so a file without any would be silently useless.
-        let text = extracted.text.map_err(Unreadable::refusal)?;
+        let is_image = extracted.kind == AttachmentKind::Image;
+        let text = if is_image {
+            agents_motion::image_normalize::inspect_image(&raw).map_err(|error| match error {
+                agents_motion::image_normalize::NormalizeError::TooLarge => {
+                    ApiError::new(ErrorCode::PayloadTooLarge)
+                }
+                agents_motion::image_normalize::NormalizeError::Animated => {
+                    ApiError::new(ErrorCode::UnsupportedMediaType)
+                        .message("Animated images are not supported.")
+                }
+                _ => ApiError::new(ErrorCode::UnsupportedMediaType)
+                    .message("Only single-frame PNG, JPEG and WebP images are supported."),
+            })?;
+            String::new()
+        } else {
+            // A project gives the model text only, so a file without any would be silently useless.
+            extracted.text.map_err(Unreadable::refusal)?
+        };
 
         let file_id = Uuid::now_v7();
         let tenant = principal.tenant_id.as_uuid();
@@ -208,6 +224,7 @@ async fn upload_project_file(
             "tenants/{tenant}/projects/{id}/files/{file_id}/{}",
             key_slug(&filename)
         );
+        let sha256 = agents_storage::sha256_hex(&raw);
         put_object(&state, &principal, &object_key, &raw, &extracted.mime_type).await?;
 
         let size_bytes = i64::try_from(raw.len()).unwrap_or(0);
@@ -237,6 +254,20 @@ async fn upload_project_file(
             .fetch_one(tx.conn())
             .await
             .map_err(|_| internal())?;
+            if is_image {
+                crate::routes_assets::registration::register_project_file_asset(
+                    &mut tx,
+                    &principal,
+                    id,
+                    file_id,
+                    &sha256,
+                    &extracted.mime_type,
+                    size_bytes,
+                    &filename,
+                    principal.user_id.as_uuid(),
+                )
+                .await?;
+            }
             Ok::<_, ApiError>((tx, row))
         }
         .await;
@@ -392,6 +423,8 @@ async fn get_project_file_content(
 struct DeleteProjectFileQuery {
     #[serde(default, alias = "pins", alias = "assetPins", alias = "pinAction")]
     asset_pins: Option<String>,
+    #[serde(default, alias = "confirmToken", alias = "confirm_token")]
+    confirm_token: Option<String>,
 }
 
 #[utoipa::path(
@@ -400,13 +433,14 @@ struct DeleteProjectFileQuery {
     params(
         ("id" = Uuid, Path),
         ("file_id" = Uuid, Path),
-        ("assetPins" = Option<String>, Query)
+        ("assetPins" = Option<String>, Query),
+        ("confirmToken" = Option<String>, Query, description = "Token from the 409 approval_required impact response")
     ),
     responses(
         (status = 204),
         (status = 401),
         (status = 404),
-        (status = 409, description = "Saved artifact pins exist; choose keep or revoke")
+        (status = 409, description = "Saved artifact pins exist; confirm with assetPins and confirmToken")
     )
 )]
 async fn delete_project_file(
@@ -425,6 +459,11 @@ async fn delete_project_file(
                 .and_then(|value| value.to_str().ok())
         });
         let choice = crate::routes_assets::access::parse_source_delete_choice(raw_choice)?;
+        let confirm_token = query.confirm_token.as_deref().or_else(|| {
+            headers
+                .get("x-confirm-token")
+                .and_then(|value| value.to_str().ok())
+        });
         let object_key: String = {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
@@ -441,21 +480,63 @@ async fn delete_project_file(
             if !exists {
                 return Err(ApiError::new(ErrorCode::NotFound));
             }
-            let impact = crate::routes_assets::access::source_pin_impact(
-                &mut tx,
-                "project_file",
-                file_id,
-            )
-            .await?;
-            if impact.live_pins > 0 && choice.is_none() {
-                let _ = tx.rollback().await;
-                return Err(ApiError::new(ErrorCode::Conflict)
-                    .message("This file is used by saved artifacts. Choose whether to keep or revoke them.")
-                    .details(serde_json::json!({
+            let impact =
+                crate::routes_assets::access::source_pin_impact(&mut tx, "project_file", file_id)
+                    .await?;
+            if impact.live_pins > 0 {
+                let asset_id = impact.asset_id.unwrap_or(file_id);
+                let revision = match impact.asset_id {
+                    Some(asset_id) => crate::routes_assets::access::load_asset(&mut tx, asset_id)
+                        .await?
+                        .map_or(1, |asset| asset.source_revision),
+                    None => 1,
+                };
+                let (audience_fingerprint, audience) =
+                    crate::routes_assets::approval::project_audience(&mut tx, id).await?;
+                let affected_count = i64::try_from(impact.prism_ids.len()).unwrap_or(i64::MAX);
+                let facts = crate::routes_assets::approval::ConfirmFacts::from_principal(
+                    &principal,
+                    "project_file.delete_with_pins",
+                    asset_id,
+                    revision,
+                    format!("project:{id}/file:{file_id}"),
+                    audience_fingerprint,
+                    vec![
+                        ("affectedPrisms", affected_count),
+                        ("livePins", impact.live_pins),
+                    ],
+                    impact.prism_ids.clone(),
+                );
+                let details = serde_json::json!({
+                    "livePins": impact.live_pins,
+                    "prismIds": impact.prism_ids,
+                    "choices": ["keep", "revoke"],
+                    "audience": audience,
+                    "impact": {
                         "livePins": impact.live_pins,
-                        "prismIds": impact.prism_ids,
-                        "choices": ["keep", "revoke"],
-                    })));
+                        "affectedPrisms": affected_count,
+                    },
+                    "affectedArtifacts": {
+                        "count": affected_count,
+                        "prisms": impact.prism_ids.iter().map(|prism_id| serde_json::json!({
+                            "prismId": prism_id,
+                        })).collect::<Vec<_>>(),
+                    },
+                });
+                let now = chrono::Utc::now();
+                if choice.is_none()
+                    || !crate::routes_assets::approval::token_matches(
+                        &state,
+                        &facts,
+                        confirm_token,
+                        now,
+                    )
+                {
+                    let _ = tx.rollback().await;
+                    return Err(crate::routes_assets::approval::approval_required(
+                        &state, &facts, details, now,
+                    ));
+                }
             }
             if let Some(asset_id) = impact.asset_id {
                 if choice == Some(true) {

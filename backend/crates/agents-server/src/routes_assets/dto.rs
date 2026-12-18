@@ -80,17 +80,19 @@ pub struct AssetSelection {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromoteAssetRequest {
     pub asset_id: Uuid,
-    /// Confirms that the project audience is allowed to discover and reuse this copy.
+    /// Echoes the `confirmToken` from the `409 approval_required` response that showed the
+    /// destination project's audience.
     #[serde(default)]
-    pub confirm_audience: bool,
+    pub confirm_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RevokeAssetRequest {
-    /// Confirms the caller saw the impact counts and wants delivery blocked everywhere.
+    /// Echoes the `confirmToken` from the `409 approval_required` response that showed the
+    /// revocation impact.
     #[serde(default)]
-    pub confirm: bool,
+    pub confirm_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

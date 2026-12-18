@@ -380,6 +380,187 @@ pub(crate) async fn register_turn_assets(
     Ok(())
 }
 
+/// Registers one project-scoped asset and binding for an uploaded project image, enqueueing its
+/// normalization job only when this creates a new asset row.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per immutable source fact needed to write the asset, binding and job"
+)]
+pub(crate) async fn register_project_file_asset(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    project_id: Uuid,
+    file_id: Uuid,
+    sha256: &str,
+    mime: &str,
+    byte_size: i64,
+    filename: &str,
+    uploaded_by: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    let tenant = tx.tenant_id().as_uuid();
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO assets \
+           (id, tenant_id, created_by_user_id, origin_kind, source_kind, source_id, \
+            source_sha256, source_mime, source_byte_size, label, role, status) \
+         VALUES ($1, $2, $3, 'project', 'project_file', $4, $5, $6, $7, $8, 'other', 'pending') \
+         ON CONFLICT (tenant_id, source_kind, source_id, source_revision) DO NOTHING \
+         RETURNING id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant)
+    .bind(uploaded_by)
+    .bind(file_id)
+    .bind(sha256)
+    .bind(mime)
+    .bind(byte_size)
+    .bind(default_label(filename))
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| super::dto::internal())?;
+    let asset_id = match inserted {
+        Some(id) => id,
+        None => {
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM assets \
+                 WHERE tenant_id = $1 AND source_kind = 'project_file' \
+                   AND source_id = $2 AND source_revision = 1",
+            )
+            .bind(tenant)
+            .bind(file_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| super::dto::internal())?;
+            let Some(id) = existing else {
+                return Ok(None);
+            };
+            id
+        }
+    };
+    if inserted.is_some() {
+        enqueue_job_in_tx(
+            tx,
+            principal.tenant_id,
+            principal.user_id,
+            ASSET_NORMALIZE_JOB_KIND,
+            json!({ "assetId": asset_id }),
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    }
+    sqlx::query(
+        "INSERT INTO asset_bindings \
+           (id, tenant_id, asset_id, scope_kind, project_id, allowed_use, created_by_user_id) \
+         VALUES ($1, $2, $3, 'project', $4, 'place', $5) \
+         ON CONFLICT (tenant_id, asset_id, project_id) \
+           WHERE scope_kind = 'project' AND revoked_at IS NULL DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant)
+    .bind(asset_id)
+    .bind(project_id)
+    .bind(uploaded_by)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| super::dto::internal())?;
+    Ok(inserted)
+}
+
+const LAZY_PROJECT_IMAGE_BATCH: i64 = 32;
+
+/// Registers a bounded batch of legacy project images for one project only. Called when a project
+/// viewer opens the asset inventory; older rows are never reclassified by a tenant-wide scan.
+///
+/// # Errors
+/// Returns `404` when the caller cannot view the project or `500` on database failures.
+pub(crate) async fn lazily_register_project_images(
+    state: &AppState,
+    principal: &Principal,
+    project_id: Uuid,
+) -> Result<(), ApiError> {
+    type CandidateRow = (Uuid, String, String, Uuid);
+    let candidates = {
+        let mut tx = tenant_tx(state, principal).await?;
+        crate::routes_workspace::project_access::require_project_access(
+            &mut tx,
+            principal.user_id,
+            project_id,
+            agents_db::rbac::AccessLevel::View,
+        )
+        .await?;
+        let rows: Vec<CandidateRow> = sqlx::query_as(
+            "SELECT pf.id, pf.filename, pf.object_key, \
+                    COALESCE(pf.uploaded_by_user_id, p.owner_user_id) \
+             FROM project_files pf \
+             JOIN projects p ON p.tenant_id = pf.tenant_id AND p.id = pf.project_id \
+             WHERE pf.tenant_id = $1 AND pf.project_id = $2 AND p.deleted_at IS NULL \
+               AND pf.content_type IN ('image/png', 'image/jpeg', 'image/webp') \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM assets a \
+                 WHERE a.tenant_id = pf.tenant_id AND a.source_kind = 'project_file' \
+                   AND a.source_id = pf.id AND a.source_revision = 1) \
+             ORDER BY pf.created_at ASC, pf.id ASC LIMIT $3",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(project_id)
+        .bind(LAZY_PROJECT_IMAGE_BATCH)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| super::dto::internal())?;
+        tx.commit().await.map_err(|_| super::dto::internal())?;
+        rows
+    };
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut registered = Vec::new();
+    for (file_id, filename, object_key, uploaded_by) in candidates {
+        let Ok(bytes) = state.storage.get(&object_key).await else {
+            continue;
+        };
+        let Ok(header) = agents_motion::image_normalize::inspect_image(&bytes) else {
+            continue;
+        };
+        let Ok(byte_size) = i64::try_from(bytes.len()) else {
+            continue;
+        };
+        registered.push((
+            file_id,
+            filename,
+            header.format.mime().to_owned(),
+            byte_size,
+            agents_storage::sha256_hex(&bytes),
+            uploaded_by,
+        ));
+    }
+    if registered.is_empty() {
+        return Ok(());
+    }
+    let mut tx = tenant_tx(state, principal).await?;
+    crate::routes_workspace::project_access::require_project_access(
+        &mut tx,
+        principal.user_id,
+        project_id,
+        agents_db::rbac::AccessLevel::View,
+    )
+    .await?;
+    for (file_id, filename, mime, byte_size, sha256, uploaded_by) in registered {
+        register_project_file_asset(
+            &mut tx,
+            principal,
+            project_id,
+            file_id,
+            &sha256,
+            &mime,
+            byte_size,
+            &filename,
+            uploaded_by,
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(|_| super::dto::internal())?;
+    Ok(())
+}
+
 /// Maximum numeric stem of any base-version pin for the edit target, so new handles never collide.
 pub(crate) async fn base_handle_max(
     tx: &mut TenantTx<'_>,
