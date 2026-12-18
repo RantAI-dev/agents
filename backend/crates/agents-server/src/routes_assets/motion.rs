@@ -114,15 +114,7 @@ pub(crate) async fn load_motion_asset_media(
     if revoked_at.is_some() || status == "revoked" {
         return Err(ApiError::new(ErrorCode::NotFound));
     }
-    if status == "failed" {
-        return Err(ApiError::new(ErrorCode::UnsupportedMediaType)
-            .message("This asset could not be verified for placement."));
-    }
-    if status != "ready" {
-        return Err(
-            ApiError::new(ErrorCode::Conflict).message("This asset is still being processed.")
-        );
-    }
+    // Authorize before reporting processing state, so status never leaks to non-viewers.
     if source_kind != CATALOG_ICON_SOURCE_KIND {
         let principal = background_principal(tenant, actor);
         let access = source_access(tx, &principal, asset_id).await?;
@@ -132,6 +124,15 @@ pub(crate) async fn load_motion_asset_media(
         if !access.can_place {
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         }
+    }
+    if status == "failed" {
+        return Err(ApiError::new(ErrorCode::UnsupportedMediaType)
+            .message("This asset could not be verified for placement."));
+    }
+    if status != "ready" {
+        return Err(
+            ApiError::new(ErrorCode::Conflict).message("This asset is still being processed.")
+        );
     }
     type RenditionRow = (
         Uuid,
